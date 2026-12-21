@@ -113,6 +113,9 @@ impl Config {
         )
     }
 
+    pub fn is_first_run() -> bool {
+        !store::exists(FILE)
+    }
     pub fn load() -> Self {
         Self::parse(&store::load(FILE))
     }

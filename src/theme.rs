@@ -101,7 +101,7 @@ impl Theme {
     /// Hintergrund: mit Acrylic nur ein Hauch fuer mehr Kontrast, sonst deckend.
     pub fn back(&self) -> D2D1_COLOR_F {
         if self.transparency {
-            self.pick(rgba(0x1C1C1C, 0.35), rgba(0xFFFFFF, 0.30))
+            self.pick(rgba(0x1C1C1C, 0.35), rgba(0xFFFFFF, 0.65))
         } else {
             self.pick(rgba(0x262626, 1.0), rgba(0xF6F6F6, 1.0))
         }

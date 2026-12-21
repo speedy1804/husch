@@ -29,4 +29,6 @@ fn main() {
     assert!(status.success(), "rc.exe meldet einen Fehler");
     println!("cargo:rustc-link-arg-bins={}", out.display());
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
+    // Auch fest verknuepfte DLLs nur aus System32 laden (Schutz vor untergeschobenen DLLs).
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 }

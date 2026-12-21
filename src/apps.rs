@@ -38,6 +38,8 @@ pub enum Event {
     Icon(String, u32, Option<Pixels>),
     IconsDone,
     ThemeFailed,
+    /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
+    Picked(bool, String),
 }
 
 /// Groesstes Symbol, das wir anfordern (24 DIP bei 500 % Skalierung).
@@ -85,11 +87,15 @@ pub fn worker(args: &[String]) {
             }
         }
         [c, id] if c == "launch" => open(id),
-        [c, mode, wall] if c == "theme" => {
-            if crate::theme::switch(mode == "dark", wall).is_err() {
-                std::process::exit(1);
+        [c, owner] if c == "pick" => {
+            if let Ok(p) = pick(HWND(owner.parse::<isize>().unwrap_or(0) as _)) {
+                let _ = out.write_all(p.as_bytes());
             }
         }
+        [c, mode, wall] if c == "theme"
+            && crate::theme::switch(mode == "dark", wall).is_err() => {
+                std::process::exit(1);
+            }
         _ => {}
     }
 }
@@ -189,7 +195,7 @@ fn icon(id: &str, size: u32) -> Result<Pixels> {
         if !ok {
             return Err(E_FAIL.into());
         }
-        for p in data.chunks_exact_mut(4) {
+        for p in data.as_chunks_mut::<4>().0 {
             for i in 0..3 {
                 p[i] = p[i].min(p[3]);
             }
@@ -220,6 +226,34 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32) {
             let _ = c.wait();
         }
         out.send(Event::IconsDone);
+    });
+}
+
+/// Dateiauswahl von Windows, ebenfalls im Hilfsprozess.
+fn pick(owner: HWND) -> Result<String> {
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        d.SetTitle(w!("Hintergrundbild auswählen"))?;
+        d.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+            pszName: w!("Bilder"),
+            pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl"),
+        }])?;
+        d.Show(Some(owner))?;
+        Ok(take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
+    }
+}
+
+pub fn pick_wallpaper(out: Out, owner: HWND, dark: bool) {
+    let owner = (owner.0 as isize).to_string();
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    thread::spawn(move || {
+        if let Ok(o) = helper(&["pick", &owner]).and_then(|c| c.wait_with_output())
+            && !o.stdout.is_empty()
+        {
+            out.send(Event::Picked(dark, String::from_utf8_lossy(&o.stdout).into_owned()));
+        }
     });
 }
 

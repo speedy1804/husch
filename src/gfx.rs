@@ -17,6 +17,8 @@ use windows::{
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
+/// Kopien teilen sich dieselbe Verbindung zur Grafikkarte.
+#[derive(Clone)]
 pub struct Gfx {
     pub dcomp: IDCompositionDesktopDevice,
     pub dwrite: IDWriteFactory,

@@ -10,6 +10,7 @@ use windows::{
 
 pub const OPEN: usize = 1;
 pub const QUIT: usize = 2;
+pub const SETTINGS: usize = 3;
 
 pub fn put(dst: &mut [u16], s: &str) {
     let n = dst.len() - 1;
@@ -61,6 +62,7 @@ pub fn menu(hwnd: HWND) -> usize {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Husch öffnen"));
+        let _ = AppendMenuW(m, MF_STRING, SETTINGS, w!("Einstellungen"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING, QUIT, w!("Beenden"));
         let _ = SetMenuDefaultItem(m, OPEN as u32, 0);

@@ -175,6 +175,10 @@ impl Launcher {
         (v * self.scale).round() as i32
     }
 
+    pub fn gfx(&self) -> Gfx {
+        self.gfx.clone()
+    }
+
     pub fn theme(&self) -> Theme {
         self.theme
     }
@@ -187,6 +191,8 @@ impl Launcher {
             DWMWA_SYSTEMBACKDROP_TYPE,
             if t.transparency { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE },
         );
+        // Reduzierte Animationen: auch das Einblenden durch Windows selbst abschalten.
+        attr(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL(!t.animations as i32));
         self.paint_static()?;
         self.paint()
     }

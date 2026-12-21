@@ -7,6 +7,10 @@ fn path(name: &str) -> Option<PathBuf> {
     Some(dir.join(name))
 }
 
+pub fn exists(name: &str) -> bool {
+    path(name).is_some_and(|p| p.exists())
+}
+
 pub fn load(name: &str) -> String {
     path(name).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default()
 }

@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod autostart;
 mod commands;
 mod config;
 mod edit;
@@ -9,6 +10,7 @@ mod gfx;
 mod launcher;
 mod schedule;
 mod search;
+mod settings;
 mod store;
 mod theme;
 mod tray;
@@ -18,6 +20,7 @@ use commands::Cmd;
 use config::Config;
 use launcher::{Action, Item, Launcher, Next};
 use search::Usage;
+use settings::{Reply, Settings, hotkey_name};
 use std::{
     cell::RefCell,
     sync::mpsc::{Receiver, channel},
@@ -40,6 +43,7 @@ const M_THEME: u32 = WM_APP + 3;
 const M_OPEN: u32 = WM_APP + 4;
 const M_WORK: u32 = WM_APP + 5;
 const M_TICK: u32 = WM_APP + 6;
+const M_SETTINGS: u32 = WM_APP + 7;
 const T_SCHEDULE: usize = 10;
 const HK_OPEN: i32 = 1;
 
@@ -55,6 +59,9 @@ struct App {
     /// Fenster, das vor dem Oeffnen aktiv war.
     prev: Option<HWND>,
     cfg: Config,
+    /// Gerade registrierter Hotkey; weicht ab, wenn der gewuenschte belegt ist.
+    active: Option<(u32, u32)>,
+    settings: Option<Settings>,
 }
 
 thread_local! {
@@ -161,6 +168,12 @@ impl App {
                     self.ui.put_icon(id, size, px);
                     paint = true;
                 }
+                apps::Event::Picked(dark, path) => {
+                    if let Some(s) = &mut self.settings {
+                        s.picked(dark, path);
+                        self.reply(Reply::Changed);
+                    }
+                }
                 apps::Event::ThemeFailed => {
                     tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
                 }
@@ -181,11 +194,27 @@ impl App {
         }
     }
 
+    fn refresh_theme(&mut self) -> Result<()> {
+        let t = Theme::read();
+        if t == self.ui.theme() {
+            return Ok(());
+        }
+        if let Some(s) = &mut self.settings {
+            let _ = s.set_theme(t);
+        }
+        self.ui.set_theme(t)
+    }
+
     fn open(&mut self) -> Result<()> {
         if self.ui.visible {
             return self.ui.hide(false);
         }
         self.prev = window::previous();
+        self.refresh_theme()?;
+        // Ist der Wunsch-Hotkey inzwischen frei, z. B. weil Raycast beendet wurde?
+        if self.active != Some(self.cfg.hotkey) {
+            self.hotkey();
+        }
         self.ui.edit.set("");
         self.search(false)?;
         self.ui.show()?;
@@ -224,6 +253,7 @@ impl App {
             Cmd::Center => self.fit(window::Fit::Center),
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
+            Cmd::Settings => self.open_settings(),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
         }
         Ok(())
@@ -269,6 +299,109 @@ impl App {
         Ok(())
     }
 
+    fn hotkey(&mut self) {
+        let hwnd = self.ui.hwnd;
+        let reg = |(m, vk): (u32, u32)| unsafe {
+            RegisterHotKey(Some(hwnd), HK_OPEN, HOT_KEY_MODIFIERS(m) | MOD_NOREPEAT, vk).is_ok()
+        };
+        self.release_hotkey();
+        // Ersatz: Strg+Alt+Leertaste
+        self.active = [self.cfg.hotkey, (3, 0x20)].into_iter().find(|h| reg(*h));
+        self.ui.hint = match self.active {
+            Some(h) => format!("Husch  ·  {}", hotkey_name(h)),
+            None => "Husch  ·  kein Hotkey frei".into(),
+        };
+        let note = self.hotkey_note();
+        if let Some(s) = &mut self.settings {
+            s.note = note;
+        }
+    }
+
+    fn release_hotkey(&mut self) {
+        if self.active.take().is_some() {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.ui.hwnd), HK_OPEN);
+            }
+        }
+    }
+
+    fn hotkey_note(&self) -> String {
+        match self.active {
+            Some(h) if h == self.cfg.hotkey => String::new(),
+            Some(h) => format!("Belegt. Zurzeit gilt {}", hotkey_name(h)),
+            None => "Belegt. Öffnen geht über das Tray-Symbol".into(),
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(s) = &self.settings {
+            unsafe {
+                let _ = ShowWindow(s.hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(s.hwnd);
+            }
+            return;
+        }
+        match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note()) {
+            Ok(s) => self.settings = Some(s),
+            Err(e) => tray::notify(self.ui.hwnd, "Einstellungen lassen sich nicht öffnen", &e.message()),
+        }
+    }
+
+    fn close_settings(&mut self) {
+        if let Some(s) = &mut self.settings {
+            s.commit();
+            if (Config { applied: self.cfg.applied, ..s.cfg.clone() }) != self.cfg {
+                self.reply(Reply::Changed);
+            }
+        }
+        if self.active.is_none() {
+            self.hotkey();
+        }
+        if let Some(s) = self.settings.take() {
+            let h = s.hwnd;
+            drop(s);
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
+
+    /// Reagiert auf Eingaben im Einstellungsfenster.
+    fn reply(&mut self, r: Reply) {
+        match r {
+            Reply::None => {}
+            Reply::Close => return self.close_settings(),
+            Reply::Record => self.release_hotkey(),
+            Reply::Pick(dark) => {
+                if let Some(s) = &self.settings {
+                    apps::pick_wallpaper(self.out.clone(), s.hwnd, dark);
+                }
+            }
+            Reply::Changed => {
+                let Some(s) = &self.settings else { return };
+                let new = Config { applied: self.cfg.applied, ..s.cfg.clone() };
+                let old = std::mem::replace(&mut self.cfg, new);
+                let c = &self.cfg;
+                let plan = |c: &Config| (c.auto, c.light_at, c.dark_at, c.lat, c.lon);
+                // Nur sofort umschalten, wenn der Plan oder ein Bild geaendert wurde.
+                let force = plan(c) != plan(&old) || (&c.wall_dark, &c.wall_light) != (&old.wall_dark, &old.wall_light);
+                self.cfg.save();
+                if self.active != Some(self.cfg.hotkey) {
+                    self.hotkey();
+                }
+                if force {
+                    let _ = self.tick(true);
+                }
+            }
+        }
+        if let Some(s) = &mut self.settings
+            && s.paint().is_err()
+        {
+            // Grafiktreiber neu gestartet: Fenster schliessen, es laesst sich neu oeffnen.
+            self.close_settings();
+        }
+    }
+
     fn fit(&self, f: window::Fit) {
         let r = self.prev.ok_or("Es ist kein passendes Fenster offen.").and_then(|h| window::apply(h, f));
         if let Err(text) = r {
@@ -298,11 +431,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             None
         }
         M_HIDE => with(|a| if unsafe { GetForegroundWindow() } != hwnd { a.ui.hide(false) } else { Ok(()) }),
-        M_THEME => with(|a| {
-            let t = Theme::read();
-            if t == a.ui.theme() { Ok(()) } else { a.ui.set_theme(t) }
-        }),
+        M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
+        M_SETTINGS => with(|a| {
+            a.open_settings();
+            Ok(())
+        }),
         M_WORK => with(App::work),
         M_OPEN => with(|a| if a.ui.visible { Ok(()) } else { a.open() }),
         WM_CHAR => with(|a| {
@@ -336,6 +470,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 0x400 | 0x401 => post(M_OPEN),
                 WM_CONTEXTMENU => match tray::menu(hwnd) {
                     tray::OPEN => post(M_OPEN),
+                    tray::SETTINGS => post(M_SETTINGS),
                     tray::QUIT => post(WM_CLOSE),
                     _ => {}
                 },
@@ -344,6 +479,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             return LRESULT(0);
         }
         WM_DESTROY => {
+            with(App::close_settings);
             tray::remove(hwnd);
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
@@ -369,17 +505,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 /// Die alte Oberflaeche muss weg sein, bevor das Fenster eine neue bekommt.
 fn rebuild(hwnd: HWND) {
+    with(App::close_settings);
     let Some(old) = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.take())) else { return };
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg } = old;
+    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg };
+            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -391,16 +528,34 @@ fn device_lost(e: &Error) -> bool {
     [0x887A0005u32, 0x887A0006, 0x887A0007, 0x8899000C].contains(&(e.code().0 as u32))
 }
 
-fn hotkeys(hwnd: HWND) -> &'static str {
-    let reg = |m| unsafe { RegisterHotKey(Some(hwnd), HK_OPEN, m | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() };
-    if reg(MOD_ALT) {
-        "Alt+Leertaste"
-    } else if reg(MOD_CONTROL | MOD_ALT) {
-        tray::notify(hwnd, "Alt+Leertaste ist belegt", "Husch öffnet sich stattdessen mit Strg+Alt+Leertaste.");
-        "Strg+Alt+Leertaste"
-    } else {
-        tray::notify(hwnd, "Hotkey belegt", "Husch lässt sich über das Tray-Symbol öffnen.");
-        "kein Hotkey frei"
+extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let handled = with(|a| {
+        let Some(s) = &mut a.settings else { return false };
+        let r = match msg {
+            WM_CLOSE => Reply::Close,
+            WM_LBUTTONDOWN => s.click(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
+            // Alt+F4 bleibt Windows ueberlassen.
+            WM_SYSKEYDOWN if wp.0 as u16 == VK_F4.0 => return false,
+            WM_KEYDOWN | WM_SYSKEYDOWN => s.key(VIRTUAL_KEY(wp.0 as u16)),
+            WM_CHAR => {
+                s.char(wp.0 as u16);
+                Reply::None
+            }
+            WM_DPICHANGED => {
+                let r = unsafe { &*(lp.0 as *const RECT) };
+                let _ = s.dpi_changed((wp.0 & 0xFFFF) as u32, r.left, r.top);
+                return true;
+            }
+            _ => return false,
+        };
+        a.reply(r);
+        true
+    });
+    match msg {
+        _ if handled == Some(true) => LRESULT(0),
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize => LRESULT(0),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }
 
@@ -435,6 +590,17 @@ fn run() -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        let icon = LoadImageW(Some(inst), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED)?;
+        RegisterClassExW(&WNDCLASSEXW {
+            lpfnWndProc: Some(settings_proc),
+            lpszClassName: settings::CLASS,
+            hIcon: HICON(icon.0),
+            ..wc
+        });
+        if Config::is_first_run() {
+            autostart::first_run();
+            Config::default().save();
+        }
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS,
@@ -465,13 +631,20 @@ fn run() -> Result<()> {
             loading_icons: false,
             prev: None,
             cfg: Config::load(),
+            active: None,
+            settings: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);
         with(|a| a.tick(false));
         tray::add(hwnd, M_TRAY, "Husch");
-        let key = hotkeys(hwnd);
-        with(|a| a.ui.hint = format!("Husch  ·  {key}"));
+        with(|a| {
+            a.hotkey();
+            let text = a.hotkey_note();
+            if !text.is_empty() {
+                tray::notify(hwnd, &format!("Hotkey {}", hotkey_name(a.cfg.hotkey)), &text);
+            }
+        });
         // Beim Autostart unsichtbar bleiben, beim Doppelklick sofort zeigen.
         if !args.iter().any(|a| a == "--hidden") {
             PostMessageW(Some(hwnd), M_OPEN, WPARAM(0), LPARAM(0))?;

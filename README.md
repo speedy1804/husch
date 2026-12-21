@@ -3,7 +3,13 @@
 Schlanker, nativer Launcher für Windows 11, geschrieben in Rust. Die Oberfläche
 nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 
-**Stand: in Entwicklung.**
+## Funktionen
+
+- Suchfenster per Hotkey (Standard Alt+Leertaste, änderbar)
+- Apps aus Startmenü und Store suchen und starten, häufig genutzte oben
+- Befehle: Zentrieren, Fast maximieren, Dark/Light Mode umschalten, Einstellungen
+- automatischer Theme-Wechsel nach Uhrzeit oder Sonnenstand, je mit Hintergrundbild
+- Tray-Symbol und Autostart (abschaltbar)
 
 ## Bauen
 
@@ -11,14 +17,22 @@ Benötigt Rust (MSVC) und die Visual Studio Build Tools mit Windows SDK.
 
     cargo build --release
 
-Ergebnis: `target/release/husch.exe`, eine einzelne Datei ohne Zusatzpakete.
+Ergebnis: `target/release/husch.exe`, eine einzelne Datei ohne Zusatzpakete. Ist der
+Projektpfad sehr lang, hilft ein kurzer Zielordner über `CARGO_TARGET_DIR`.
+
+`tools/install.ps1 -Exe <Pfad>` kopiert sie nach `%LOCALAPPDATA%\Programs\Husch`.
+Beim ersten Start von dort schaltet Husch den Autostart ein.
 
 ## Sicherheit
 
 - läuft ohne Adminrechte
 - enthält keinen eigenen Netzwerkcode, keine Telemetrie, keine Updates
 - kein Keyboard-Hook, Hotkeys nur über `RegisterHotKey`
-- einzige direkte Abhängigkeit: die `windows`-Crate von Microsoft
+- direkte Abhängigkeiten nur von Microsoft: `windows` (Zugriff auf Windows) und
+  `windows-numerics` (Punkt- und Matrixtypen, von `windows` ohnehin mitgebracht)
+- App-Liste, Symbole und Starts laufen in einem kurzlebigen Hilfsprozess
+  (`husch.exe --worker`), damit keine fremden Shell-Erweiterungen im Hauptprogramm landen
+- Autostart steht in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 - Einstellungen und Nutzungszähler liegen nur in `%APPDATA%\Husch`
 
 ## Geplant

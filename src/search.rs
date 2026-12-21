@@ -68,7 +68,7 @@ fn token(q: &[char], t: &[char]) -> Option<f32> {
                 gaps += n;
                 p += n + 1;
             }
-            (gaps <= q.len() * 2).then(|| 38.0 - gaps as f32 * 2.0)
+            (gaps <= q.len() * 2).then_some(38.0 - gaps as f32 * 2.0)
         })
         .max_by(f32::total_cmp)
 }
