@@ -1,6 +1,7 @@
 //! Einstellungsfenster mit Mica. Aenderungen gelten sofort, Textfelder beim
-//! Verlassen oder mit Enter.
+//! Verlassen oder mit Enter. Bewegungen und Farben folgen den Vorbildern aus WinUI.
 use crate::{
+    anim::{Anim, mix},
     autostart,
     config::{Auto, Config, format_time, parse_coord, parse_time, valid_hotkey},
     edit::Edit,
@@ -23,6 +24,11 @@ pub const CLASS: PCWSTR = w!("HuschSettings");
 const W: f32 = 600.0;
 const H: f32 = 548.0;
 const M: f32 = 20.0;
+const FAST: f32 = 0.12;
+const NORMAL: f32 = 0.22;
+const T_BLINK: usize = 1;
+/// Naechstes Bild einer laufenden Animation
+pub const M_FRAME: u32 = WM_APP;
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -37,8 +43,31 @@ enum Ctl {
     Clear(bool),
 }
 
+impl Ctl {
+    const COUNT: usize = 10;
+    fn index(self) -> usize {
+        match self {
+            Ctl::Hotkey => 0,
+            Ctl::Autostart => 1,
+            Ctl::Percent => 2,
+            Ctl::Auto => 3,
+            Ctl::FieldA => 4,
+            Ctl::FieldB => 5,
+            Ctl::Wall(d) => 6 + d as usize,
+            Ctl::Clear(d) => 8 + d as usize,
+        }
+    }
+}
+
+const MODES: [(Auto, &str); 3] = [(Auto::Off, "Aus"), (Auto::Times, "Uhrzeiten"), (Auto::Sun, "Sonne")];
+
+fn mode_index(a: Auto) -> usize {
+    MODES.iter().position(|m| m.0 == a).unwrap_or(0)
+}
+
 /// Was die App nach einer Eingabe tun soll.
 pub enum Reply {
+    /// Neu zeichnen genuegt
     None,
     Changed,
     /// Hotkey freigeben, damit er neu eingegeben werden kann
@@ -69,6 +98,21 @@ pub struct Settings {
     percent: Edit,
     a: Edit,
     b: Edit,
+    /// Zuletzt gezeigte Art der Felder; bleibt beim Ausblenden stehen.
+    shown: Auto,
+    hover: Option<Ctl>,
+    hover_seg: Option<usize>,
+    pressed: Option<Ctl>,
+    active: bool,
+    caret_on: bool,
+    frame_queued: bool,
+    a_hover: [Anim; Ctl::COUNT],
+    a_press: [Anim; Ctl::COUNT],
+    a_focus: [Anim; Ctl::COUNT],
+    a_switch: Anim,
+    a_seg: Anim,
+    a_expand: Anim,
+    a_swap: Anim,
 }
 
 pub fn hotkey_name((m, vk): (u32, u32)) -> String {
@@ -112,6 +156,9 @@ impl Settings {
                 Some(inst),
                 None,
             )?;
+            let shown = if cfg.auto == Auto::Sun { Auto::Sun } else { Auto::Times };
+            let on = autostart::enabled();
+            let still = [Anim::new(0.0); Ctl::COUNT];
             let build = || -> Result<Self> {
                 let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
                 DwmExtendFrameIntoClientArea(hwnd, &m)?;
@@ -123,6 +170,20 @@ impl Settings {
                 center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 let mut s = Self {
                     hwnd,
+                    shown,
+                    hover: None,
+                    hover_seg: None,
+                    pressed: None,
+                    active: true,
+                    caret_on: true,
+                    frame_queued: false,
+                    a_hover: still,
+                    a_press: still,
+                    a_focus: still,
+                    a_switch: Anim::new(on as i32 as f32),
+                    a_seg: Anim::new(mode_index(cfg.auto) as f32),
+                    a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
+                    a_swap: Anim::new(1.0),
                     cfg,
                     note,
                     _target: target,
@@ -137,7 +198,7 @@ impl Settings {
                     focus: None,
                     ring: false,
                     recording: false,
-                    autostart: autostart::enabled(),
+                    autostart: on,
                     percent: Edit::default(),
                     a: Edit::default(),
                     b: Edit::default(),
@@ -150,6 +211,12 @@ impl Settings {
                 s.scale = GetDpiForWindow(hwnd) as f32 / 96.0;
                 s.resize(None)?;
                 s.set_theme(theme)?;
+                if theme.animations {
+                    // Inhalt gleitet beim Oeffnen leicht nach oben ein.
+                    s.layer.visual.SetOffsetY(&s.gfx.ease(28.0 * s.scale, 0.0, 0.28)?)?;
+                    s.layer.animate_opacity(&s.gfx.ease(0.0, 1.0, 0.2)?)?;
+                    s.gfx.commit()?;
+                }
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
                 Ok(s)
@@ -198,7 +265,7 @@ impl Settings {
     fn fill_fields(&mut self) {
         self.percent.set(&self.cfg.percent.to_string());
         let deg = |v: Option<f64>| v.map(|v| v.to_string().replace('.', ",")).unwrap_or_default();
-        let (a, b) = match self.cfg.auto {
+        let (a, b) = match self.shown {
             Auto::Sun => (deg(self.cfg.lat), deg(self.cfg.lon)),
             _ => (format_time(self.cfg.light_at), format_time(self.cfg.dark_at)),
         };
@@ -216,7 +283,7 @@ impl Settings {
     }
 
     fn valid(&self, c: Ctl) -> bool {
-        let sun = self.cfg.auto == Auto::Sun;
+        let sun = self.shown == Auto::Sun;
         let ok = |e: &Edit, max| if sun { parse_coord(&e.string(), max).is_some() } else { parse_time(&e.string()).is_some() };
         match c {
             Ctl::Percent => self.percent.string().trim().parse().is_ok_and(|p: i32| (50..=100).contains(&p)),
@@ -249,19 +316,26 @@ impl Settings {
 
     /// Bedienelemente von oben nach unten; die Reihenfolge gilt auch fuer Tab.
     fn controls(&self) -> Vec<(Ctl, D2D_RECT_F)> {
+        let open = self.cfg.auto != Auto::Off;
+        let mut v = Self::places(if open { 1.0 } else { 0.0 });
+        v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
+        v
+    }
+
+    /// `expand`: wie weit die Zeile mit den Feldern aufgeklappt ist (0 bis 1).
+    fn places(expand: f32) -> Vec<(Ctl, D2D_RECT_F)> {
         let r = W - M - 14.0;
         let mut v = vec![
             (Ctl::Hotkey, rect(r - 200.0, 57.0, r, 89.0)),
-            (Ctl::Autostart, rect(r - 44.0, 117.0, r, 137.0)),
+            (Ctl::Autostart, rect(r - 40.0, 117.0, r, 137.0)),
             (Ctl::Percent, rect(r - 64.0, 165.0, r, 197.0)),
             (Ctl::Auto, rect(r - 270.0, 269.0, r, 301.0)),
         ];
         let mut y = 323.0;
-        if self.cfg.auto != Auto::Off {
-            v.push((Ctl::FieldA, rect(M + 90.0, y, M + 200.0, y + 32.0)));
-            v.push((Ctl::FieldB, rect(M + 310.0, y, M + 420.0, y + 32.0)));
-            y += 54.0;
-        }
+        let fy = y - 12.0 * (1.0 - expand);
+        v.push((Ctl::FieldA, rect(M + 90.0, fy, M + 200.0, fy + 32.0)));
+        v.push((Ctl::FieldB, rect(M + 310.0, fy, M + 420.0, fy + 32.0)));
+        y += 54.0 * expand;
         for dark in [false, true] {
             v.push((Ctl::Wall(dark), rect(r - 270.0, y, r - 40.0, y + 32.0)));
             v.push((Ctl::Clear(dark), rect(r - 32.0, y, r, y + 32.0)));
@@ -282,19 +356,45 @@ impl Settings {
         }
     }
 
+    fn animating(&self) -> bool {
+        let all = [self.a_switch, self.a_seg, self.a_expand, self.a_swap];
+        all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
+    }
+
+    /// Wartet auf das naechste Monitorbild; laeuft nur waehrend einer Animation.
+    pub fn next_frame(&mut self) {
+        self.frame_queued = false;
+        unsafe {
+            let _ = DwmFlush();
+        }
+    }
+
     pub fn paint(&mut self) -> Result<()> {
+        // Vor dem Zeichnen fragen, damit nach dem Ende noch das letzte Bild kommt.
+        if self.animating() && !self.frame_queued {
+            self.frame_queued = unsafe { PostMessageW(Some(self.hwnd), M_FRAME, WPARAM(0), LPARAM(0)).is_ok() };
+        }
         let (w, h) = (self.px(W), self.px(H));
-        let ctl = self.controls();
+        let expand = self.a_expand.get();
+        let ctl = Self::places(expand);
         let status = self.status();
         let ok = |c| self.valid(c);
         let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
-        let card = if t.dark { rgba(0xFFFFFF, 0.05) } else { rgba(0xFFFFFF, 0.65) };
-        let box_ = if t.dark { rgba(0xFFFFFF, 0.08) } else { rgba(0xFFFFFF, 0.9) };
+        let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
+        // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
+        let card = pick(0.05, rgba(0xFFFFFF, 0.70));
+        let fill = [pick(0.061, rgba(0xFFFFFF, 0.70)), pick(0.095, rgba(0xF9F9F9, 0.50)), pick(0.033, rgba(0xF0F0F0, 0.35))];
+        let border = pick(0.09, rgba(0, 0.10));
         let on_accent = if t.dark { rgba(0, 1.0) } else { rgba(0xFFFFFF, 1.0) };
-        let (focus, ring, rec, auto_on) = (self.focus, self.ring, self.recording, self.autostart);
+        let (focus, ring, rec) = (self.focus, self.ring, self.recording);
+        let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
+        let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
+        let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
         let (body, small, head, center, note) = (&self.body, &self.small, &self.head, &self.center, &self.note);
         let (ep, ea, eb) = (&self.percent, &self.a, &self.b);
+        let sun = self.shown == Auto::Sun;
+        let caret = self.active && self.caret_on;
 
         self.layer.draw(g, w, h, self.scale, |c: &Canvas| {
             if !t.transparency {
@@ -305,6 +405,7 @@ impl Settings {
             let row = |y: f32, title: &str, sub: &str| {
                 let r = rect(M, y, W - M, y + 50.0);
                 c.fill(r, 6.0, card);
+                c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
                 if sub.is_empty() {
                     c.text(title, body, rect(M + 14.0, y, 300.0, y + 50.0), t.text());
                 } else {
@@ -317,13 +418,21 @@ impl Settings {
             row(156.0, "Größe bei „Fast maximieren“ in Prozent", "50 bis 100");
             row(260.0, "Automatischer Wechsel", "");
             let mut end = 314.0;
+            // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.
+            let gap = rect(0.0, 311.0, W, 311.0 + 56.0 * expand);
             for (k, r) in &ctl {
                 let y = r.top - 9.0;
                 match k {
-                    Ctl::FieldA => {
-                        row(y, if cfg.auto == Auto::Sun { "Breite" } else { "Hell ab" }, "");
-                        let l = if cfg.auto == Auto::Sun { "Länge" } else { "Dunkel ab" };
-                        c.text(l, body, rect(M + 230.0, y, M + 308.0, y + 50.0), t.text());
+                    Ctl::FieldA if expand > 0.0 => {
+                        c.push_clip(gap);
+                        c.alpha.set(expand);
+                        row(y, "", "");
+                        c.alpha.set(expand * swap);
+                        let (l, m) = if sun { ("Breite", "Länge") } else { ("Hell ab", "Dunkel ab") };
+                        c.text(l, body, rect(M + 14.0, y, M + 88.0, y + 50.0), t.text());
+                        c.text(m, body, rect(M + 230.0, y, M + 308.0, y + 50.0), t.text());
+                        c.alpha.set(1.0);
+                        c.pop_clip();
                     }
                     Ctl::Wall(d) => {
                         row(y, if *d { "Hintergrundbild dunkel" } else { "Hintergrundbild hell" }, "");
@@ -335,79 +444,116 @@ impl Settings {
             c.text(&status, small, rect(M + 2.0, end + 2.0, W - M, end + 28.0), t.text2());
 
             for (k, r) in &ctl {
+                let i = k.index();
+                let state = mix(mix(fill[0], fill[1], hov[i]), fill[2], prs[i]);
+                let ink = mix(t.text(), t.text2(), prs[i]);
+                let button = |r: D2D_RECT_F, edge: D2D1_COLOR_F| {
+                    c.fill(r, 4.0, state);
+                    c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 1.0, edge);
+                };
                 match k {
                     Ctl::Hotkey => {
-                        c.fill(*r, 4.0, box_);
-                        c.stroke(*r, 4.0, 1.0, if rec { t.accent } else { t.line() });
+                        button(*r, if rec { t.accent } else { border });
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
-                        c.text(&n, center, *r, t.text());
+                        c.text(&n, center, *r, ink);
                     }
                     Ctl::Autostart => {
-                        if auto_on {
-                            c.fill(*r, 10.0, t.accent);
-                            c.fill(rect(r.right - 17.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0), 7.0, on_accent);
-                        } else {
-                            c.stroke(*r, 10.0, 1.0, t.text2());
-                            c.fill(rect(r.left + 4.0, r.top + 4.0, r.left + 16.0, r.bottom - 4.0), 6.0, t.text2());
-                        }
+                        // Aus: Rahmen mit grauem Knopf. An: Akzentflaeche mit hellem oder dunklem Knopf.
+                        let mut on = mix(t.accent, D2D1_COLOR_F { a: 0.85, ..t.accent }, hov[i].max(prs[i]));
+                        on.a *= switch;
+                        let off = 1.0 - switch;
+                        let f = |x: D2D1_COLOR_F| D2D1_COLOR_F { a: x.a * off, ..x };
+                        c.fill(*r, 10.0, f(pick(0.03 + 0.04 * hov[i], rgba(0, 0.03 + 0.03 * hov[i]))));
+                        c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 9.5, 1.0, f(t.text3()));
+                        c.fill(*r, 10.0, on);
+                        // Der Knopf waechst unter der Maus und wird beim Druecken breiter.
+                        let size = 12.0 + 2.0 * hov[i].max(prs[i]);
+                        let wide = size + 3.0 * prs[i];
+                        let left = r.left + 10.0 - size / 2.0;
+                        let right = r.right - 10.0 + size / 2.0 - wide;
+                        let x = left + (right - left) * switch;
+                        let y = r.top + 10.0 - size / 2.0;
+                        c.fill(rect(x, y, x + wide, y + size), size / 2.0, mix(t.text2(), on_accent, switch));
                     }
                     Ctl::Auto => {
-                        c.fill(*r, 4.0, box_);
-                        for (i, (a, n)) in
-                            [(Auto::Off, "Aus"), (Auto::Times, "Uhrzeiten"), (Auto::Sun, "Sonne")].iter().enumerate()
-                        {
-                            let s = rect(r.left + 90.0 * i as f32, r.top, r.left + 90.0 * (i + 1) as f32, r.bottom);
-                            let on = cfg.auto == *a;
-                            if on {
-                                c.fill(s, 4.0, t.accent);
-                            }
-                            c.text(n, center, s, if on { on_accent } else { t.text() });
+                        c.fill(*r, 4.0, fill[2]);
+                        c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 1.0, border);
+                        if let Some(n) = hover_seg {
+                            let x = r.left + 90.0 * n as f32;
+                            let hl = D2D1_COLOR_F { a: t.select().a * 0.5 * hov[i], ..t.select() };
+                            c.fill(rect(x + 3.0, r.top + 3.0, x + 87.0, r.bottom - 3.0), 3.0, hl);
+                        }
+                        let x = r.left + 90.0 * seg;
+                        c.fill(rect(x, r.top, x + 90.0, r.bottom), 4.0, pick(0.10, rgba(0xFFFFFF, 1.0)));
+                        c.stroke(rect(x + 0.5, r.top + 0.5, x + 89.5, r.bottom - 0.5), 4.0, 1.0, border);
+                        let half = 8.0 - 2.0 * prs[i];
+                        c.fill(rect(x + 45.0 - half, r.bottom - 4.0, x + 45.0 + half, r.bottom - 1.0), 1.5, t.accent);
+                        for (n, (_, name)) in MODES.iter().enumerate() {
+                            let x = r.left + 90.0 * n as f32;
+                            let near = (1.0 - (seg - n as f32).abs()).clamp(0.0, 1.0);
+                            c.text(name, center, rect(x, r.top, x + 90.0, r.bottom - 1.0), mix(t.text2(), t.text(), near));
                         }
                     }
+                    Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
                     Ctl::Percent | Ctl::FieldA | Ctl::FieldB => {
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FieldA => (ea, valid[1]),
                             _ => (eb, valid[2]),
                         };
-                        c.fill(*r, 4.0, box_);
-                        let foc = focus == Some(*k);
+                        let fade = if *k == Ctl::Percent { 1.0 } else { expand };
+                        let (l, x) = text_line(g, body, e, r)?;
+                        if *k != Ctl::Percent {
+                            c.push_clip(gap);
+                        }
+                        c.alpha.set(fade);
+                        let here = focus == Some(*k);
+                        c.fill(*r, 4.0, mix(state, if t.dark { rgba(0x1E1E1E, 0.7) } else { rgba(0xFFFFFF, 1.0) }, foc[i]));
+                        c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 1.0, border);
+                        c.fill(rect(r.left + 2.0, r.bottom - 1.0, r.right - 2.0, r.bottom), 0.0, t.text3());
                         let bad = !good && !e.text.is_empty();
-                        let line = if bad { rgba(0xE5484D, 1.0) } else if foc { t.accent } else { t.text3() };
-                        c.fill(rect(r.left + 2.0, r.bottom - if foc || bad { 2.0 } else { 1.0 }, r.right - 2.0, r.bottom), 0.0, line);
-                        let l = g.layout(&e.text, body, 2000.0, 32.0)?;
-                        let at = |i: usize| {
-                            let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-                            unsafe {
-                                let _ = l.HitTestTextPosition(i as u32, false, &mut x, &mut y, &mut m);
-                            }
-                            x
-                        };
-                        let shift = (at(e.caret) - (r.right - r.left - 22.0)).max(0.0);
-                        let x = r.left + 10.0 - shift;
+                        let grow = if bad { 1.0 } else { foc[i] };
+                        if grow > 0.0 {
+                            let (mid, half) = ((r.left + r.right) / 2.0, (r.right - r.left - 3.0) / 2.0 * grow);
+                            let line = if bad { rgba(0xE5484D, 1.0) } else { t.accent };
+                            c.fill(rect(mid - half, r.bottom - 2.0, mid + half, r.bottom), 1.0, line);
+                        }
+                        if *k != Ctl::Percent {
+                            c.alpha.set(fade * swap);
+                        }
                         c.clip(rect(r.left + 4.0, r.top, r.right - 4.0, r.bottom - 2.0), || {
-                            if foc {
+                            if here {
                                 let (a, b) = e.selection();
                                 if a != b {
-                                    c.fill(rect(x + at(a), r.top + 7.0, x + at(b), r.bottom - 7.0), 2.0, D2D1_COLOR_F { a: 0.4, ..t.accent });
+                                    let hl = D2D1_COLOR_F { a: 0.4, ..t.accent };
+                                    c.fill(rect(x + text_x(&l, a), r.top + 7.0, x + text_x(&l, b), r.bottom - 7.0), 2.0, hl);
                                 }
-                                let cx = x + at(e.caret);
-                                c.fill(rect(cx, r.top + 7.0, cx + 1.2, r.bottom - 7.0), 0.0, t.text());
+                                if caret {
+                                    let cx = x + text_x(&l, e.caret);
+                                    c.fill(rect(cx, r.top + 7.0, cx + 1.2, r.bottom - 7.0), 0.0, t.text());
+                                }
                             }
                             c.layout(&l, x, r.top, t.text());
                         });
+                        c.alpha.set(1.0);
+                        if *k != Ctl::Percent {
+                            c.pop_clip();
+                        }
                     }
                     Ctl::Wall(d) => {
                         let p = if *d { &cfg.wall_dark } else { &cfg.wall_light };
                         let n = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned());
-                        c.fill(*r, 4.0, box_);
-                        c.stroke(*r, 4.0, 1.0, t.line());
+                        button(*r, border);
                         let inner = rect(r.left + 8.0, r.top, r.right - 8.0, r.bottom);
-                        c.text(n.as_deref().unwrap_or("Bild auswählen …"), center, inner, t.text());
+                        c.text(n.as_deref().unwrap_or("Bild auswählen …"), center, inner, ink);
                     }
                     Ctl::Clear(d) => {
                         let empty = if *d { &cfg.wall_dark } else { &cfg.wall_light }.is_empty();
-                        c.text("✕", center, *r, if empty { t.line() } else { t.text2() });
+                        if !empty {
+                            let hl = t.select();
+                            c.fill(*r, 4.0, D2D1_COLOR_F { a: hl.a * hov[i] * (1.0 - 0.4 * prs[i]), ..hl });
+                        }
+                        c.text("✕", center, *r, if empty { t.line() } else { mix(t.text2(), t.text(), hov[i]) });
                     }
                 }
                 if ring && focus == Some(*k) {
@@ -427,16 +573,37 @@ impl Settings {
         }
     }
 
+    fn secs(&self, s: f32) -> f32 {
+        if self.theme.animations { s } else { 0.0 }
+    }
+
     fn set_auto(&mut self, a: Auto) -> Reply {
         self.commit();
-        self.cfg.auto = a;
-        self.fill_fields();
+        let was = std::mem::replace(&mut self.cfg.auto, a);
+        let n = self.secs(NORMAL);
+        self.a_seg.go(mode_index(a) as f32, n);
+        self.a_expand.go((a != Auto::Off) as i32 as f32, n);
+        if a != Auto::Off {
+            if was != Auto::Off && was != a {
+                self.a_swap.restart(0.0, 1.0, n);
+            }
+            self.shown = a;
+            self.fill_fields();
+        }
         Reply::Changed
     }
 
     fn move_focus(&mut self, to: Option<Ctl>) -> Reply {
         let changed = self.commit();
+        let f = self.secs(FAST);
+        if let Some(o) = self.focus {
+            self.a_focus[o.index()].go(0.0, f);
+        }
+        if let Some(n) = to {
+            self.a_focus[n.index()].go(1.0, f);
+        }
         self.focus = to;
+        self.blink();
         if let Some(e) = to.and_then(|c| self.field(c)) {
             e.select_all();
         }
@@ -452,6 +619,8 @@ impl Settings {
             Ctl::Autostart => {
                 autostart::set(!self.autostart);
                 self.autostart = autostart::enabled();
+                let n = self.secs(NORMAL);
+                self.a_switch.go(self.autostart as i32 as f32, n);
                 Reply::None
             }
             Ctl::Wall(d) => Reply::Pick(d),
@@ -463,35 +632,165 @@ impl Settings {
         }
     }
 
-    pub fn click(&mut self, x: i32, y: i32) -> Reply {
+    fn at(&self, x: i32, y: i32) -> Option<(Ctl, D2D_RECT_F)> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        self.controls().into_iter().find(|(_, r)| inside(r, x, y))
+    }
+
+    /// Mausbewegung, `None` = Maus hat das Fenster verlassen. Liefert, ob neu gezeichnet werden muss.
+    pub fn mouse(&mut self, at: Option<(i32, i32)>) -> bool {
+        // Text markieren, solange die Taste gehalten wird
+        if let (Some((x, _)), Some(c)) = (at, self.pressed)
+            && let Some(i) = self.caret_at(c, x)
+            && let Some(e) = self.field(c)
+        {
+            let moved = e.caret != i;
+            e.go(i, true);
+            return moved;
+        }
+        if at.is_some() && self.hover.is_none() {
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut t);
+            }
+        }
+        let hit = at.and_then(|(x, y)| self.at(x, y));
+        let seg = match (hit, at) {
+            (Some((Ctl::Auto, r)), Some((x, _))) => Some((((x as f32 / self.scale) - r.left) / 90.0).clamp(0.0, 2.0) as usize),
+            _ => None,
+        };
+        let new = hit.map(|h| h.0);
+        let changed = new != self.hover || (seg.is_some() && seg != self.hover_seg);
+        if new != self.hover {
+            let f = self.secs(FAST);
+            if let Some(o) = self.hover {
+                self.a_hover[o.index()].go(0.0, f);
+            }
+            if let Some(n) = new {
+                self.a_hover[n.index()].go(1.0, f);
+            }
+            self.hover = new;
+        }
+        if seg.is_some() {
+            self.hover_seg = seg;
+        }
+        changed
+    }
+
+    /// Textcursor ueber Eingabefeldern
+    pub fn text_cursor(&self, hit: u32) -> bool {
+        let field = matches!(self.hover, Some(Ctl::Percent | Ctl::FieldA | Ctl::FieldB));
+        if !field || hit != HTCLIENT {
+            return false;
+        }
+        unsafe {
+            if let Ok(c) = LoadCursorW(None, IDC_IBEAM) {
+                SetCursor(Some(c));
+            }
+        }
+        true
+    }
+
+    /// Zeichenposition unter der Maus
+    fn caret_at(&self, c: Ctl, x: i32) -> Option<usize> {
+        let e = match c {
+            Ctl::Percent => &self.percent,
+            Ctl::FieldA => &self.a,
+            Ctl::FieldB => &self.b,
+            _ => return None,
+        };
+        let r = self.controls().into_iter().find(|k| k.0 == c)?.1;
+        let (l, x0) = text_line(&self.gfx, &self.body, e, &r).ok()?;
+        let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+        unsafe { l.HitTestPoint(x as f32 / self.scale - x0, 16.0, &mut trail, &mut inside, &mut m).ok()? };
+        Some((m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize)
+    }
+
+    pub fn press(&mut self, x: i32, y: i32) -> Reply {
         self.ring = false;
         let was = std::mem::take(&mut self.recording);
-        let hit = self.controls().into_iter().find(|(_, r)| inside(r, x, y));
-        let moved = self.move_focus(hit.map(|h| h.0));
-        let r = match hit {
-            Some((Ctl::Auto, r)) => {
-                let i = ((x - r.left) / 90.0) as usize;
-                self.set_auto([Auto::Off, Auto::Times, Auto::Sun][i.min(2)])
+        let hit = self.at(x, y).map(|h| h.0);
+        self.mouse(Some((x, y)));
+        let caret = hit.and_then(|c| self.caret_at(c, x));
+        let moved = if hit != self.focus { self.move_focus(hit) } else { Reply::None };
+        self.pressed = hit;
+        if let Some(c) = hit {
+            let f = self.secs(FAST);
+            self.a_press[c.index()].go(1.0, f);
+            if let (Some(i), Some(e)) = (caret, self.field(c)) {
+                e.go(i, false);
+                self.blink();
             }
-            Some((c, _)) if self.field(c).is_none() => self.activate(c),
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+        }
+        // Nach abgebrochener Aufnahme muss der alte Hotkey wieder scharf werden.
+        if was { Reply::Changed } else { moved }
+    }
+
+    /// Ausgeloest wird wie in Windows erst beim Loslassen auf demselben Element.
+    pub fn release(&mut self, x: i32, y: i32) -> Reply {
+        let Some(c) = self.pressed.take() else { return Reply::None };
+        let f = self.secs(FAST);
+        self.a_press[c.index()].go(0.0, f);
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        match self.at(x, y) {
+            Some((k, r)) if k == c => {
+                if c == Ctl::Auto {
+                    let i = ((x as f32 / self.scale - r.left) / 90.0).clamp(0.0, 2.0) as usize;
+                    return self.set_auto(MODES[i].0);
+                }
+                if self.field(c).is_none() { self.activate(c) } else { Reply::None }
+            }
             _ => Reply::None,
-        };
-        match r {
-            // Nach abgebrochener Aufnahme muss der alte Hotkey wieder scharf werden.
-            Reply::None if was => Reply::Changed,
-            Reply::None => moved,
-            r => r,
         }
     }
 
-    pub fn char(&mut self, c: u16) -> bool {
-        match self.focus.and_then(|f| self.field(f)) {
-            Some(e) if c > 32 => {
-                e.insert(&[c]);
-                true
+    pub fn cancel(&mut self) -> Reply {
+        if let Some(c) = self.pressed.take() {
+            let f = self.secs(FAST);
+            self.a_press[c.index()].go(0.0, f);
+        }
+        Reply::None
+    }
+
+    pub fn set_active(&mut self, on: bool) {
+        self.active = on;
+        self.blink();
+    }
+
+    /// Cursor sofort zeigen und neu blinken lassen; ohne Feld oder Fokus ruht der Timer.
+    fn blink(&mut self) {
+        self.caret_on = true;
+        let field = matches!(self.focus, Some(Ctl::Percent | Ctl::FieldA | Ctl::FieldB));
+        unsafe {
+            let ms = GetCaretBlinkTime();
+            if field && self.active && ms != 0 && ms != u32::MAX {
+                SetTimer(Some(self.hwnd), T_BLINK, ms, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), T_BLINK);
             }
-            _ => false,
+        }
+    }
+
+    pub fn caret_tick(&mut self) {
+        self.caret_on = !self.caret_on;
+    }
+
+    pub fn char(&mut self, c: u16) {
+        if c > 32
+            && let Some(e) = self.focus.and_then(|f| self.field(f))
+        {
+            e.insert(&[c]);
+            self.blink();
         }
     }
 
@@ -513,6 +812,7 @@ impl Settings {
             return Reply::None;
         }
         self.ring = true;
+        self.blink();
         let hwnd = self.hwnd;
         let list: Vec<Ctl> = self.controls().into_iter().map(|c| c.0).collect();
         let pos = self.focus.and_then(|f| list.iter().position(|c| *c == f));
@@ -549,4 +849,19 @@ impl Settings {
         }
         Reply::None
     }
+}
+
+fn text_x(l: &IDWriteTextLayout, i: usize) -> f32 {
+    let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+    unsafe {
+        let _ = l.HitTestTextPosition(i as u32, false, &mut x, &mut y, &mut m);
+    }
+    x
+}
+
+/// Textzeile eines Felds samt linker Kante; langer Text wird zum Cursor hin verschoben.
+fn text_line(g: &Gfx, f: &IDWriteTextFormat, e: &Edit, r: &D2D_RECT_F) -> Result<(IDWriteTextLayout, f32)> {
+    let l = g.layout(&e.text, f, 2000.0, 32.0)?;
+    let shift = (text_x(&l, e.caret) - (r.right - r.left - 22.0)).max(0.0);
+    Ok((l, r.left + 10.0 - shift))
 }

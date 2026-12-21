@@ -9,7 +9,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Apps aus Startmenü und Store suchen und starten, häufig genutzte oben
 - Befehle: Zentrieren, Fast maximieren, Dark/Light Mode umschalten, Einstellungen
 - automatischer Theme-Wechsel nach Uhrzeit oder Sonnenstand, je mit Hintergrundbild
-- Tray-Symbol und Autostart (abschaltbar)
+- Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 
 ## Bauen
 

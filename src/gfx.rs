@@ -1,6 +1,7 @@
 //! Duenne Schicht um Direct3D/Direct2D/DirectWrite/DirectComposition.
 //! Gezeichnet wird nur, wenn sich etwas aendert. Animationen laufen im
 //! Fenstermanager (DWM) und koennen das Tippen deshalb nicht ausbremsen.
+use std::cell::Cell;
 use windows::{
     Win32::{
         Foundation::*,
@@ -163,7 +164,7 @@ impl Layer {
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            let r = f(&Canvas { dc: &dc, brush });
+            let r = f(&Canvas { dc: &dc, brush, alpha: Cell::new(1.0) });
             surface.EndDraw()?;
             r
         }
@@ -173,19 +174,25 @@ impl Layer {
 pub struct Canvas<'a> {
     pub dc: &'a ID2D1DeviceContext,
     pub brush: ID2D1SolidColorBrush,
+    /// Deckkraft fuer alles Folgende, zum Ein- und Ausblenden einzelner Teile
+    pub alpha: Cell<f32>,
 }
 
 impl Canvas<'_> {
+    fn color(&self, mut c: D2D1_COLOR_F) {
+        c.a *= self.alpha.get();
+        unsafe { self.brush.SetColor(&c) }
+    }
     pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         unsafe {
-            self.brush.SetColor(&c);
+            self.color(c);
             let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
             self.dc.FillRoundedRectangle(&rr, &self.brush);
         }
     }
     pub fn stroke(&self, r: D2D_RECT_F, radius: f32, width: f32, c: D2D1_COLOR_F) {
         unsafe {
-            self.brush.SetColor(&c);
+            self.color(c);
             let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
             self.dc.DrawRoundedRectangle(&rr, &self.brush, width, None);
         }
@@ -193,21 +200,25 @@ impl Canvas<'_> {
     pub fn text(&self, s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F) {
         let t: Vec<u16> = s.encode_utf16().collect();
         unsafe {
-            self.brush.SetColor(&c);
+            self.color(c);
             self.dc.DrawText(&t, f, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
     pub fn layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: D2D1_COLOR_F) {
         unsafe {
-            self.brush.SetColor(&c);
+            self.color(c);
             self.dc.DrawTextLayout(Vector2 { x, y }, l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
     }
+    pub fn push_clip(&self, r: D2D_RECT_F) {
+        unsafe { self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
+    }
+    pub fn pop_clip(&self) {
+        unsafe { self.dc.PopAxisAlignedClip() }
+    }
     pub fn clip(&self, r: D2D_RECT_F, f: impl FnOnce()) {
-        unsafe {
-            self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            f();
-            self.dc.PopAxisAlignedClip();
-        }
+        self.push_clip(r);
+        f();
+        self.pop_clip();
     }
 }

@@ -1,6 +1,7 @@
 //! Husch: schlanker Launcher fuer Windows 11.
 #![windows_subsystem = "windows"]
 
+mod anim;
 mod apps;
 mod autostart;
 mod commands;
@@ -8,6 +9,7 @@ mod config;
 mod edit;
 mod gfx;
 mod launcher;
+mod menu;
 mod schedule;
 mod search;
 mod settings;
@@ -19,6 +21,7 @@ mod window;
 use commands::Cmd;
 use config::Config;
 use launcher::{Action, Item, Launcher, Next};
+use menu::{Entry, Menu, Pick};
 use search::Usage;
 use settings::{Reply, Settings, hotkey_name};
 use std::{
@@ -31,7 +34,7 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{Com::*, LibraryLoader::*, Threading::CreateMutexW},
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -44,6 +47,8 @@ const M_OPEN: u32 = WM_APP + 4;
 const M_WORK: u32 = WM_APP + 5;
 const M_TICK: u32 = WM_APP + 6;
 const M_SETTINGS: u32 = WM_APP + 7;
+const M_MENU: u32 = WM_APP + 8;
+const M_MENU_CLOSE: u32 = WM_APP + 9;
 const T_SCHEDULE: usize = 10;
 const HK_OPEN: i32 = 1;
 
@@ -62,6 +67,7 @@ struct App {
     /// Gerade registrierter Hotkey; weicht ab, wenn der gewuenschte belegt ist.
     active: Option<(u32, u32)>,
     settings: Option<Settings>,
+    menu: Option<Menu>,
 }
 
 thread_local! {
@@ -347,6 +353,47 @@ impl App {
         }
     }
 
+    fn open_menu(&mut self, x: i32, y: i32) {
+        self.close_menu();
+        let hotkey = self.active.map(hotkey_name).unwrap_or_default();
+        self.menu = Menu::open(self.ui.gfx(), Theme::read(), hotkey, x, y).ok();
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(m) = self.menu.take() {
+            let h = m.hwnd;
+            drop(m);
+            unsafe {
+                let _ = DestroyWindow(h);
+            }
+        }
+    }
+
+    fn picked(&mut self, p: Pick) {
+        let e = match p {
+            Pick::Nothing => {
+                if self.menu.as_mut().is_some_and(|m| m.paint().is_err()) {
+                    self.close_menu();
+                }
+                return;
+            }
+            Pick::Close => return self.close_menu(),
+            Pick::Run(e) => e,
+        };
+        match e {
+            Entry::Open => {
+                let _ = self.open();
+            }
+            Entry::Theme => self.switch(!Theme::read().dark),
+            Entry::Settings => self.open_settings(),
+            Entry::Quit => unsafe {
+                let _ = PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+        }
+        // Erst jetzt schliessen: solange das Menue vorne ist, darf das neue Fenster den Fokus bekommen.
+        self.close_menu();
+    }
+
     fn close_settings(&mut self) {
         if let Some(s) = &mut self.settings {
             s.commit();
@@ -437,6 +484,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             a.open_settings();
             Ok(())
         }),
+        M_MENU => with(|a| {
+            a.open_menu(wp.0 as i16 as i32, (wp.0 >> 16) as i16 as i32);
+            Ok(())
+        }),
+        M_MENU_CLOSE => with(|a| {
+            if a.menu.as_ref().is_some_and(|m| m.hwnd.0 as usize == wp.0) {
+                a.close_menu();
+            }
+            Ok(())
+        }),
         M_WORK => with(App::work),
         M_OPEN => with(|a| if a.ui.visible { Ok(()) } else { a.open() }),
         WM_CHAR => with(|a| {
@@ -468,11 +525,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             match (lp.0 & 0xFFFF) as u32 {
                 // NIN_SELECT (Klick) und NIN_KEYSELECT (Tastatur)
                 0x400 | 0x401 => post(M_OPEN),
-                WM_CONTEXTMENU => match tray::menu(hwnd) {
-                    tray::OPEN => post(M_OPEN),
-                    tray::SETTINGS => post(M_SETTINGS),
-                    tray::QUIT => post(WM_CLOSE),
-                    _ => {}
+                // Position des Symbols, auch wenn das Menue per Tastatur geoeffnet wird
+                WM_CONTEXTMENU => unsafe {
+                    let _ = PostMessageW(Some(hwnd), M_MENU, wp, LPARAM(0));
                 },
                 _ => {}
             }
@@ -506,17 +561,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 /// Die alte Oberflaeche muss weg sein, bevor das Fenster eine neue bekommt.
 fn rebuild(hwnd: HWND) {
     with(App::close_settings);
+    with(App::close_menu);
     let Some(old) = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.take())) else { return };
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings } = old;
+    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings, menu } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings };
+            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings, menu };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -528,12 +584,71 @@ fn device_lost(e: &Error) -> bool {
     [0x887A0005u32, 0x887A0006, 0x887A0007, 0x8899000C].contains(&(e.code().0 as u32))
 }
 
+extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+    let handled = with(|a| {
+        let Some(m) = &mut a.menu else { return false };
+        let p = match msg {
+            WM_MOUSEMOVE if !m.hover(x, y) => return true,
+            WM_MOUSEMOVE => Pick::Nothing,
+            WM_LBUTTONDOWN => {
+                m.press(x, y);
+                Pick::Nothing
+            }
+            WM_LBUTTONUP => m.release(x, y),
+            WM_KEYDOWN | WM_SYSKEYDOWN => m.key(VIRTUAL_KEY(wp.0 as u16)),
+            _ => return false,
+        };
+        a.picked(p);
+        true
+    });
+    match msg {
+        _ if handled == Some(true) => LRESULT(0),
+        WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        // Klick daneben: Menue schliessen.
+        WM_ACTIVATE if wp.0 & 0xFFFF == 0 => {
+            unsafe {
+                if let Ok(main) = FindWindowW(CLASS, None) {
+                    let _ = PostMessageW(Some(main), M_MENU_CLOSE, WPARAM(hwnd.0 as usize), LPARAM(0));
+                }
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
 extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let handled = with(|a| {
         let Some(s) = &mut a.settings else { return false };
         let r = match msg {
             WM_CLOSE => Reply::Close,
-            WM_LBUTTONDOWN => s.click(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
+            WM_MOUSEMOVE | WM_MOUSELEAVE => {
+                let at = (msg == WM_MOUSEMOVE).then_some((lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32));
+                if !s.mouse(at) {
+                    return true;
+                }
+                Reply::None
+            }
+            WM_LBUTTONDOWN => s.press(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
+            WM_LBUTTONUP => s.release(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
+            WM_CAPTURECHANGED => s.cancel(),
+            WM_SETCURSOR if s.text_cursor(lp.0 as u32 & 0xFFFF) => return true,
+            WM_ACTIVATE => {
+                s.set_active(wp.0 & 0xFFFF != 0);
+                a.reply(Reply::None);
+                return false;
+            }
+            WM_TIMER => {
+                s.caret_tick();
+                Reply::None
+            }
+            settings::M_FRAME => {
+                s.next_frame();
+                Reply::None
+            }
             // Alt+F4 bleibt Windows ueberlassen.
             WM_SYSKEYDOWN if wp.0 as u16 == VK_F4.0 => return false,
             WM_KEYDOWN | WM_SYSKEYDOWN => s.key(VIRTUAL_KEY(wp.0 as u16)),
@@ -590,6 +705,7 @@ fn run() -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
+        RegisterClassExW(&WNDCLASSEXW { lpfnWndProc: Some(menu_proc), lpszClassName: menu::CLASS, ..wc });
         let icon = LoadImageW(Some(inst), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED)?;
         RegisterClassExW(&WNDCLASSEXW {
             lpfnWndProc: Some(settings_proc),
@@ -633,6 +749,7 @@ fn run() -> Result<()> {
             cfg: Config::load(),
             active: None,
             settings: None,
+            menu: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);

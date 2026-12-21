@@ -8,10 +8,6 @@ use windows::{
     core::*,
 };
 
-pub const OPEN: usize = 1;
-pub const QUIT: usize = 2;
-pub const SETTINGS: usize = 3;
-
 pub fn put(dst: &mut [u16], s: &str) {
     let n = dst.len() - 1;
     dst.fill(0);
@@ -54,24 +50,5 @@ pub fn notify(hwnd: HWND, title: &str, text: &str) {
 pub fn remove(hwnd: HWND) {
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &data(hwnd));
-    }
-}
-
-/// Zeigt das Menue und liefert die gewaehlte Nummer (0 = nichts).
-pub fn menu(hwnd: HWND) -> usize {
-    unsafe {
-        let Ok(m) = CreatePopupMenu() else { return 0 };
-        let _ = AppendMenuW(m, MF_STRING, OPEN, w!("Husch öffnen"));
-        let _ = AppendMenuW(m, MF_STRING, SETTINGS, w!("Einstellungen"));
-        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(m, MF_STRING, QUIT, w!("Beenden"));
-        let _ = SetMenuDefaultItem(m, OPEN as u32, 0);
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        // Noetig, damit sich das Menue beim Klick daneben wieder schliesst.
-        let _ = SetForegroundWindow(hwnd);
-        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None);
-        let _ = DestroyMenu(m);
-        r.0 as usize
     }
 }
