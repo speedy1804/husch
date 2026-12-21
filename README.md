@@ -9,7 +9,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Apps aus Startmenü und Store suchen und starten, häufig genutzte oben
 - Befehle: Zentrieren, Fast maximieren, Dark/Light Mode umschalten, Einstellungen
 - automatischer Theme-Wechsel nach Uhrzeit oder Sonnenstand, je mit Hintergrundbild
-- Bis zu 5 Apps oder Befehle anpinnen (Strg+P)
+- Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 

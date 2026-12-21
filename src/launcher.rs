@@ -63,6 +63,8 @@ pub enum Next {
     Run,
     /// Auswahl anpinnen oder loesen
     Pin,
+    /// Angepinnte Auswahl verschieben, `true` = nach oben
+    Shift(bool),
 }
 
 struct Fonts {
@@ -94,6 +96,9 @@ pub struct Launcher {
     /// Beides in der ungescrollten Liste gemessen, in DIP
     scroll: Anim,
     mark_y: Anim,
+    /// Zwei Zeilen tauschen die Plaetze; laeuft von 1 nach 0
+    swap: Anim,
+    swapped: (usize, usize),
     /// Es laeuft eine Bewegung, die App soll laufend `frame` aufrufen.
     pub moving: bool,
     /// Kurze Rueckmeldung unten links
@@ -173,6 +178,8 @@ impl Launcher {
                 sel: 0,
                 scroll: Anim::new(0.0),
                 mark_y: Anim::new(0.0),
+                swap: Anim::new(0.0),
+                swapped: (0, 0),
                 moving: false,
                 flash: None,
                 list,
@@ -243,6 +250,7 @@ impl Launcher {
     /// `keep`: Auswahl behalten, weil sich nur die App-Liste im Hintergrund erneuert hat.
     pub fn set_items(&mut self, items: Vec<Item>, keep: bool) -> Result<()> {
         let old = if keep { self.selected() } else { None };
+        self.swap = Anim::new(0.0);
         self.items = items;
         if let Some(i) = old.and_then(|o| self.items.iter().position(|i| i.action == o)) {
             return self.select(i, false);
@@ -250,6 +258,29 @@ impl Launcher {
         self.sel = 0;
         self.scroll = Anim::new(0.0);
         self.place_mark(false)?;
+        self.paint()
+    }
+
+    /// Verschieben geht nur in der Ansicht ohne Suchtext, denn nur dort steht die eigene Reihenfolge.
+    fn sortable(&self) -> bool {
+        self.edit.string().trim().is_empty() && self.items.get(self.sel).is_some_and(|i| i.pinned)
+    }
+
+    pub fn index(&self) -> usize {
+        self.sel
+    }
+
+    /// Zeigt, wie die Auswahl von Platz `from` an ihren neuen Platz gleitet.
+    pub fn slide(&mut self, from: usize) -> Result<()> {
+        let (to, secs) = (self.sel, self.secs(MOVE_S));
+        let rows = self.rows().0;
+        if from == to || from >= rows.len() {
+            return Ok(());
+        }
+        self.swapped = (from, to);
+        self.swap.restart(1.0, 0.0, secs);
+        self.mark_y.restart(rows[from].0, rows[to].0, secs);
+        self.sync_mark()?;
         self.paint()
     }
 
@@ -315,14 +346,14 @@ impl Launcher {
 
     /// Setzt den Balken an seine augenblickliche Stelle. Er folgt dabei der Liste.
     fn sync_mark(&mut self) -> Result<()> {
-        self.moving = self.scroll.active() || self.mark_y.active();
+        self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active();
         let y = (SEARCH + self.mark_y.get() - self.scroll.get()) * self.scale;
         unsafe { self.mark.visual.SetOffsetY2(y.round()) }
     }
 
     /// Naechstes Bild einer laufenden Bewegung.
     pub fn frame(&mut self) -> Result<()> {
-        let scrolling = self.scroll.active();
+        let scrolling = self.scroll.active() || self.swap.active();
         self.sync_mark()?;
         // Nach dem Ende noch einmal zeichnen, damit alles genau am Ziel steht.
         if scrolling || !self.moving { self.paint() } else { self.gfx.commit() }
@@ -380,7 +411,17 @@ impl Launcher {
         let (a, b) = query.selection();
 
         let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
-        let left = self.flash.unwrap_or(if self.hint.is_empty() { "Husch" } else { &self.hint });
+        let tip = self.sortable() && items.iter().filter(|i| i.pinned).count() > 1;
+        let left = match self.flash {
+            Some(f) => f,
+            None if tip => "Verschieben: Strg + ↑ ↓",
+            None if self.hint.is_empty() => "Husch",
+            None => &self.hint,
+        };
+        // Beim Tauschen startet jede der beiden Zeilen dort, wo die andere jetzt steht.
+        let (from, to) = self.swapped;
+        let gap = (rows.get(from).map_or(0.0, |r| r.0) - rows.get(to).map_or(0.0, |r| r.0)) * self.swap.get();
+        let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
@@ -402,7 +443,7 @@ impl Launcher {
             c.fill(rect(0.0, SEARCH - 1.0, W, SEARCH), 0.0, t.line());
 
             c.clip(rect(0.0, SEARCH, W, H - FOOT), || {
-                for (it, (y, head)) in items.iter().zip(&rows) {
+                for (i, (it, (y, head))) in items.iter().zip(&rows).enumerate() {
                     let y = SEARCH + y - scroll;
                     if y > H - FOOT + HEAD || y + ROW < SEARCH {
                         continue;
@@ -410,6 +451,7 @@ impl Launcher {
                     if *head {
                         c.text(it.section, &f.head, rect(20.0, y - HEAD, W - 20.0, y), t.text2());
                     }
+                    let y = y + shift(i);
                     if !draw_icon(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
                         let mut b = [0u8; 4];
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
@@ -561,6 +603,7 @@ impl Launcher {
                 Next::Search
             }),
             VK_RETURN => return Ok(Next::Run),
+            VK_UP | VK_DOWN if cmd && self.sortable() => return Ok(Next::Shift(vk == VK_UP)),
             VK_DOWN | VK_TAB if n > 0 && !(vk == VK_TAB && shift) => self.select((self.sel + 1) % n, true)?,
             VK_UP | VK_TAB if n > 0 => self.select((self.sel + n - 1) % n, true)?,
             VK_NEXT if n > 0 => self.select((self.sel + 7).min(n - 1), true)?,

@@ -124,12 +124,29 @@ impl App {
             .collect()
     }
 
+    /// Feste Kennung der Auswahl, wie sie in pins.txt steht
+    fn selected_id(&self) -> Option<String> {
+        Some(match self.ui.selected()? {
+            Action::App(id) => id.to_string(),
+            Action::Cmd(c) => commands::ALL.iter().find(|x| x.cmd == c)?.id.to_string(),
+        })
+    }
+
+    /// Verschiebt die angepinnte Auswahl um einen Platz.
+    fn shift(&mut self, up: bool) -> Result<()> {
+        let Some(id) = self.selected_id() else { return Ok(()) };
+        let from = self.ui.index();
+        let apps = &self.apps;
+        let exists = |x: &str| apps.iter().any(|a| *a.id == *x) || commands::ALL.iter().any(|c| c.id == x);
+        if !self.pins.shift(&id, up, exists) {
+            return Ok(());
+        }
+        self.search(true)?;
+        self.ui.slide(from)
+    }
+
     fn pin(&mut self) -> Result<()> {
-        let id = match self.ui.selected() {
-            Some(Action::App(id)) => id.to_string(),
-            Some(Action::Cmd(c)) => commands::ALL.iter().find(|x| x.cmd == c).map_or("", |x| x.id).to_string(),
-            None => return Ok(()),
-        };
+        let Some(id) = self.selected_id() else { return Ok(()) };
         let (apps, cmds) = (&self.apps, commands::ALL);
         // Solange die App-Liste noch laedt, gilt alles als vorhanden.
         let exists = |x: &str| apps.is_empty() || apps.iter().any(|a| *a.id == *x) || cmds.iter().any(|c| c.id == x);
@@ -262,6 +279,7 @@ impl App {
             Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
             Next::Pin => self.pin(),
+            Next::Shift(up) => self.shift(up),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
                 if let Action::App(id) = &a {

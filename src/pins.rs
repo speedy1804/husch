@@ -48,10 +48,30 @@ impl Pins {
         self.0.push(id.into());
         Change::Added
     }
+    /// Tauscht den Platz mit dem naechsten sichtbaren Nachbarn. Eintraege, die es nicht mehr gibt, werden uebersprungen.
+    fn swap(&mut self, id: &str, up: bool, exists: impl Fn(&str) -> bool) -> bool {
+        let Some(i) = self.ids().position(|x| x == id) else { return false };
+        let near = |j: &usize| exists(&self.0[*j]);
+        let to = if up { (0..i).rev().find(near) } else { (i + 1..self.0.len()).find(near) };
+        if let Some(j) = to {
+            self.0.swap(i, j);
+        }
+        to.is_some()
+    }
+    pub fn shift(&mut self, id: &str, up: bool, exists: impl Fn(&str) -> bool) -> bool {
+        let moved = self.swap(id, up, exists);
+        if moved {
+            self.save();
+        }
+        moved
+    }
+    fn save(&self) {
+        store::save(FILE, &(self.0.join("\n") + "\n"));
+    }
     pub fn toggle(&mut self, id: &str, exists: impl Fn(&str) -> bool) -> Change {
         let c = self.change(id, exists);
         if c != Change::Full {
-            store::save(FILE, &(self.0.join("\n") + "\n"));
+            self.save();
         }
         c
     }
@@ -60,6 +80,17 @@ impl Pins {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reorder() {
+        let mut p = Pins::parse("a\nb\nc\nd");
+        let order = |p: &Pins| p.ids().collect::<String>();
+        assert!(!p.swap("a", true, |_| true) && !p.swap("d", false, |_| true) && !p.swap("x", true, |_| true));
+        assert!(p.swap("c", true, |_| true));
+        assert_eq!(order(&p), "acbd");
+        // "c" gibt es nicht mehr: "b" springt darueber hinweg
+        assert!(p.swap("b", true, |x| x != "c"));
+        assert_eq!(order(&p), "bcad");
+    }
     #[test]
     fn limit_order_and_cleanup() {
         let mut p = Pins::parse("a\nb\n\na\nc\nd\n");
