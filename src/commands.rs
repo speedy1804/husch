@@ -1,5 +1,7 @@
 //! Alle Befehle an einer Stelle. Die feste `id` steht in Nutzungsdaten und kann
 //! spaeter auch in den Einstellungen einem Hotkey zugeordnet werden.
+use crate::search;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
     Center,
@@ -13,25 +15,87 @@ pub struct Command {
     pub cmd: Cmd,
     pub id: &'static str,
     pub title: &'static str,
+    /// Englischer Name wie in anderen Launchern; zaehlt beim Suchen so viel wie der Titel.
+    pub en: &'static str,
     /// Weitere Suchwoerter.
     pub words: &'static str,
     pub glyph: char,
 }
 
-const fn c(cmd: Cmd, id: &'static str, title: &'static str, words: &'static str, glyph: char) -> Command {
-    Command { cmd, id, title, words, glyph }
+impl Command {
+    pub fn score(&self, q: &str) -> Option<f32> {
+        let s = |t: &str| search::score(q, &search::normalize(t));
+        [s(self.title), s(self.en), s(self.words).map(|v| v - 10.0)].into_iter().flatten().max_by(f32::total_cmp)
+    }
 }
 
 pub const ALL: &[Command] = &[
-    c(Cmd::Center, "husch:center", "Zentrieren", "fenster mitte center window", '\u{E9A6}'),
-    c(Cmd::AlmostMax, "husch:almost-max", "Fast maximieren", "fenster gross almost maximize window", '\u{E740}'),
-    c(
-        Cmd::ToggleTheme,
-        "husch:toggle-theme",
-        "Dark/Light Mode umschalten",
-        "dunkel hell theme design nacht tag dunkelmodus hellmodus",
-        '\u{E793}',
-    ),
-    c(Cmd::Settings, "husch:settings", "Husch-Einstellungen", "optionen settings hotkey autostart", '\u{E713}'),
-    c(Cmd::Quit, "husch:quit", "Husch beenden", "quit exit schliessen", '\u{E7E8}'),
+    Command {
+        cmd: Cmd::Center,
+        id: "husch:center",
+        title: "Zentrieren",
+        en: "Center Window",
+        words: "fenster mitte centre",
+        glyph: '\u{E9A6}',
+    },
+    Command {
+        cmd: Cmd::AlmostMax,
+        id: "husch:almost-max",
+        title: "Fast maximieren",
+        en: "Almost Maximize",
+        words: "fenster gross window maximise",
+        glyph: '\u{E740}',
+    },
+    Command {
+        cmd: Cmd::ToggleTheme,
+        id: "husch:toggle-theme",
+        title: "Dark/Light Mode umschalten",
+        en: "Toggle System Appearance",
+        words: "dunkel hell theme design nacht tag dunkelmodus hellmodus switch",
+        glyph: '\u{E793}',
+    },
+    Command {
+        cmd: Cmd::Settings,
+        id: "husch:settings",
+        title: "Husch-Einstellungen",
+        en: "Husch Settings",
+        words: "optionen preferences hotkey autostart",
+        glyph: '\u{E713}',
+    },
+    Command {
+        cmd: Cmd::Quit,
+        id: "husch:quit",
+        title: "Husch beenden",
+        en: "Quit Husch",
+        words: "exit close schliessen",
+        glyph: '\u{E7E8}',
+    },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn english_and_german_names() {
+        for (q, want) in [
+            ("center", Cmd::Center),
+            ("cent", Cmd::Center),
+            ("zen", Cmd::Center),
+            ("almost maximize", Cmd::AlmostMax),
+            ("almost", Cmd::AlmostMax),
+            ("almsot", Cmd::AlmostMax),
+            ("maximize", Cmd::AlmostMax),
+            ("fast max", Cmd::AlmostMax),
+            ("toggle", Cmd::ToggleTheme),
+            ("dark", Cmd::ToggleTheme),
+            ("settings", Cmd::Settings),
+            ("quit", Cmd::Quit),
+        ] {
+            let best = ALL.iter().filter_map(|c| c.score(q).map(|s| (s, c.cmd))).max_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");
+        }
+        // Gegen Apps, die das Wort nur weiter hinten im Namen haben
+        let app = search::score("center", &search::normalize("Security Center")).unwrap();
+        assert!(ALL[0].score("center").unwrap() > app);
+    }
+}

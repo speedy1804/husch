@@ -27,8 +27,6 @@ const M: f32 = 20.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
 const T_BLINK: usize = 1;
-/// Naechstes Bild einer laufenden Animation
-pub const M_FRAME: u32 = WM_APP;
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -105,7 +103,8 @@ pub struct Settings {
     pressed: Option<Ctl>,
     active: bool,
     caret_on: bool,
-    frame_queued: bool,
+    /// Es laeuft eine Bewegung, die App soll laufend neu zeichnen.
+    pub moving: bool,
     a_hover: [Anim; Ctl::COUNT],
     a_press: [Anim; Ctl::COUNT],
     a_focus: [Anim; Ctl::COUNT],
@@ -176,7 +175,7 @@ impl Settings {
                     pressed: None,
                     active: true,
                     caret_on: true,
-                    frame_queued: false,
+                    moving: false,
                     a_hover: still,
                     a_press: still,
                     a_focus: still,
@@ -361,19 +360,9 @@ impl Settings {
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
-    /// Wartet auf das naechste Monitorbild; laeuft nur waehrend einer Animation.
-    pub fn next_frame(&mut self) {
-        self.frame_queued = false;
-        unsafe {
-            let _ = DwmFlush();
-        }
-    }
-
     pub fn paint(&mut self) -> Result<()> {
         // Vor dem Zeichnen fragen, damit nach dem Ende noch das letzte Bild kommt.
-        if self.animating() && !self.frame_queued {
-            self.frame_queued = unsafe { PostMessageW(Some(self.hwnd), M_FRAME, WPARAM(0), LPARAM(0)).is_ok() };
-        }
+        self.moving = self.animating();
         let (w, h) = (self.px(W), self.px(H));
         let expand = self.a_expand.get();
         let ctl = Self::places(expand);

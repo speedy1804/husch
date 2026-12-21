@@ -10,6 +10,7 @@ mod edit;
 mod gfx;
 mod launcher;
 mod menu;
+mod pins;
 mod schedule;
 mod search;
 mod settings;
@@ -22,6 +23,7 @@ use commands::Cmd;
 use config::Config;
 use launcher::{Action, Item, Launcher, Next};
 use menu::{Entry, Menu, Pick};
+use pins::{Change, Pins};
 use search::Usage;
 use settings::{Reply, Settings, hotkey_name};
 use std::{
@@ -33,6 +35,7 @@ use theme::Theme;
 use windows::{
     Win32::{
         Foundation::*,
+        Graphics::Dwm::DwmFlush,
         System::{Com::*, LibraryLoader::*, Threading::CreateMutexW},
         UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
@@ -57,6 +60,7 @@ struct App {
     taskbar_created: u32,
     apps: Vec<apps::App>,
     usage: Usage,
+    pins: Pins,
     out: apps::Out,
     events: Receiver<apps::Event>,
     scanned: Option<Instant>,
@@ -89,25 +93,52 @@ impl App {
         Ok(())
     }
 
-    fn app_item(a: &apps::App, section: &'static str) -> Item {
-        Item { section, title: a.name.clone(), kind: "App", glyph: '\u{ECAA}', action: Action::App(a.id.clone()) }
+    fn app_item(&self, a: &apps::App, section: &'static str) -> Item {
+        let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
+        Item { section, title, kind: "App", glyph: '\u{ECAA}', action, pinned }
     }
 
-    fn cmd_item(c: &commands::Command) -> Item {
-        Item { section: "Befehle", title: c.title.into(), kind: "Befehl", glyph: c.glyph, action: Action::Cmd(c.cmd) }
+    fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
+        let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
+        Item { section, title, kind: "Befehl", glyph: c.glyph, action, pinned }
     }
 
-    /// Ansicht ohne Suchtext: oft Genutztes, Befehle, dann alle Apps von A bis Z.
+    /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.
     fn home(&self) -> Vec<Item> {
-        let mut top: Vec<_> = self.apps.iter().map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
+        const PINNED: &str = "Angepinnt";
+        let pinned = self.pins.ids().filter_map(|id| {
+            let cmd = commands::ALL.iter().find(|c| c.id == id).map(|c| self.cmd_item(c, PINNED));
+            cmd.or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
+        });
+        let free = |a: &&apps::App| !self.pins.has(&a.id);
+        let mut top: Vec<_> =
+            self.apps.iter().filter(free).map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
         top.truncate(6);
-        let rest = self.apps.iter().filter(|a| !top.iter().any(|t| t.1.id == a.id));
-        top.iter()
-            .map(|t| Self::app_item(t.1, "Häufig genutzt"))
-            .chain(commands::ALL.iter().map(Self::cmd_item))
-            .chain(rest.map(|a| Self::app_item(a, "Apps")))
+        let cmds = commands::ALL.iter().filter(|c| !self.pins.has(c.id));
+        let rest = self.apps.iter().filter(free).filter(|a| !top.iter().any(|t| t.1.id == a.id));
+        pinned
+            .chain(top.iter().map(|t| self.app_item(t.1, "Häufig genutzt")))
+            .chain(cmds.map(|c| self.cmd_item(c, "Befehle")))
+            .chain(rest.map(|a| self.app_item(a, "Apps")))
             .collect()
+    }
+
+    fn pin(&mut self) -> Result<()> {
+        let id = match self.ui.selected() {
+            Some(Action::App(id)) => id.to_string(),
+            Some(Action::Cmd(c)) => commands::ALL.iter().find(|x| x.cmd == c).map_or("", |x| x.id).to_string(),
+            None => return Ok(()),
+        };
+        let (apps, cmds) = (&self.apps, commands::ALL);
+        // Solange die App-Liste noch laedt, gilt alles als vorhanden.
+        let exists = |x: &str| apps.is_empty() || apps.iter().any(|a| *a.id == *x) || cmds.iter().any(|c| c.id == x);
+        self.ui.flash = Some(match self.pins.toggle(&id, exists) {
+            Change::Added => "Angepinnt",
+            Change::Removed => "Nicht mehr angepinnt",
+            Change::Full => "Höchstens 5 Einträge, bitte erst einen lösen",
+        });
+        self.search(true)
     }
 
     fn find(&self, q: &str) -> Vec<Item> {
@@ -126,12 +157,7 @@ impl App {
         let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
             .iter()
             .filter_map(|c| {
-                let title = search::score(q, &search::normalize(c.title));
-                let words = search::score(q, &search::normalize(c.words)).map(|s| s - 10.0);
-                let s = match (title, words) {
-                    (Some(a), Some(b)) => a.max(b),
-                    (a, b) => a.or(b)?,
-                };
+                let s = c.score(q)?;
                 Some((s + self.usage.boost(c.id), c))
             })
             .collect();
@@ -140,8 +166,8 @@ impl App {
         apps.truncate(30);
         // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt.
         let first = cmds.first().map_or(f32::MIN, |c| c.0) > apps.first().map_or(f32::MIN, |a| a.0);
-        let a = apps.iter().map(|x| Self::app_item(x.1, "Apps"));
-        let c = cmds.iter().map(|x| Self::cmd_item(x.1));
+        let a = apps.iter().map(|x| self.app_item(x.1, "Apps"));
+        let c = cmds.iter().map(|x| self.cmd_item(x.1, "Befehle"));
         if first { c.chain(a).collect() } else { a.chain(c).collect() }
     }
 
@@ -222,6 +248,7 @@ impl App {
             self.hotkey();
         }
         self.ui.edit.set("");
+        self.ui.flash = None;
         self.search(false)?;
         self.ui.show()?;
         self.load_icons();
@@ -234,6 +261,7 @@ impl App {
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
+            Next::Pin => self.pin(),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
                 if let Action::App(id) = &a {
@@ -449,6 +477,18 @@ impl App {
         }
     }
 
+    fn moving(&self) -> bool {
+        (self.ui.visible && self.ui.moving) || self.settings.as_ref().is_some_and(|s| s.moving)
+    }
+
+    /// Zeichnet das naechste Bild aller laufenden Bewegungen.
+    fn frame(&mut self) -> Result<()> {
+        if self.settings.as_ref().is_some_and(|s| s.moving) {
+            self.reply(Reply::None);
+        }
+        if self.ui.visible && self.ui.moving { self.ui.frame() } else { Ok(()) }
+    }
+
     fn fit(&self, f: window::Fit) {
         let r = self.prev.ok_or("Es ist kein passendes Fenster offen.").and_then(|h| window::apply(h, f));
         if let Err(text) = r {
@@ -566,13 +606,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings, menu } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg, active, settings, menu };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -643,10 +683,6 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_TIMER => {
                 s.caret_tick();
-                Reply::None
-            }
-            settings::M_FRAME => {
-                s.next_frame();
                 Reply::None
             }
             // Alt+F4 bleibt Windows ueberlassen.
@@ -741,6 +777,7 @@ fn run() -> Result<()> {
             taskbar_created,
             apps: Vec::new(),
             usage: Usage::load(),
+            pins: Pins::load(),
             out,
             events,
             scanned: None,
@@ -767,9 +804,30 @@ fn run() -> Result<()> {
             PostMessageW(Some(hwnd), M_OPEN, WPARAM(0), LPARAM(0))?;
         }
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&m);
-            DispatchMessageW(&m);
+        'run: loop {
+            if with(|a| a.moving()) == Some(true) {
+                // Eingaben haben Vorrang: erst alles Wartende abarbeiten, dann das naechste Bild.
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    if m.message == WM_QUIT {
+                        break 'run;
+                    }
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                let _ = DwmFlush();
+                if let Some(Err(e)) = with(App::frame)
+                    && device_lost(&e)
+                {
+                    rebuild(hwnd);
+                }
+            } else {
+                // Im Ruhezustand schlaeft das Programm hier.
+                if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                    break;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
         }
         APP.with(|a| a.borrow_mut().take());
         Ok(())

@@ -19,6 +19,9 @@ impl Anim {
     pub fn get(&self) -> f32 {
         if self.active() { ease_at(self.from, self.to, self.secs, self.at.elapsed().as_secs_f32()) } else { self.to }
     }
+    pub fn target(&self) -> f32 {
+        self.to
+    }
     pub fn active(&self) -> bool {
         self.secs > 0.0 && self.at.elapsed().as_secs_f32() < self.secs
     }

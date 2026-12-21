@@ -1,12 +1,13 @@
 //! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
 use crate::{
+    anim::Anim,
     apps::Pixels,
     commands::Cmd,
     edit::Edit,
-    gfx::{Canvas, Gfx, Layer, ease_at, rect},
+    gfx::{Canvas, Gfx, Layer, rect},
     theme::Theme,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use windows::{
     Win32::{
         Foundation::*,
@@ -33,6 +34,7 @@ const LIST_H: f32 = H - SEARCH - FOOT;
 const OPEN_S: f32 = 0.15;
 const CLOSE_S: f32 = 0.10;
 const MOVE_S: f32 = 0.12;
+const SCROLL_S: f32 = 0.20;
 
 pub const T_BLINK: usize = 1;
 pub const T_HIDE: usize = 2;
@@ -50,6 +52,7 @@ pub struct Item {
     /// Zeichen aus "Segoe Fluent Icons"; bei Apps Platzhalter, bis das Symbol da ist.
     pub glyph: char,
     pub action: Action,
+    pub pinned: bool,
 }
 
 /// Was die App nach einem Tastendruck tun soll.
@@ -58,6 +61,8 @@ pub enum Next {
     Search,
     Hide,
     Run,
+    /// Auswahl anpinnen oder loesen
+    Pin,
 }
 
 struct Fonts {
@@ -67,6 +72,7 @@ struct Fonts {
     head: IDWriteTextFormat,
     icon: IDWriteTextFormat,
     icon_big: IDWriteTextFormat,
+    pin: IDWriteTextFormat,
 }
 
 pub struct Launcher {
@@ -85,10 +91,15 @@ pub struct Launcher {
     scale: f32,
     items: Vec<Item>,
     sel: usize,
-    scroll: f32,
-    move_from: f32,
-    move_to: f32,
-    move_at: Instant,
+    /// Beides in der ungescrollten Liste gemessen, in DIP
+    scroll: Anim,
+    mark_y: Anim,
+    /// Es laeuft eine Bewegung, die App soll laufend `frame` aufrufen.
+    pub moving: bool,
+    /// Kurze Rueckmeldung unten links
+    pub flash: Option<&'static str>,
+    /// Schneidet den Auswahlbalken am Rand der Liste ab
+    list: IDCompositionVisual2,
     caret_on: bool,
     text_x: f32,
     mouse: (i32, i32),
@@ -123,6 +134,7 @@ impl Launcher {
             head: gfx.format(text, 12.0, 600)?,
             icon: gfx.format(ico, 16.0, 400)?,
             icon_big: gfx.format(ico, 18.0, 400)?,
+            pin: gfx.format(ico, 12.0, 400)?,
         };
         unsafe {
             fonts.icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -138,8 +150,10 @@ impl Launcher {
             back.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
             back.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
             root.AddVisual(&back.visual, true, None)?;
-            root.AddVisual(&mark.visual, true, &back.visual)?;
-            root.AddVisual(&front.visual, true, &mark.visual)?;
+            let list = gfx.dcomp.CreateVisual()?;
+            list.AddVisual(&mark.visual, true, None)?;
+            root.AddVisual(&list, true, &back.visual)?;
+            root.AddVisual(&front.visual, true, &list)?;
             target.SetRoot(&root)?;
             let mut l = Self {
                 hwnd,
@@ -157,10 +171,11 @@ impl Launcher {
                 scale: 1.0,
                 items: Vec::new(),
                 sel: 0,
-                scroll: 0.0,
-                move_from: 0.0,
-                move_to: 0.0,
-                move_at: Instant::now(),
+                scroll: Anim::new(0.0),
+                mark_y: Anim::new(0.0),
+                moving: false,
+                flash: None,
+                list,
                 caret_on: true,
                 text_x: 0.0,
                 mouse: (0, 0),
@@ -215,6 +230,7 @@ impl Launcher {
                 m32: 0.0,
             })?;
             self.mark.visual.SetOffsetX2(PAD * s)?;
+            self.list.SetClip2(&rect(0.0, self.px(SEARCH) as f32, w as f32, self.px(H - FOOT) as f32))?;
         }
         let (mw, mh) = (self.px(W - 2.0 * PAD), self.px(ROW));
         self.mark.draw(&self.gfx, mw as u32, mh as u32, s, |c| {
@@ -232,7 +248,7 @@ impl Launcher {
             return self.select(i, false);
         }
         self.sel = 0;
-        self.scroll = 0.0;
+        self.scroll = Anim::new(0.0);
         self.place_mark(false)?;
         self.paint()
     }
@@ -278,26 +294,51 @@ impl Launcher {
         (v, y + 6.0)
     }
 
+    fn secs(&self, s: f32) -> f32 {
+        if self.theme.animations { s } else { 0.0 }
+    }
+
     fn place_mark(&mut self, animate: bool) -> Result<()> {
-        let (rows, _) = self.rows();
-        let Some((y, _)) = rows.get(self.sel) else {
+        let y = self.rows().0.get(self.sel).map(|r| r.0);
+        let Some(y) = y else {
             return self.mark.opacity(0.0);
         };
         self.mark.opacity(1.0)?;
-        let to = ((SEARCH + y - self.scroll) * self.scale).round();
-        let from = ease_at(self.move_from, self.move_to, MOVE_S, self.move_at.elapsed().as_secs_f32());
-        unsafe {
-            if animate && self.theme.animations && (to - from).abs() > 0.5 {
-                self.mark.visual.SetOffsetY(&self.gfx.ease(from, to, MOVE_S)?)?;
-                self.move_from = from;
-            } else {
-                self.mark.visual.SetOffsetY2(to)?;
-                self.move_from = to;
-            }
+        let secs = if animate { self.secs(MOVE_S) } else { 0.0 };
+        if animate {
+            self.mark_y.go(y, secs);
+        } else {
+            self.mark_y = Anim::new(y);
         }
-        self.move_to = to;
-        self.move_at = Instant::now();
-        Ok(())
+        self.sync_mark()
+    }
+
+    /// Setzt den Balken an seine augenblickliche Stelle. Er folgt dabei der Liste.
+    fn sync_mark(&mut self) -> Result<()> {
+        self.moving = self.scroll.active() || self.mark_y.active();
+        let y = (SEARCH + self.mark_y.get() - self.scroll.get()) * self.scale;
+        unsafe { self.mark.visual.SetOffsetY2(y.round()) }
+    }
+
+    /// Naechstes Bild einer laufenden Bewegung.
+    pub fn frame(&mut self) -> Result<()> {
+        let scrolling = self.scroll.active();
+        self.sync_mark()?;
+        // Nach dem Ende noch einmal zeichnen, damit alles genau am Ziel steht.
+        if scrolling || !self.moving { self.paint() } else { self.gfx.commit() }
+    }
+
+    fn scroll_to(&mut self, to: f32, secs: f32) {
+        let max = (self.rows().1 - LIST_H).max(0.0);
+        let (to, now) = (to.clamp(0.0, max), self.scroll.get());
+        // Sehr weite Wege (vom Ende zum Anfang) nur auf dem letzten Stueck zeigen.
+        if (to - now).abs() > LIST_H * 1.5 && secs > 0.0 {
+            let near = to + LIST_H * (now - to).signum();
+            self.mark_y = Anim::new(self.mark_y.get() + near - now);
+            self.scroll.restart(near, to, secs);
+        } else {
+            self.scroll.go(to, secs);
+        }
     }
 
     fn select(&mut self, i: usize, animate: bool) -> Result<()> {
@@ -305,10 +346,13 @@ impl Launcher {
             return Ok(());
         }
         self.sel = i;
-        let (rows, total) = self.rows();
+        let (rows, _) = self.rows();
         let (y, head) = rows[i];
-        let top = if head { y - HEAD - 4.0 } else { y };
-        self.scroll = self.scroll.min(top).max(y + ROW + 6.0 - LIST_H).clamp(0.0, (total - LIST_H).max(0.0));
+        // Oben und unten bleibt je ein Nachbar sichtbar, so sieht man, wie es weitergeht.
+        let top = if head { y - HEAD - 4.0 } else { y - ROW };
+        let to = self.scroll.target().min(top).max(y + 2.0 * ROW - LIST_H);
+        let secs = if animate { self.secs(MOVE_S) } else { 0.0 };
+        self.scroll_to(to, secs);
         self.place_mark(animate)?;
         self.paint()
     }
@@ -335,7 +379,9 @@ impl Launcher {
         let x0 = field.left - self.text_x;
         let (a, b) = query.selection();
 
-        let (items, scroll, caret, hint) = (&self.items, self.scroll, self.caret_on, &self.hint);
+        let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
+        let left = self.flash.unwrap_or(if self.hint.is_empty() { "Husch" } else { &self.hint });
+        let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text("\u{E721}", &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -369,8 +415,11 @@ impl Launcher {
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
                     }
                     let kw = g.width(it.kind, &f.small);
-                    c.text(&it.title, &f.body, rect(56.0, y, W - 40.0 - kw, y + ROW), t.text());
+                    c.text(&it.title, &f.body, rect(56.0, y, W - 50.0 - kw, y + ROW), t.text());
                     c.text(it.kind, &f.small, rect(W - 22.0 - kw, y, W, y + ROW), t.text2());
+                    if it.pinned {
+                        c.text("\u{E718}", &f.pin, rect(W - 46.0 - kw, y, W - 28.0 - kw, y + ROW), t.text3());
+                    }
                 }
                 if items.is_empty() {
                     c.text("Keine Treffer", &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
@@ -384,10 +433,8 @@ impl Launcher {
 
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
-            let left = if hint.is_empty() { "Husch" } else { hint };
-            c.text(left, &f.small, rect(18.0, fy, W * 0.5, H), t.text2());
             let mut x = W - 14.0;
-            for (label, key) in [("Schließen", "Esc"), ("Auswählen", "↑ ↓"), ("Ausführen", "↵")] {
+            for (label, key) in [("Schließen", "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), ("Ausführen", "↵")] {
                 let kw = g.width(key, &f.small) + 14.0;
                 let k = rect(x - kw, fy + 10.0, x, H - 9.0);
                 c.fill(k, 5.0, t.key());
@@ -396,6 +443,7 @@ impl Launcher {
                 c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, H), t.text2());
                 x = k.left - 7.0 - lw - 18.0;
             }
+            c.text(left, &f.small, rect(18.0, fy, x, H), t.text2());
             Ok(())
         })?;
         self.gfx.commit()
@@ -495,6 +543,7 @@ impl Launcher {
             return Next::Nothing;
         }
         self.edit.insert(&[c]);
+        self.flash = None;
         self.touched();
         Next::Search
     }
@@ -504,6 +553,7 @@ impl Launcher {
         // AltGr meldet Windows als Strg+Alt; das sind normale Zeichen.
         let cmd = ctrl && !down(VK_MENU);
         let n = self.items.len();
+        self.flash = None;
         self.touched();
         match vk {
             VK_ESCAPE => return Ok(if self.edit.text.is_empty() { Next::Hide } else {
@@ -530,6 +580,7 @@ impl Launcher {
                 self.edit.delete(true, false);
                 return Ok(Next::Search);
             }
+            VK_P if cmd => return Ok(Next::Pin),
             VK_V if cmd => {
                 self.edit.paste(self.hwnd);
                 return Ok(Next::Search);
@@ -545,7 +596,7 @@ impl Launcher {
         if !(SEARCH..H - FOOT).contains(&y) {
             return None;
         }
-        let y = y - SEARCH + self.scroll;
+        let y = y - SEARCH + self.scroll.get();
         self.rows().0.iter().position(|(r, _)| (*r..*r + ROW).contains(&y))
     }
 
@@ -562,8 +613,9 @@ impl Launcher {
         match self.hit(y) {
             Some(i) if i != self.sel => {
                 self.sel = i;
+                self.flash = None;
                 self.place_mark(true)?;
-                self.gfx.commit()
+                self.paint()
             }
             _ => Ok(()),
         }
@@ -577,19 +629,45 @@ impl Launcher {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
-        let total = self.rows().1;
-        self.scroll = (self.scroll - delta as f32 / 120.0 * ROW * 2.0).clamp(0.0, (total - LIST_H).max(0.0));
-        // Die Auswahl bleibt im sichtbaren Bereich.
-        let (rows, _) = self.rows();
-        let seen = |i: usize| rows[i].0 >= self.scroll && rows[i].0 + ROW <= self.scroll + LIST_H;
-        if !rows.is_empty() && !seen(self.sel) {
-            let up = rows[self.sel].0 > self.scroll;
-            let mut v = (0..rows.len()).filter(|i| seen(*i));
+        if self.items.is_empty() {
+            return Ok(());
+        }
+        let mut lines = 3u32;
+        unsafe {
+            let p = Some(&mut lines as *mut _ as _);
+            let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, p, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        }
+        // Weite pro Raste wie in Windows eingestellt; "ganze Seite" ist auf die Liste begrenzt.
+        let notch = (lines as f32 * ROW * 0.8).min(LIST_H - ROW);
+        // Touchpads liefern viele kleine Schritte, die sollen direkt am Finger bleiben.
+        let secs = self.secs(if delta.unsigned_abs() >= 120 { SCROLL_S } else { 0.06 });
+        self.scroll_to(self.scroll.target() - delta as f32 / 120.0 * notch, secs);
+
+        // Ausgewaehlt ist, was am Ende unter dem Zeiger liegt, sonst der naechste sichtbare Eintrag.
+        let (rows, to) = (self.rows().0, self.scroll.target());
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(self.hwnd, &mut p);
+        }
+        let (x, y) = (p.x as f32 / self.scale, p.y as f32 / self.scale - SEARCH);
+        let seen = |i: &usize| rows[*i].0 >= to && rows[*i].0 + ROW <= to + LIST_H;
+        let under = ((0.0..W).contains(&x) && (0.0..LIST_H).contains(&y))
+            .then(|| rows.iter().position(|(r, _)| (*r..*r + ROW).contains(&(y + to))))
+            .flatten();
+        if let Some(i) = under {
+            self.sel = i;
+        } else if !seen(&self.sel) {
+            let up = rows[self.sel].0 > to;
+            let mut v = (0..rows.len()).filter(seen);
             if let Some(i) = if up { v.next_back() } else { v.next() } {
                 self.sel = i;
             }
         }
-        self.place_mark(false)?;
+        // Gleiche Dauer wie die Liste, damit der Balken ruhig unter dem Zeiger bleibt.
+        let y = rows[self.sel].0;
+        self.mark_y.restart(self.mark_y.get(), y, secs);
+        self.sync_mark()?;
         self.paint()
     }
 }
