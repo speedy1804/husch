@@ -181,8 +181,8 @@ impl App {
         apps.sort_by(|a, b| b.0.total_cmp(&a.0));
         cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
         apps.truncate(30);
-        // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt.
-        let first = cmds.first().map_or(f32::MIN, |c| c.0) > apps.first().map_or(f32::MIN, |a| a.0);
+        // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
+        let first = cmds.first().map_or(f32::MIN, |c| c.0) >= apps.first().map_or(f32::MIN, |a| a.0);
         let a = apps.iter().map(|x| self.app_item(x.1, "Apps"));
         let c = cmds.iter().map(|x| self.cmd_item(x.1, "Befehle"));
         if first { c.chain(a).collect() } else { a.chain(c).collect() }
