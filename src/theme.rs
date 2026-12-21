@@ -98,6 +98,10 @@ impl Theme {
     pub fn key(&self) -> D2D1_COLOR_F {
         self.pick(rgba(0xFFFFFF, 0.10), rgba(0x000000, 0.07))
     }
+    /// Deckender Grund der Aktionsliste, denn darunter steht Text.
+    pub fn panel(&self) -> D2D1_COLOR_F {
+        self.pick(rgba(0x2C2C2E, 1.0), rgba(0xFBFBFC, 1.0))
+    }
     /// Hintergrund: mit Acrylic nur ein Hauch fuer mehr Kontrast, sonst deckend.
     pub fn back(&self) -> D2D1_COLOR_F {
         if self.transparency {

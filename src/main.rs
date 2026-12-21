@@ -160,8 +160,7 @@ impl App {
         let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
         // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
         let sub = match c.cmd {
-            commands::Cmd::Files if self.cfg.file_now => self.cfg.file_key.clone(),
-            commands::Cmd::Files => format!("{}  + Leertaste", self.cfg.file_key),
+            commands::Cmd::Files => self.file_keys(),
             _ => String::new(),
         };
         Item { section, title, sub: sub.into(), kind: "Befehl", glyph: c.glyph, action, pinned }
@@ -308,6 +307,11 @@ impl App {
     }
 
     /// Neu installierte Apps finden: beim Oeffnen, aber hoechstens alle zwei Minuten.
+    /// So kommt man vom Suchfeld in die Dateisuche.
+    fn file_keys(&self) -> String {
+        if self.cfg.file_now { self.cfg.file_key.clone() } else { format!("{}  + Leertaste", self.cfg.file_key) }
+    }
+
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.files = true;
         self.ui.edit.set(text);
@@ -421,6 +425,7 @@ impl App {
         }
         self.ui.flash = None;
         (self.ui.compact, self.ui.favorites) = (self.cfg.compact, self.cfg.favorites);
+        self.ui.file_keys = self.file_keys();
         self.search(resume)?;
         self.ui.show()?;
         self.load_icons();
@@ -478,6 +483,10 @@ impl App {
                     }
                 }
                 self.ui.hide(true)
+            }
+            Next::Files => {
+                self.usage.add("husch:files");
+                self.enter_files("")
             }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),

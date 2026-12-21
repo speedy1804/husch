@@ -37,6 +37,10 @@ const MOVE_S: f32 = 0.12;
 const SCROLL_S: f32 = 0.20;
 const PAGE_S: f32 = 0.20;
 const PAGE_X: f32 = 56.0;
+/// Liste der Aktionen (Strg+K)
+const P_W: f32 = 380.0;
+const P_ROW: f32 = 36.0;
+const P_PAD: f32 = 6.0;
 
 pub const T_BLINK: usize = 1;
 pub const T_HIDE: usize = 2;
@@ -64,6 +68,7 @@ pub struct Item {
 }
 
 /// Was die App nach einem Tastendruck tun soll.
+#[derive(Clone, Copy)]
 pub enum Next {
     Nothing,
     Search,
@@ -78,8 +83,23 @@ pub enum Next {
     CopyPath,
     /// Auswahl als Administrator starten
     Admin,
+    /// Dateisuche oeffnen
+    Files,
     /// Dateisuche verlassen
     Leave,
+}
+
+/// Zeile in der Liste der Aktionen
+struct Entry {
+    label: &'static str,
+    keys: String,
+    next: Next,
+}
+
+/// Offene Liste der Aktionen
+struct Panel {
+    entries: Vec<Entry>,
+    sel: usize,
 }
 
 struct Fonts {
@@ -103,6 +123,12 @@ pub struct Launcher {
     back: Layer,
     mark: Layer,
     front: Layer,
+    over: Layer,
+    panel: Option<Panel>,
+    /// Wo in der Fusszeile "Aktionen" steht
+    more: D2D_RECT_F,
+    /// So oeffnet man die Dateisuche, fuer die Liste der Aktionen
+    pub file_keys: String,
     fonts: Fonts,
     theme: Theme,
     scale: f32,
@@ -181,7 +207,8 @@ impl Launcher {
 
             let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = gfx.dcomp.CreateVisual()?;
-            let (back, mark, front) = (gfx.layer()?, gfx.layer()?, gfx.layer()?);
+            let (back, mark, front, over) = (gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?);
+            over.opacity(0.0)?;
             back.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
             back.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
             root.AddVisual(&back.visual, true, None)?;
@@ -189,6 +216,7 @@ impl Launcher {
             list.AddVisual(&mark.visual, true, None)?;
             root.AddVisual(&list, true, &back.visual)?;
             root.AddVisual(&front.visual, true, &list)?;
+            root.AddVisual(&over.visual, true, &front.visual)?;
             target.SetRoot(&root)?;
             let mut l = Self {
                 hwnd,
@@ -201,6 +229,10 @@ impl Launcher {
                 back,
                 mark,
                 front,
+                over,
+                panel: None,
+                more: rect(0.0, 0.0, 0.0, 0.0),
+                file_keys: String::new(),
                 fonts,
                 theme,
                 scale: 1.0,
@@ -254,6 +286,7 @@ impl Launcher {
         // Reduzierte Animationen: auch das Einblenden durch Windows selbst abschalten.
         attr(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL(!t.animations as i32));
         self.paint_static()?;
+        self.paint_panel()?;
         self.paint()
     }
 
@@ -340,6 +373,13 @@ impl Launcher {
 
     /// `keep`: Auswahl behalten, weil sich nur die App-Liste im Hintergrund erneuert hat.
     pub fn set_items(&mut self, items: Vec<Item>, keep: bool) -> Result<()> {
+        let was = self.selected();
+        self.replace(items, keep)?;
+        // Die offenen Aktionen gehoeren zu genau diesem Eintrag.
+        if was != self.selected() { self.close_panel() } else { Ok(()) }
+    }
+
+    fn replace(&mut self, items: Vec<Item>, keep: bool) -> Result<()> {
         let old = if keep { self.selected() } else { None };
         self.swap = Anim::new(0.0);
         self.items = items;
@@ -495,6 +535,149 @@ impl Launcher {
         self.paint()
     }
 
+    fn run_label(&self) -> &'static str {
+        match self.selected() {
+            Some(Action::Copy(_)) => "Kopieren",
+            _ if self.files => "Öffnen",
+            _ => "Ausführen",
+        }
+    }
+
+    /// Alles, was mit der Auswahl und in dieser Ansicht gerade geht.
+    fn entries(&self) -> Vec<Entry> {
+        let mut v = Vec::new();
+        let mut add = |label, keys: &str, next| v.push(Entry { label, keys: keys.into(), next });
+        let item = self.items.get(self.sel);
+        if let Some(i) = item {
+            add(self.run_label(), "↵", Next::Run);
+            if let Action::File(..) = i.action {
+                add("Im Explorer zeigen", "Strg+↵", Next::Reveal);
+            }
+            let program = match &i.action {
+                Action::App(_) => true,
+                Action::File(path, _) => crate::apps::is_program(path),
+                _ => false,
+            };
+            if program {
+                add("Als Administrator ausführen", "Strg+Umschalt+↵", Next::Admin);
+            }
+            match i.action {
+                Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
+                Action::App(_) | Action::Cmd(_) => {
+                    add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
+                }
+                Action::Copy(_) => {}
+            }
+            if self.sortable() {
+                let pins = self.items.iter().filter(|i| i.pinned).count();
+                if self.sel > 0 {
+                    add("Nach oben schieben", "Strg+↑", Next::Shift(true));
+                }
+                if self.sel + 1 < pins {
+                    add("Nach unten schieben", "Strg+↓", Next::Shift(false));
+                }
+            }
+        }
+        if !self.files && item.is_none_or(|i| i.action != Action::Cmd(Cmd::Files)) {
+            add("Dateien suchen", &self.file_keys, Next::Files);
+        }
+        let esc = match (self.edit.text.is_empty(), self.files) {
+            (false, _) => "Eingabe löschen",
+            (true, true) => "Zurück zur Startseite",
+            (true, false) => "Husch schließen",
+        };
+        add(esc, "Esc", Next::Hide);
+        v
+    }
+
+    fn open_panel(&mut self) -> Result<()> {
+        if !self.full() {
+            self.browse = true;
+            self.fav = None;
+            self.fit_height()?;
+            self.select(0, false)?;
+        }
+        self.panel = Some(Panel { entries: self.entries(), sel: 0 });
+        self.paint_panel()?;
+        let secs = self.secs(MOVE_S);
+        if secs > 0.0 {
+            let y = self.panel_top() * self.scale;
+            self.over.animate_opacity(&self.gfx.ease(0.0, 1.0, secs)?)?;
+            unsafe { self.over.visual.SetOffsetY(&self.gfx.ease(y + 8.0 * self.scale, y.round(), secs)?)? };
+        } else {
+            self.over.opacity(1.0)?;
+        }
+        self.gfx.commit()
+    }
+
+    fn close_panel(&mut self) -> Result<()> {
+        if self.panel.take().is_none() {
+            return Ok(());
+        }
+        self.over.opacity(0.0)?;
+        self.gfx.commit()
+    }
+
+    fn panel_top(&self) -> f32 {
+        let n = self.panel.as_ref().map_or(0, |p| p.entries.len());
+        H - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32
+    }
+
+    /// Zeile der offenen Liste an dieser Stelle des Fensters
+    fn panel_at(&self, x: i32, y: i32) -> Option<usize> {
+        let p = self.panel.as_ref()?;
+        let (x, y) = (x as f32 / self.scale - (W - 8.0 - P_W), y as f32 / self.scale - self.panel_top() - P_PAD);
+        let i = (y / P_ROW).floor();
+        ((0.0..P_W).contains(&x) && i >= 0.0 && (i as usize) < p.entries.len()).then_some(i as usize)
+    }
+
+    fn paint_panel(&mut self) -> Result<()> {
+        let Some(p) = &self.panel else { return Ok(()) };
+        let (g, f, t, s) = (&self.gfx, &self.fonts, self.theme, self.scale);
+        let h = 2.0 * P_PAD + P_ROW * p.entries.len() as f32;
+        let (pw, ph) = ((P_W * s).round() as u32, (h * s).round() as u32);
+        self.over.draw(g, pw, ph, s, |c| {
+            c.fill(rect(0.0, 0.0, P_W, h), 8.0, t.panel());
+            c.stroke(rect(0.5, 0.5, P_W - 0.5, h - 0.5), 8.0, 1.0, t.line());
+            for (i, e) in p.entries.iter().enumerate() {
+                let y = P_PAD + P_ROW * i as f32;
+                if i == p.sel {
+                    c.fill(rect(P_PAD, y, P_W - P_PAD, y + P_ROW), 5.0, t.select());
+                }
+                c.text(e.label, &f.body, rect(P_PAD + 12.0, y, P_W, y + P_ROW), t.text());
+                let k = rect(P_W - P_PAD - 24.0 - g.width(&e.keys, &f.small), y + 7.0, P_W - P_PAD - 10.0, y + P_ROW - 7.0);
+                c.fill(k, 5.0, t.key());
+                c.text(&e.keys, &f.small, rect(k.left + 7.0, k.top, k.right, k.bottom), t.text2());
+            }
+            Ok(())
+        })?;
+        unsafe {
+            self.over.visual.SetOffsetX2(((W - 8.0 - P_W) * s).round())?;
+            self.over.visual.SetOffsetY2((self.panel_top() * s).round())?;
+        }
+        self.gfx.commit()
+    }
+
+    fn panel_select(&mut self, i: usize) -> Result<()> {
+        match &mut self.panel {
+            Some(p) if p.sel != i => p.sel = i,
+            _ => return Ok(()),
+        }
+        self.paint_panel()
+    }
+
+    /// Fuehrt eine Zeile der offenen Liste aus.
+    fn panel_run(&mut self, i: usize) -> Result<Next> {
+        let e = self.panel.as_ref().and_then(|p| p.entries.get(i)).map(|e| (e.next, e.keys == "Esc"));
+        self.close_panel()?;
+        match e {
+            // Esc bedeutet je nach Ansicht etwas anderes, das weiss `key` schon.
+            Some((_, true)) => self.key(VK_ESCAPE),
+            Some((n, _)) => Ok(n),
+            None => Ok(Next::Nothing),
+        }
+    }
+
     pub fn paint(&mut self) -> Result<()> {
         let (w, h) = (self.px(W) as u32, self.px(H) as u32);
         let (rows, total) = self.rows();
@@ -524,10 +707,8 @@ impl Launcher {
 
         let empty = self.empty;
         let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
-        let sort = self.sortable() && items.iter().filter(|i| i.pinned).count() > 1;
         let left = match self.flash {
             Some(f) => f,
-            None if sort => "Verschieben: Strg + ↑ ↓",
             None if self.hint.is_empty() => "Husch",
             None => &self.hint,
         };
@@ -535,24 +716,9 @@ impl Launcher {
         let (from, to) = self.swapped;
         let gap = (rows.get(from).map_or(0.0, |r| r.0) - rows.get(to).map_or(0.0, |r| r.0)) * self.swap.get();
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
-        let answer = matches!(items.get(self.sel), Some(Item { action: Action::Copy(_), .. }));
-        let run = match items.get(self.sel).map(|i| &i.action) {
-            Some(Action::Copy(_)) => "Kopieren",
-            _ if self.files => "Öffnen",
-            _ => "Ausführen",
-        };
-        let esc = if self.files && query.text.is_empty() { "Zurück" } else { "Schließen" };
+        let run = self.run_label();
+        let more = std::cell::Cell::new(self.more);
         let lens = if self.files { "\u{EC50}" } else { "\u{E721}" };
-        let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
-        let files = self.files;
-        let admin = match items.get(self.sel).map(|i| &i.action) {
-            Some(Action::App(_)) => true,
-            // In der Dateisuche ist es eng: eine Meldung links geht vor.
-            Some(Action::File(path, _)) => self.flash.is_none() && crate::apps::is_program(path),
-            _ => false,
-        };
-        // Dann braucht die Fusszeile den ganzen Platz.
-        let left = if files && admin { "" } else { left };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -627,19 +793,9 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            let keys: &[(&str, &str)] = if !files && admin {
-                &[(esc, "Esc"), (pin, "Strg+P"), ("Als Admin", "Strg+Umschalt+↵"), (run, "↵")]
-            } else if !files {
-                &[(esc, "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), (run, "↵")]
-            } else if items.is_empty() {
-                &[(esc, "Esc")]
-            } else if admin {
-                &[(esc, "Esc"), ("Pfad kopieren", "Strg+Umschalt+C"), ("Im Explorer", "Strg+↵"), ("Als Admin", "Strg+Umschalt+↵"), (run, "↵")]
-            } else {
-                &[(esc, "Esc"), ("Pfad kopieren", "Strg+Umschalt+C"), ("Im Explorer", "Strg+↵"), (run, "↵")]
-            };
+            let keys: &[(&str, &str)] = &[("Aktionen", "Strg+K"), (run, "↵")];
             for &(label, key) in keys {
-                if answer && key == "Strg+P" {
+                if label == run && items.is_empty() {
                     continue;
                 }
                 let kw = g.width(key, &f.small) + 14.0;
@@ -649,16 +805,21 @@ impl Launcher {
                 let lw = g.width(label, &f.small);
                 c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, H), t.text2());
                 x = k.left - 7.0 - lw - 18.0;
+                if key == "Strg+K" {
+                    more.set(rect(x + 10.0, fy, W, H));
+                }
             }
             c.text(left, &f.small, rect(18.0, fy, x, H), t.text2());
             Ok(())
         })?;
+        self.more = more.get();
         self.gfx.commit()
     }
 
     pub fn show(&mut self) -> Result<()> {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_HIDE);
+            self.close_panel()?;
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             self.mouse = (p.x, p.y);
@@ -712,6 +873,7 @@ impl Launcher {
             return Ok(());
         }
         self.visible = false;
+        self.close_panel()?;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_BLINK);
             if now || !self.theme.animations {
@@ -754,6 +916,7 @@ impl Launcher {
         if c < 32 || c == 127 {
             return Next::Nothing;
         }
+        let _ = self.close_panel();
         self.edit.insert(&[c]);
         self.flash = None;
         self.touched();
@@ -765,6 +928,25 @@ impl Launcher {
         // AltGr meldet Windows als Strg+Alt; das sind normale Zeichen.
         let cmd = ctrl && !down(VK_MENU);
         let n = self.items.len();
+        if let Some((sel, len)) = self.panel.as_ref().map(|p| (p.sel, p.entries.len())) {
+            match vk {
+                VK_CONTROL | VK_SHIFT | VK_MENU => return Ok(Next::Nothing),
+                VK_ESCAPE => return self.close_panel().map(|_| Next::Nothing),
+                VK_K if cmd => return self.close_panel().map(|_| Next::Nothing),
+                VK_RETURN if !ctrl => return self.panel_run(sel),
+                VK_UP | VK_TAB if !ctrl && (vk == VK_UP || shift) => {
+                    return self.panel_select((sel + len - 1) % len).map(|_| Next::Nothing);
+                }
+                VK_DOWN | VK_TAB if !ctrl => return self.panel_select((sel + 1) % len).map(|_| Next::Nothing),
+                // Jedes andere Kuerzel wirkt wie sonst auch.
+                _ => self.close_panel()?,
+            }
+        } else if vk == VK_K && cmd {
+            self.flash = None;
+            self.open_panel()?;
+            self.paint()?;
+            return Ok(Next::Nothing);
+        }
         self.flash = None;
         self.touched();
         if !self.full() {
@@ -851,6 +1033,9 @@ impl Launcher {
             return Ok(());
         }
         self.mouse = (p.x, p.y);
+        if self.panel.is_some() {
+            return self.panel_at(x, y).map_or(Ok(()), |i| self.panel_select(i));
+        }
         let fav = self.fav_at(x, y);
         if fav != self.fav {
             self.fav = fav;
@@ -877,6 +1062,16 @@ impl Launcher {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> Result<Next> {
+        if self.panel.is_some() {
+            return match self.panel_at(x, y) {
+                Some(i) => self.panel_run(i),
+                None => self.close_panel().map(|_| Next::Nothing),
+            };
+        }
+        let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
+        if self.full() && dx >= self.more.left && dy >= self.more.top {
+            return self.open_panel().map(|_| Next::Nothing);
+        }
         let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(Next::Nothing) };
         self.sel = i;
         self.place_mark(false)?;
@@ -884,7 +1079,7 @@ impl Launcher {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
-        if self.items.is_empty() || !self.full() {
+        if self.items.is_empty() || !self.full() || self.panel.is_some() {
             return Ok(());
         }
         let mut lines = 3u32;
