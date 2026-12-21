@@ -4,6 +4,7 @@
 pub enum Cmd {
     Center,
     AlmostMax,
+    ToggleTheme,
     Quit,
 }
 
@@ -23,5 +24,12 @@ const fn c(cmd: Cmd, id: &'static str, title: &'static str, words: &'static str,
 pub const ALL: &[Command] = &[
     c(Cmd::Center, "husch:center", "Zentrieren", "fenster mitte center window", '\u{E8A9}'),
     c(Cmd::AlmostMax, "husch:almost-max", "Fast maximieren", "fenster gross almost maximize window", '\u{E740}'),
+    c(
+        Cmd::ToggleTheme,
+        "husch:toggle-theme",
+        "Dark/Light Mode umschalten",
+        "dunkel hell theme design nacht tag dunkelmodus hellmodus",
+        '\u{E793}',
+    ),
     c(Cmd::Quit, "husch:quit", "Husch beenden", "quit exit schliessen", '\u{E7E8}'),
 ];

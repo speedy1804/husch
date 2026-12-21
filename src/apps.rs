@@ -37,6 +37,7 @@ pub enum Event {
     Apps(Vec<(String, String)>),
     Icon(String, u32, Option<Pixels>),
     IconsDone,
+    ThemeFailed,
 }
 
 /// Groesstes Symbol, das wir anfordern (24 DIP bei 500 % Skalierung).
@@ -84,6 +85,11 @@ pub fn worker(args: &[String]) {
             }
         }
         [c, id] if c == "launch" => open(id),
+        [c, mode, wall] if c == "theme" => {
+            if crate::theme::switch(mode == "dark", wall).is_err() {
+                std::process::exit(1);
+            }
+        }
         _ => {}
     }
 }
@@ -214,6 +220,15 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32) {
             let _ = c.wait();
         }
         out.send(Event::IconsDone);
+    });
+}
+
+pub fn switch_theme(out: Out, dark: bool, wallpaper: String) {
+    thread::spawn(move || {
+        let r = helper(&["theme", if dark { "dark" } else { "light" }, &wallpaper]).and_then(|mut c| c.wait());
+        if !r.is_ok_and(|s| s.success()) {
+            out.send(Event::ThemeFailed);
+        }
     });
 }
 

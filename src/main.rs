@@ -3,9 +3,11 @@
 
 mod apps;
 mod commands;
+mod config;
 mod edit;
 mod gfx;
 mod launcher;
+mod schedule;
 mod search;
 mod store;
 mod theme;
@@ -13,6 +15,7 @@ mod tray;
 mod window;
 
 use commands::Cmd;
+use config::Config;
 use launcher::{Action, Item, Launcher, Next};
 use search::Usage;
 use std::{
@@ -36,6 +39,8 @@ const M_HIDE: u32 = WM_APP + 2;
 const M_THEME: u32 = WM_APP + 3;
 const M_OPEN: u32 = WM_APP + 4;
 const M_WORK: u32 = WM_APP + 5;
+const M_TICK: u32 = WM_APP + 6;
+const T_SCHEDULE: usize = 10;
 const HK_OPEN: i32 = 1;
 
 struct App {
@@ -49,6 +54,7 @@ struct App {
     loading_icons: bool,
     /// Fenster, das vor dem Oeffnen aktiv war.
     prev: Option<HWND>,
+    cfg: Config,
 }
 
 thread_local! {
@@ -155,6 +161,9 @@ impl App {
                     self.ui.put_icon(id, size, px);
                     paint = true;
                 }
+                apps::Event::ThemeFailed => {
+                    tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
+                }
                 apps::Event::IconsDone => {
                     self.loading_icons = false;
                     self.load_icons();
@@ -213,8 +222,49 @@ impl App {
     fn run(&mut self, c: Cmd) -> Result<()> {
         match c {
             Cmd::Center => self.fit(window::Fit::Center),
-            Cmd::AlmostMax => self.fit(window::Fit::Almost(90)),
+            Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
+            Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
+        }
+        Ok(())
+    }
+
+    /// Von Hand oder nach Plan umschalten, samt passendem Wallpaper.
+    fn switch(&self, dark: bool) {
+        let mut wall = if dark { &self.cfg.wall_dark } else { &self.cfg.wall_light }.clone();
+        if !wall.is_empty() && !std::path::Path::new(&wall).is_file() {
+            tray::notify(self.ui.hwnd, "Wallpaper nicht gefunden", "Bitte in den Einstellungen neu auswählen.");
+            wall.clear();
+        }
+        apps::switch_theme(self.out.clone(), dark, wall);
+    }
+
+    /// Holt einen faelligen Wechsel nach und stellt den Wecker auf den naechsten.
+    /// Von Hand Umgeschaltetes bleibt so bis zum naechsten geplanten Wechsel.
+    fn tick(&mut self, force: bool) -> Result<()> {
+        let now = schedule::now();
+        let (last, next) = schedule::around(&self.cfg, now);
+        if self.cfg.applied > now {
+            // Die Uhr wurde zurueckgestellt.
+            self.cfg.applied = 0;
+        }
+        if let Some((t, dark)) = last
+            && (force || t > self.cfg.applied)
+        {
+            self.cfg.applied = t;
+            self.cfg.save();
+            self.switch(dark);
+        }
+        unsafe {
+            match next {
+                Some((t, _)) => {
+                    let ms = ((t - now).clamp(0, 86400) * 1000 + 500) as u32;
+                    SetTimer(Some(self.ui.hwnd), T_SCHEDULE, ms, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.ui.hwnd), T_SCHEDULE);
+                }
+            }
         }
         Ok(())
     }
@@ -250,7 +300,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         M_HIDE => with(|a| if unsafe { GetForegroundWindow() } != hwnd { a.ui.hide(false) } else { Ok(()) }),
         M_THEME => with(|a| {
             let t = Theme::read();
-            a.ui.set_theme(t)
+            if t == a.ui.theme() { Ok(()) } else { a.ui.set_theme(t) }
         }),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
         M_WORK => with(App::work),
@@ -272,6 +322,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_MOUSEMOVE => with(|a| a.ui.mouse_move(y)),
         WM_LBUTTONUP => with(|a| a.ui.click(y).and_then(|n| a.next(n))),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),
+        // Aufgewacht oder Uhr/Zeitzone geaendert: Verpasstes nachholen.
+        WM_POWERBROADCAST | WM_TIMECHANGE => {
+            post(M_TICK);
+            None
+        }
+        M_TICK => with(|a| a.tick(false)),
+        WM_TIMER if wp.0 == T_SCHEDULE => with(|a| a.tick(false)),
         WM_TIMER => with(|a| a.ui.timer(wp.0)),
         M_TRAY => {
             match (lp.0 & 0xFFFF) as u32 {
@@ -316,13 +373,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev } = old;
+    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev };
+            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev, cfg };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -407,9 +464,11 @@ fn run() -> Result<()> {
             scanned: None,
             loading_icons: false,
             prev: None,
+            cfg: Config::load(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);
+        with(|a| a.tick(false));
         tray::add(hwnd, M_TRAY, "Husch");
         let key = hotkeys(hwnd);
         with(|a| a.ui.hint = format!("Husch  ·  {key}"));

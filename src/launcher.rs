@@ -175,6 +175,10 @@ impl Launcher {
         (v * self.scale).round() as i32
     }
 
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
     pub fn set_theme(&mut self, t: Theme) -> Result<()> {
         self.theme = t;
         attr(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(t.dark as i32));

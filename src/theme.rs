@@ -3,8 +3,8 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Direct2D::Common::D2D1_COLOR_F,
-        System::Registry::*,
-        UI::WindowsAndMessaging::*,
+        System::{Com::*, Registry::*},
+        UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -106,4 +106,45 @@ impl Theme {
             self.pick(rgba(0x262626, 1.0), rgba(0xF6F6F6, 1.0))
         }
     }
+}
+
+/// Schaltet Windows um. Laeuft im Hilfsprozess, weil das Benachrichtigen aller
+/// Programme und das Setzen des Bildes dauern koennen.
+pub fn switch(dark: bool, wallpaper: &str) -> Result<()> {
+    unsafe {
+        if !wallpaper.is_empty() {
+            let d: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+            let old = d.GetWallpaper(None).map(|p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            });
+            if !old.is_ok_and(|o| o.eq_ignore_ascii_case(wallpaper)) {
+                d.SetWallpaper(None, &HSTRING::from(wallpaper))?;
+            }
+        }
+        let light = !dark as u32;
+        let names = [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")];
+        if names.iter().all(|n| read_dword(PERSONALIZE, *n) == Some(light)) {
+            return Ok(());
+        }
+        for n in names {
+            let r = RegSetKeyValueW(HKEY_CURRENT_USER, PERSONALIZE, n, REG_DWORD.0, Some(&light as *const _ as _), 4);
+            if r != ERROR_SUCCESS {
+                return Err(r.to_hresult().into());
+            }
+        }
+        // Allen Programmen Bescheid geben; wer nicht antwortet, wird uebersprungen.
+        let area = w!("ImmersiveColorSet");
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(area.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            500,
+            None,
+        );
+    }
+    Ok(())
 }
