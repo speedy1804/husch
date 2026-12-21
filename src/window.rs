@@ -1,0 +1,142 @@
+//! Befehle fuer das Fenster, das vor dem Oeffnen von Husch aktiv war.
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        UI::WindowsAndMessaging::*,
+    },
+    core::BOOL,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Fit {
+    Center,
+    /// Anteil der Arbeitsflaeche in Prozent.
+    Almost(i32),
+}
+
+fn suitable(h: HWND) -> bool {
+    unsafe {
+        if h.is_invalid() || !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
+            return false;
+        }
+        // Unsichtbar geparkte Store-Apps und Fenster auf anderen Desktops
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+        if cloaked != 0 {
+            return false;
+        }
+        let mut name = [0u16; 64];
+        let n = GetClassNameW(h, &mut name) as usize;
+        let name = String::from_utf16_lossy(&name[..n]);
+        !matches!(
+            name.as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow" | "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow"
+        )
+    }
+}
+
+/// Aktives Fenster; ist es die Taskleiste oder der Desktop, das oberste normale Fenster.
+pub fn previous() -> Option<HWND> {
+    unsafe {
+        let f = GetForegroundWindow();
+        let root = GetAncestor(f, GA_ROOT);
+        if suitable(root) {
+            return Some(root);
+        }
+        let mut h = GetTopWindow(None).ok();
+        while let Some(w) = h {
+            if suitable(w) && !IsIconic(w).as_bool() {
+                return Some(w);
+            }
+            h = GetWindow(w, GW_HWNDNEXT).ok();
+        }
+        None
+    }
+}
+
+/// Neue sichtbare Lage innerhalb der Arbeitsflaeche `wa`.
+fn place(cur: RECT, wa: RECT, fit: Fit) -> RECT {
+    let (ww, wh) = (wa.right - wa.left, wa.bottom - wa.top);
+    let (w, h) = match fit {
+        Fit::Center => (cur.right - cur.left, cur.bottom - cur.top),
+        Fit::Almost(p) => (ww * p / 100, wh * p / 100),
+    };
+    // Groessere Fenster beginnen oben links, damit die Titelleiste erreichbar bleibt.
+    let l = wa.left + ((ww - w) / 2).max(0);
+    let t = wa.top + ((wh - h) / 2).max(0);
+    RECT { left: l, top: t, right: l + w, bottom: t + h }
+}
+
+pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return Err("Das Fenster gibt es nicht mehr.");
+        }
+        if IsHungAppWindow(h).as_bool() {
+            return Err("Das Programm reagiert gerade nicht.");
+        }
+        if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let (mut outer, mut seen) = (RECT::default(), RECT::default());
+        if GetWindowRect(h, &mut outer).is_err() {
+            return Err("Das Fenster lässt sich nicht lesen.");
+        }
+        // Windows 11 hat unsichtbare Raender zum Anfassen. Ohne Ausgleich saesse
+        // das Fenster einige Pixel daneben.
+        let size = size_of::<RECT>() as u32;
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as _, size).is_err() {
+            seen = outer;
+        }
+        let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return Err("Der Monitor lässt sich nicht lesen.");
+        }
+        let resizable = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+        let to = place(seen, mi.rcWork, if resizable { fit } else { Fit::Center });
+        let (l, t) = (to.left - (seen.left - outer.left), to.top - (seen.top - outer.top));
+        let (r, b) = (to.right + (outer.right - seen.right), to.bottom + (outer.bottom - seen.bottom));
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if !resizable || fit == Fit::Center {
+            flags |= SWP_NOSIZE;
+        }
+        match SetWindowPos(h, None, l, t, r - l, b - t, flags) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == E_ACCESSDENIED => {
+                Err("Dieses Programm läuft mit Adminrechten. Windows erlaubt Husch nicht, es zu verschieben.")
+            }
+            Err(_) => Err("Windows hat das Verschieben abgelehnt."),
+        }
+    }
+}
+
+/// Gibt den Fokus an das vorherige Fenster zurueck.
+pub fn focus(h: HWND) -> BOOL {
+    unsafe { SetForegroundWindow(h) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+    #[test]
+    fn placement() {
+        let wa = r(2560, 0, 4480, 1040);
+        assert_eq!(place(r(0, 0, 800, 600), wa, Fit::Center), r(3120, 220, 3920, 820));
+        assert_eq!(place(r(0, 0, 1, 1), wa, Fit::Almost(90)), r(2656, 52, 4384, 988));
+        // groesser als der Monitor: oben links anlegen
+        assert_eq!(place(r(0, 0, 3000, 2000), wa, Fit::Center), r(2560, 0, 5560, 2000));
+        // Monitor links vom Hauptmonitor hat negative Koordinaten
+        assert_eq!(place(r(0, 0, 100, 100), r(-1000, 0, 0, 1000), Fit::Center), r(-550, 450, -450, 550));
+    }
+}

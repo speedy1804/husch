@@ -10,6 +10,7 @@ mod search;
 mod store;
 mod theme;
 mod tray;
+mod window;
 
 use commands::Cmd;
 use launcher::{Action, Item, Launcher, Next};
@@ -46,6 +47,8 @@ struct App {
     events: Receiver<apps::Event>,
     scanned: Option<Instant>,
     loading_icons: bool,
+    /// Fenster, das vor dem Oeffnen aktiv war.
+    prev: Option<HWND>,
 }
 
 thread_local! {
@@ -173,6 +176,7 @@ impl App {
         if self.ui.visible {
             return self.ui.hide(false);
         }
+        self.prev = window::previous();
         self.ui.edit.set("");
         self.search(false)?;
         self.ui.show()?;
@@ -192,15 +196,33 @@ impl App {
                     apps::launch(id);
                     self.usage.add(id);
                 }
-                self.ui.hide(true)?;
-                let Action::Cmd(c) = a else { return Ok(()) };
+                let Action::Cmd(c) = a else { return self.ui.hide(true) };
                 if let Some(c) = commands::ALL.iter().find(|x| x.cmd == c) {
                     self.usage.add(c.id);
                 }
-                match c {
-                    Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) },
+                // Fokus zurueckgeben, solange Husch noch vorne ist und das darf.
+                if let Some(p) = self.prev {
+                    let _ = window::focus(p);
                 }
+                self.ui.hide(true)?;
+                self.run(c)
             }
+        }
+    }
+
+    fn run(&mut self, c: Cmd) -> Result<()> {
+        match c {
+            Cmd::Center => self.fit(window::Fit::Center),
+            Cmd::AlmostMax => self.fit(window::Fit::Almost(90)),
+            Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
+        }
+        Ok(())
+    }
+
+    fn fit(&self, f: window::Fit) {
+        let r = self.prev.ok_or("Es ist kein passendes Fenster offen.").and_then(|h| window::apply(h, f));
+        if let Err(text) = r {
+            tray::notify(self.ui.hwnd, "Fenster nicht verschoben", text);
         }
     }
 }
@@ -294,13 +316,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons } = old;
+    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons };
+            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons, prev };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -384,6 +406,7 @@ fn run() -> Result<()> {
             events,
             scanned: None,
             loading_icons: false,
+            prev: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);
