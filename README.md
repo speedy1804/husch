@@ -14,6 +14,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
 - Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
 - Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
+- Dateisuche mit `'` und Leertaste: findet Dateien und Ordner aller festen Laufwerke in Millisekunden
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 
 ## Bauen
@@ -38,7 +39,8 @@ Beim ersten Start von dort schaltet Husch den Autostart ein.
 - App-Liste, Symbole und Starts laufen in einem kurzlebigen Hilfsprozess
   (`husch.exe --worker`), damit keine fremden Shell-Erweiterungen im Hauptprogramm landen
 - Autostart steht in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-- Einstellungen und Nutzungszähler liegen nur in `%APPDATA%\Husch`
+- Einstellungen, Nutzungszähler und Datei-Index liegen nur in `%APPDATA%\Husch`. Der Index
+  enthält Namen, Ordner und Änderungsdatum, keine Inhalte
 
 ## Geplant
 

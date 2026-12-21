@@ -9,6 +9,8 @@ mod commands;
 mod config;
 mod edit;
 mod gfx;
+mod files;
+mod index;
 mod launcher;
 mod menu;
 mod pins;
@@ -26,6 +28,7 @@ use config::Config;
 use launcher::{Action, Item, Launcher, Next};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
+use files::Files;
 use search::Usage;
 use settings::{Reply, Settings, hotkey_name};
 use std::{
@@ -55,6 +58,7 @@ const M_SETTINGS: u32 = WM_APP + 7;
 const M_MENU: u32 = WM_APP + 8;
 const M_MENU_CLOSE: u32 = WM_APP + 9;
 const T_SCHEDULE: usize = 10;
+const T_INDEX: usize = 11;
 const HK_OPEN: i32 = 1;
 
 struct App {
@@ -74,6 +78,9 @@ struct App {
     active: Option<(u32, u32)>,
     settings: Option<Settings>,
     menu: Option<Menu>,
+    files: Files,
+    /// Taste kam, bevor die Treffer zum Text da waren
+    later: Option<Next>,
 }
 
 thread_local! {
@@ -91,6 +98,7 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
     let item = |section, kind, glyph, title: String, copy: String| Item {
         section,
         title: title.into(),
+        sub: "".into(),
         kind,
         glyph,
         action: Action::Copy(copy.into()),
@@ -117,6 +125,20 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
 impl App {
     fn search(&mut self, keep: bool) -> Result<()> {
         let q = self.ui.edit.string();
+        if self.ui.files {
+            self.later = None;
+            if q.trim().is_empty() {
+                // Laufende Anfragen verwerfen
+                self.files.find("");
+                return self.ui.set_items(Vec::new(), false);
+            }
+            self.files.find(&q);
+            return self.ui.typed();
+        }
+        // Apostroph und Leertaste oeffnen die Dateisuche.
+        if let Some(rest) = q.strip_prefix("' ").or_else(|| q.strip_prefix("’ ")) {
+            return self.enter_files(rest);
+        }
         let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q)) };
         self.ui.set_items(items, keep)?;
         self.load_icons();
@@ -125,12 +147,12 @@ impl App {
 
     fn app_item(&self, a: &apps::App, section: &'static str) -> Item {
         let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
-        Item { section, title, kind: "App", glyph: '\u{ECAA}', action, pinned }
+        Item { section, title, sub: "".into(), kind: "App", glyph: '\u{ECAA}', action, pinned }
     }
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
         let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
-        Item { section, title, kind: "Befehl", glyph: c.glyph, action, pinned }
+        Item { section, title, sub: "".into(), kind: "Befehl", glyph: c.glyph, action, pinned }
     }
 
     /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.
@@ -159,7 +181,7 @@ impl App {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
             Action::Cmd(c) => commands::ALL.iter().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) => return None,
+            Action::Copy(_) | Action::File(..) => return None,
         })
     }
 
@@ -254,6 +276,13 @@ impl App {
                         self.reply(Reply::Changed);
                     }
                 }
+                apps::Event::Indexed(ok) => {
+                    self.files.finished(ok);
+                    if self.ui.files {
+                        self.search(true)?;
+                    }
+                }
+                apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
                 apps::Event::ThemeFailed => {
                     tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
                 }
@@ -267,6 +296,72 @@ impl App {
     }
 
     /// Neu installierte Apps finden: beim Oeffnen, aber hoechstens alle zwei Minuten.
+    fn enter_files(&mut self, text: &str) -> Result<()> {
+        self.ui.files = true;
+        self.ui.edit.set(text);
+        self.files.open();
+        self.files.refresh();
+        self.ui.empty = if self.files.ready() {
+            "Tippe einen Namen, auch mehrere Wörter oder *.pdf"
+        } else {
+            "Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …"
+        };
+        self.ui.set_items(Vec::new(), false)?;
+        self.search(false)
+    }
+
+    fn leave_files(&mut self) {
+        if std::mem::take(&mut self.ui.files) {
+            self.files.close();
+            self.later = None;
+            self.ui.empty = "Keine Treffer";
+            self.ui.drop_file_icons();
+        }
+    }
+
+    fn show_files(&mut self, n: u64, count: usize, hits: Vec<index::Found>) -> Result<()> {
+        if !self.ui.files || n <= self.files.shown {
+            return Ok(());
+        }
+        self.files.shown = n;
+        if self.files.pending() {
+            return Ok(());
+        }
+        let typed = !self.ui.edit.string().trim().is_empty();
+        self.ui.empty = match (typed, count) {
+            (_, 0) => "Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …",
+            (true, _) => "Keine Treffer",
+            (false, _) => "Tippe einen Namen, auch mehrere Wörter oder *.pdf",
+        };
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        let item = |f: index::Found| {
+            let (dir, name) = f.path.rsplit_once('\\').unwrap_or(("", &f.path));
+            let short = dir.strip_prefix(&home).filter(|r| r.is_empty() || r.starts_with('\\'));
+            let ext = name.rsplit_once('.').map_or(String::new(), |e| index::lower(e.1));
+            let key = match ext.as_str() {
+                _ if f.dir => "F|:".into(),
+                // Diese Dateien bringen ihr eigenes Symbol mit.
+                "exe" | "lnk" | "ico" | "url" => format!("F|{}", f.path),
+                e => format!("F|{e}"),
+            };
+            Item {
+                section: "Dateien",
+                title: name.into(),
+                sub: short.map_or(dir.to_string(), |r| format!("~{r}")).into(),
+                kind: if f.dir { "Ordner" } else { "Datei" },
+                glyph: if f.dir { '\u{E8B7}' } else { '\u{E8A5}' },
+                action: Action::File(f.path.as_str().into(), key.into()),
+                pinned: false,
+            }
+        };
+        self.ui.set_items(hits.into_iter().map(item).collect(), false)?;
+        self.load_icons();
+        match self.later.take() {
+            Some(n) => self.next(n),
+            None => Ok(()),
+        }
+    }
+
     fn rescan(&mut self) {
         if self.scanned.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
             self.scanned = Some(Instant::now());
@@ -290,6 +385,7 @@ impl App {
             return self.ui.hide(false);
         }
         self.prev = window::previous();
+        self.leave_files();
         self.refresh_theme()?;
         // Ist der Wunsch-Hotkey inzwischen frei, z. B. weil Raycast beendet wurde?
         if self.active != Some(self.cfg.hotkey) {
@@ -305,8 +401,41 @@ impl App {
         Ok(())
     }
 
+    /// Ist das Fenster zu, braucht die Dateisuche keinen Speicher mehr.
+    fn settle(&mut self) {
+        if self.ui.files && !self.ui.visible {
+            self.files.close();
+            self.ui.drop_file_icons();
+        }
+    }
+
     fn next(&mut self, n: Next) -> Result<()> {
+        let r = self.act(n);
+        self.settle();
+        r
+    }
+
+    fn act(&mut self, n: Next) -> Result<()> {
+        // Schneller getippt als gesucht: erst ausfuehren, wenn die Treffer zum Text passen.
+        if self.ui.files && self.files.pending() && matches!(n, Next::Run | Next::Reveal | Next::CopyPath) {
+            self.later = Some(n);
+            return Ok(());
+        }
         match n {
+            Next::Leave => {
+                self.leave_files();
+                self.search(false)
+            }
+            Next::Reveal | Next::CopyPath => {
+                let Some(Action::File(path, _)) = self.ui.selected() else { return Ok(()) };
+                if let Next::CopyPath = n {
+                    edit::copy_text(self.ui.hwnd, &path.encode_utf16().collect::<Vec<_>>());
+                    self.ui.flash = Some("Pfad kopiert");
+                    return self.ui.paint();
+                }
+                apps::launch_file(&path, true);
+                self.ui.hide(true)
+            }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
@@ -324,6 +453,13 @@ impl App {
                         let _ = window::focus(p);
                     }
                     return self.ui.hide(false);
+                }
+                if a == Action::Cmd(commands::Cmd::Files) {
+                    self.usage.add("husch:files");
+                    return self.enter_files("");
+                }
+                if let Action::File(path, _) = &a {
+                    apps::launch_file(path, false);
                 }
                 if let Action::App(id) = &a {
                     apps::launch(id);
@@ -348,6 +484,8 @@ impl App {
             Cmd::Center => self.fit(window::Fit::Center),
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
+            // Wird schon vor dem Schliessen des Fensters abgefangen.
+            Cmd::Files => {}
             Cmd::Settings => self.open_settings(),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
         }
@@ -578,7 +716,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             post(M_THEME);
             None
         }
-        M_HIDE => with(|a| if unsafe { GetForegroundWindow() } != hwnd { a.ui.hide(false) } else { Ok(()) }),
+        M_HIDE => with(|a| {
+            if unsafe { GetForegroundWindow() } == hwnd {
+                return Ok(());
+            }
+            let r = a.ui.hide(false);
+            a.settle();
+            r
+        }),
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
         M_SETTINGS => with(|a| {
@@ -621,6 +766,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             None
         }
         M_TICK => with(|a| a.tick(false)),
+        WM_TIMER if wp.0 == T_INDEX => {
+            unsafe {
+                // Nach dem ersten Mal genuegt eine Pruefung pro Stunde.
+                SetTimer(Some(hwnd), T_INDEX, 3_600_000, None);
+            }
+            with(|a| {
+                a.files.refresh();
+                Ok(())
+            })
+        }
         WM_TIMER if wp.0 == T_SCHEDULE => with(|a| a.tick(false)),
         WM_TIMER => with(|a| a.ui.timer(wp.0)),
         M_TRAY => {
@@ -668,13 +823,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -840,7 +995,7 @@ fn run() -> Result<()> {
             apps: Vec::new(),
             usage: Usage::load(),
             pins: Pins::load(),
-            out,
+            out: out.clone(),
             events,
             scanned: None,
             loading_icons: false,
@@ -849,12 +1004,16 @@ fn run() -> Result<()> {
             active: None,
             settings: None,
             menu: None,
+            files: Files::new(out.clone()),
+            later: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);
         with(|a| a.tick(false));
         tray::add(hwnd, M_TRAY, "Husch");
         with(|a| {
+            // Fehlt der Index, gleich anfangen; sonst warten, bis Windows fertig gestartet ist.
+            SetTimer(Some(hwnd), T_INDEX, if a.files.ready() { 90_000 } else { 2_000 }, None);
             a.hotkey();
             let text = a.hotkey_note();
             if !text.is_empty() {

@@ -1,7 +1,7 @@
 //! Dateien unter %APPDATA%\Husch. Nur hier liegen persoenliche Daten.
 use std::{fs, path::PathBuf};
 
-fn path(name: &str) -> Option<PathBuf> {
+pub fn path(name: &str) -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("Husch");
     fs::create_dir_all(&dir).ok()?;
     Some(dir.join(name))

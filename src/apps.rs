@@ -6,6 +6,7 @@
 use crate::search::normalize;
 use std::{
     io::{Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::mpsc::Sender,
@@ -40,6 +41,10 @@ pub enum Event {
     ThemeFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
     Picked(bool, String),
+    /// Neuer Datei-Index fertig (erfolgreich?)
+    Indexed(bool),
+    /// Nummer der Anfrage, Eintraege im Index, Treffer
+    Files(u64, usize, Vec<crate::index::Found>),
 }
 
 /// Groesstes Symbol, das wir anfordern (24 DIP bei 500 % Skalierung).
@@ -86,7 +91,15 @@ pub fn worker(args: &[String]) {
                 }
             }
         }
-        [c, id] if c == "launch" => open(id),
+        [c, id] if c == "launch" => open(&target(id), None),
+        [c, file] if c == "open" => open(&HSTRING::from(file), Path::new(file).parent()),
+        [c, file] if c == "reveal" => {
+            let _ = reveal(file);
+        }
+        [c, file, fast] if c == "index"
+            && !crate::files::build(file, fast == "1") => {
+                std::process::exit(1);
+            }
         [c, owner] if c == "pick" => {
             if let Ok(p) = pick(HWND(owner.parse::<isize>().unwrap_or(0) as _)) {
                 let _ = out.write_all(p.as_bytes());
@@ -108,7 +121,7 @@ pub struct Out {
 }
 
 impl Out {
-    fn send(&self, e: Event) {
+    pub fn send(&self, e: Event) {
         let _ = self.tx.send(e);
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), self.msg, WPARAM(0), LPARAM(0));
@@ -168,8 +181,13 @@ fn target(id: &str) -> HSTRING {
 }
 
 fn icon(id: &str, size: u32) -> Result<Pixels> {
+    // Symbole fuer Dateien: "F|Schluessel|Pfad"
+    let name = match id.strip_prefix("F|").and_then(|f| f.split_once('|')) {
+        Some((_, path)) => HSTRING::from(path),
+        None => target(id),
+    };
     unsafe {
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&target(id), None)?;
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None)?;
         let bmp = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY)?;
         let mut data = vec![0u8; (size * size * 4) as usize];
         let mut info = BITMAPINFO {
@@ -268,23 +286,48 @@ pub fn switch_theme(out: Out, dark: bool, wallpaper: String) {
 
 /// Startet ueber die Windows-Shell, genau wie ein Klick im Startmenue.
 pub fn launch(id: &str) {
+    hand_over(&["launch", id]);
+}
+
+/// Oeffnet eine Datei mit ihrem Standardprogramm oder zeigt sie im Explorer.
+pub fn launch_file(path: &str, reveal: bool) {
+    hand_over(&[if reveal { "reveal" } else { "open" }, path]);
+}
+
+pub fn index_helper(file: &Path, fast: bool) -> bool {
+    let Some(file) = file.to_str() else { return false };
+    helper(&["index", file, if fast { "1" } else { "0" }]).and_then(|mut c| c.wait()).is_ok_and(|s| s.success())
+}
+
+fn hand_over(args: &[&str]) {
     unsafe {
         // Die gestartete App darf sich in den Vordergrund holen.
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    if let Ok(mut c) = helper(&["launch", id]) {
+    if let Ok(mut c) = helper(args) {
         thread::spawn(move || c.wait());
     }
 }
 
-fn open(id: &str) {
-    let file = target(id);
+fn reveal(path: &str) -> Result<()> {
+    unsafe {
+        let mut item = std::ptr::null_mut();
+        SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)?;
+        let r = SHOpenFolderAndSelectItems(item, None, 0);
+        CoTaskMemFree(Some(item as _));
+        r
+    }
+}
+
+fn open(file: &HSTRING, dir: Option<&Path>) {
+    let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut i = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOASYNC,
             lpFile: PCWSTR(file.as_ptr()),
+            lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };

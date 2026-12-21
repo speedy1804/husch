@@ -7,6 +7,7 @@ pub enum Cmd {
     Center,
     AlmostMax,
     ToggleTheme,
+    Files,
     Settings,
     Quit,
 }
@@ -56,6 +57,14 @@ pub const ALL: &[Command] = &[
         glyph: '\u{E793}',
     },
     Command {
+        cmd: Cmd::Files,
+        id: "husch:files",
+        title: "Dateien suchen",
+        names: &["Search Files", "File Search", "Dateisuche"],
+        words: "ordner find explorer folder",
+        glyph: '\u{EC50}',
+    },
+    Command {
         cmd: Cmd::Settings,
         id: "husch:settings",
         title: "Husch-Einstellungen",
@@ -91,6 +100,8 @@ mod tests {
             ("dark", Cmd::ToggleTheme),
             ("settings", Cmd::Settings),
             ("quit", Cmd::Quit),
+            ("search files", Cmd::Files),
+            ("datei", Cmd::Files),
         ] {
             let best = ALL.iter().filter_map(|c| c.score(q).map(|s| (s, c.cmd))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");

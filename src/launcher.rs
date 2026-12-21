@@ -45,11 +45,15 @@ pub enum Action {
     Cmd(Cmd),
     /// Ergebnis von Rechner oder Umrechner; leer, wenn es nichts zu kopieren gibt
     Copy(Rc<str>),
+    /// Pfad und Schluessel fuer das Symbol; gleiche Dateiarten teilen sich eins
+    File(Rc<str>, Rc<str>),
 }
 
 pub struct Item {
     pub section: &'static str,
     pub title: Rc<str>,
+    /// Blasser Zusatz hinter dem Titel, etwa der Ordner
+    pub sub: Rc<str>,
     pub kind: &'static str,
     /// Zeichen aus "Segoe Fluent Icons"; bei Apps Platzhalter, bis das Symbol da ist.
     pub glyph: char,
@@ -67,6 +71,11 @@ pub enum Next {
     Pin,
     /// Angepinnte Auswahl verschieben, `true` = nach oben
     Shift(bool),
+    /// Datei im Explorer zeigen
+    Reveal,
+    CopyPath,
+    /// Dateisuche verlassen
+    Leave,
 }
 
 struct Fonts {
@@ -107,6 +116,10 @@ pub struct Launcher {
     pub flash: Option<&'static str>,
     /// Schneidet den Auswahlbalken am Rand der Liste ab
     list: IDCompositionVisual2,
+    /// Dateisuche statt Apps und Befehle
+    pub files: bool,
+    /// Text der leeren Liste
+    pub empty: &'static str,
     /// Kompakt-Modus: Fenster startet nur als Suchfeld
     pub compact: bool,
     /// Angepinntes im kompakten Suchfeld als Symbole zeigen
@@ -196,6 +209,8 @@ impl Launcher {
                 moving: false,
                 flash: None,
                 list,
+                files: false,
+                empty: "Keine Treffer",
                 compact: false,
                 favorites: false,
                 browse: false,
@@ -268,7 +283,7 @@ impl Launcher {
 
     /// Ist (oder wird) die Liste sichtbar?
     fn full(&self) -> bool {
-        !self.compact || self.browse || !self.edit.text.is_empty()
+        !self.compact || self.files || self.browse || !self.edit.text.is_empty()
     }
 
     /// Klappt das Fenster passend zum Suchtext auf oder zu.
@@ -282,6 +297,12 @@ impl Launcher {
     fn apply_height(&self) -> Result<()> {
         let (w, h) = (self.px(W), self.px(self.height.get()));
         unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
+    }
+
+    /// Nur den Suchtext neu zeigen; die Trefferliste folgt, sobald sie da ist.
+    pub fn typed(&mut self) -> Result<()> {
+        self.fit_height()?;
+        self.paint()
     }
 
     /// Plaetze der angepinnten Eintraege im kompakten Suchfeld.
@@ -344,16 +365,26 @@ impl Launcher {
     /// Apps der aktuellen Liste, deren Symbol noch fehlt.
     pub fn missing_icons(&self) -> (Vec<String>, u32) {
         let have = self.icons.borrow();
+        let mut asked = std::collections::HashSet::new();
         let ids = self.items.iter().filter_map(|i| match &i.action {
             Action::App(id) if !have.contains_key(id) => Some(id.to_string()),
+            Action::File(p, k) if asked.insert(k.clone()) && !have.contains_key(k) => Some(format!("{k}|{p}")),
             _ => None,
         });
         (ids.collect(), self.icon_size())
     }
 
+    /// Symbole einzelner Programme koennten viele werden, deshalb nach der Dateisuche vergessen.
+    pub fn drop_file_icons(&mut self) {
+        self.icons.borrow_mut().retain(|k, _| !k.starts_with("F|"));
+    }
+
     pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
         // Inzwischen auf einem Monitor mit anderer Skalierung: verwerfen.
         if size == self.icon_size() {
+            // "F|Schluessel|Pfad": gemerkt wird nur der Schluessel.
+            let file = id.strip_prefix("F|").and_then(|f| f.find('|'));
+            let id = file.map_or(id.as_str(), |n| &id[..n + 2]);
             self.icons.borrow_mut().insert(id.into(), px.map_or(Icon::Missing, Icon::Raw));
         }
     }
@@ -450,8 +481,9 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
+        let hello = if self.files { "Dateien und Ordner suchen …" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
-        let tip = self.fav.and_then(|i| self.items.get(i)).map_or("Apps und Befehle suchen …", |i| &i.title);
+        let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
         let layout = g.layout(&query.text, &f.search, 8000.0, SEARCH)?;
         let at = |i: usize| {
@@ -467,6 +499,7 @@ impl Launcher {
         let x0 = field.left - self.text_x;
         let (a, b) = query.selection();
 
+        let empty = self.empty;
         let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
         let sort = self.sortable() && items.iter().filter(|i| i.pinned).count() > 1;
         let left = match self.flash {
@@ -480,11 +513,17 @@ impl Launcher {
         let gap = (rows.get(from).map_or(0.0, |r| r.0) - rows.get(to).map_or(0.0, |r| r.0)) * self.swap.get();
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let answer = matches!(items.get(self.sel), Some(Item { action: Action::Copy(_), .. }));
-        let run = if answer { "Kopieren" } else { "Ausführen" };
-        let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
+        let run = match items.get(self.sel).map(|i| &i.action) {
+            Some(Action::Copy(_)) => "Kopieren",
+            _ if self.files => "Öffnen",
+            _ => "Ausführen",
+        };
+        let esc = if self.files && query.text.is_empty() { "Zurück" } else { "Schließen" };
+        let lens = if self.files { "\u{EC50}" } else { "\u{E721}" };
+        let (pin, pin_key) = if self.files { ("Im Explorer", "Strg+↵") } else { (if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" }, "Strg+P") };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
-            c.text("\u{E721}", &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
+            c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
             c.clip(field, || {
                 if a != b {
                     let mut hl = t.accent;
@@ -528,14 +567,23 @@ impl Launcher {
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
                     }
                     let kw = g.width(it.kind, &f.small);
-                    c.text(&it.title, &f.body, rect(56.0, y, W - 50.0 - kw, y + ROW), t.text());
+                    let room = W - 50.0 - kw - 56.0;
+                    let title = shorten(g, &it.title, &f.body, room);
+                    c.text(&title, &f.body, rect(56.0, y, 56.0 + room, y + ROW), t.text());
+                    if !it.sub.is_empty() {
+                        let x = 56.0 + g.width(&title, &f.body) + 12.0;
+                        let left = 56.0 + room - x;
+                        if left > 60.0 {
+                            c.text(&shorten(g, &it.sub, &f.small, left), &f.small, rect(x, y, x + left, y + ROW), t.text2());
+                        }
+                    }
                     c.text(it.kind, &f.small, rect(W - 22.0 - kw, y, W, y + ROW), t.text2());
                     if it.pinned {
                         c.text("\u{E718}", &f.pin, rect(W - 46.0 - kw, y, W - 28.0 - kw, y + ROW), t.text3());
                     }
                 }
                 if items.is_empty() {
-                    c.text("Keine Treffer", &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
+                    c.text(empty, &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
                 }
                 if total > LIST_H {
                     let len = (LIST_H * LIST_H / total).max(24.0);
@@ -547,7 +595,7 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            for (label, key) in [("Schließen", "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), (run, "↵")] {
+            for (label, key) in [(esc, "Esc"), (pin, pin_key), ("Auswählen", "↑ ↓"), (run, "↵")] {
                 if answer && key == "Strg+P" {
                     continue;
                 }
@@ -691,6 +739,9 @@ impl Launcher {
             }
         }
         match vk {
+            VK_ESCAPE | VK_BACK if self.files && self.edit.text.is_empty() => return Ok(Next::Leave),
+            VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
+            VK_C if cmd && shift && self.files => return Ok(Next::CopyPath),
             VK_ESCAPE => return Ok(if self.edit.text.is_empty() { Next::Hide } else {
                 self.edit.set("");
                 Next::Search
@@ -840,8 +891,26 @@ fn premul(mut c: D2D1_COLOR_F) -> D2D1_COLOR_F {
 }
 
 /// Zeichnet das Symbol, falls es schon geladen ist.
+/// Kuerzt in der Mitte, damit bei Pfaden Anfang und Ende lesbar bleiben.
+fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::borrow::Cow<'a, str> {
+    let wide = g.width(s, f);
+    if wide <= room {
+        return s.into();
+    }
+    let all: Vec<char> = s.chars().collect();
+    let mut keep = (all.len() as f32 * room / wide) as usize;
+    loop {
+        let (a, b) = (keep / 3, keep - keep / 3);
+        let t: String = all[..a].iter().chain(&['…']).chain(&all[all.len() - b..]).collect();
+        if keep <= 4 || g.width(&t, f) <= room {
+            return t.into();
+        }
+        keep -= 1 + keep / 20;
+    }
+}
+
 fn draw_icon(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
-    let Action::App(id) = a else { return false };
+    let (Action::App(id) | Action::File(_, id)) = a else { return false };
     let mut map = icons.borrow_mut();
     let Some(e) = map.get_mut(id) else { return false };
     if let Icon::Raw(p) = e {
