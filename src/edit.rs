@@ -81,27 +81,7 @@ impl Edit {
         if a == b {
             return;
         }
-        let mut data = self.text[a..b].to_vec();
-        data.push(0);
-        unsafe {
-            if OpenClipboard(Some(hwnd)).is_err() {
-                return;
-            }
-            let _ = EmptyClipboard();
-            if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) {
-                let p = GlobalLock(h) as *mut u16;
-                let mut done = false;
-                if !p.is_null() {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-                    let _ = GlobalUnlock(h);
-                    done = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0))).is_ok();
-                }
-                if !done {
-                    let _ = GlobalFree(Some(h));
-                }
-            }
-            let _ = CloseClipboard();
-        }
+        copy_text(hwnd, &self.text[a..b]);
     }
     pub fn paste(&mut self, hwnd: HWND) {
         unsafe {
@@ -129,9 +109,70 @@ impl Edit {
     }
 }
 
+/// Legt Text in die Zwischenablage.
+pub fn copy_text(hwnd: HWND, text: &[u16]) {
+    let mut data = text.to_vec();
+    data.push(0);
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) {
+            let p = GlobalLock(h) as *mut u16;
+            let mut done = false;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+                let _ = GlobalUnlock(h);
+                done = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0))).is_ok();
+            }
+            if !done {
+                let _ = GlobalFree(Some(h));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, sa: *const u8) -> isize;
+        fn SetProcessWindowStation(h: isize) -> i32;
+        fn GetProcessWindowStation() -> isize;
+        fn CreateDesktopW(n: *const u16, d: usize, m: usize, f: u32, access: u32, sa: *const u8) -> isize;
+        fn SetThreadDesktop(h: isize) -> i32;
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    /// Laeuft in einer eigenen Window Station, die echte Zwischenablage bleibt unberuehrt.
+    #[test]
+    fn clipboard() {
+        use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
+        let job = std::thread::spawn(|| unsafe {
+            let old = GetProcessWindowStation();
+            let before = GetClipboardSequenceNumber();
+            let own = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(own != 0 && SetProcessWindowStation(own) != 0);
+            let desk = CreateDesktopW(w!("HuschTest").as_ptr(), 0, 0, 0, 0x1FF, std::ptr::null());
+            assert!(desk != 0 && SetThreadDesktop(desk) != 0);
+            let style = WINDOW_STYLE(0);
+            let h = CreateWindowExW(Default::default(), w!("STATIC"), None, style, 0, 0, 1, 1, None, None, None, None);
+            let h = h.unwrap();
+            let mut e = Edit::default();
+            for t in ["2469", "3,937007874"] {
+                copy_text(h, &t.encode_utf16().collect::<Vec<_>>());
+                e.set("");
+                e.paste(h);
+                assert_eq!(e.string(), t);
+            }
+            let _ = DestroyWindow(h);
+            assert!(SetProcessWindowStation(old) != 0);
+            assert_eq!(GetClipboardSequenceNumber(), before);
+        });
+        job.join().unwrap();
+    }
     #[test]
     fn editing() {
         let mut e = Edit::default();

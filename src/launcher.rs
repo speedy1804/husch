@@ -43,6 +43,8 @@ pub const T_HIDE: usize = 2;
 pub enum Action {
     App(Rc<str>),
     Cmd(Cmd),
+    /// Ergebnis von Rechner oder Umrechner; leer, wenn es nichts zu kopieren gibt
+    Copy(Rc<str>),
 }
 
 pub struct Item {
@@ -477,6 +479,8 @@ impl Launcher {
         let (from, to) = self.swapped;
         let gap = (rows.get(from).map_or(0.0, |r| r.0) - rows.get(to).map_or(0.0, |r| r.0)) * self.swap.get();
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
+        let answer = matches!(items.get(self.sel), Some(Item { action: Action::Copy(_), .. }));
+        let run = if answer { "Kopieren" } else { "Ausführen" };
         let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
@@ -543,7 +547,10 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            for (label, key) in [("Schließen", "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), ("Ausführen", "↵")] {
+            for (label, key) in [("Schließen", "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), (run, "↵")] {
+                if answer && key == "Strg+P" {
+                    continue;
+                }
                 let kw = g.width(key, &f.small) + 14.0;
                 let k = rect(x - kw, fy + 10.0, x, H - 9.0);
                 c.fill(k, 5.0, t.key());

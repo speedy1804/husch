@@ -4,6 +4,7 @@
 mod anim;
 mod apps;
 mod autostart;
+mod calc;
 mod commands;
 mod config;
 mod edit;
@@ -16,6 +17,7 @@ mod search;
 mod settings;
 mod store;
 mod theme;
+mod units;
 mod tray;
 mod window;
 
@@ -84,10 +86,38 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
+/// Stellt Ergebnisse von Rechner und Umrechner zu den Suchtreffern.
+fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
+    let item = |section, kind, glyph, title: String, copy: String| Item {
+        section,
+        title: title.into(),
+        kind,
+        glyph,
+        action: Action::Copy(copy.into()),
+        pinned: false,
+    };
+    let sum = |title, copy| item("Rechner", "Ergebnis", '\u{E8EF}', title, copy);
+    match calc::eval(q) {
+        Ok(n) => found.insert(0, sum(format!("= {}", n.format(12, true)), n.format(12, false))),
+        Err(calc::Error::Math(m)) => found.insert(0, sum(m.into(), String::new())),
+        Err(calc::Error::Syntax) => {
+            let Some((hits, asked)) = units::convert(q) else { return found };
+            let row = |h: &units::Hit| {
+                let title = format!("{} {}", h.value.format(10, true), h.unit);
+                item("Umrechner", "Umrechnung", '\u{E8AB}', title, h.value.format(10, false))
+            };
+            // Ohne genanntes Ziel koennte auch eine App gemeint sein, die bleibt dann oben.
+            let at = if asked { 0 } else { found.len() };
+            found.splice(at..at, hits.iter().map(row));
+        }
+    }
+    found
+}
+
 impl App {
     fn search(&mut self, keep: bool) -> Result<()> {
         let q = self.ui.edit.string();
-        let items = if q.trim().is_empty() { self.home() } else { self.find(&q) };
+        let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q)) };
         self.ui.set_items(items, keep)?;
         self.load_icons();
         Ok(())
@@ -129,6 +159,7 @@ impl App {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
             Action::Cmd(c) => commands::ALL.iter().find(|x| x.cmd == c)?.id.to_string(),
+            Action::Copy(_) => return None,
         })
     }
 
@@ -283,6 +314,17 @@ impl App {
             Next::Shift(up) => self.shift(up),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
+                if let Action::Copy(text) = &a {
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                    edit::copy_text(self.ui.hwnd, &text.encode_utf16().collect::<Vec<_>>());
+                    // Zurueck ins vorige Fenster, dort laesst sich gleich einfuegen.
+                    if let Some(p) = self.prev {
+                        let _ = window::focus(p);
+                    }
+                    return self.ui.hide(false);
+                }
                 if let Action::App(id) = &a {
                     apps::launch(id);
                     self.usage.add(id);

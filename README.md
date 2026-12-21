@@ -12,6 +12,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
+- Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
+- Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 
 ## Bauen
