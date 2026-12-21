@@ -15,7 +15,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 
 Benötigt Rust (MSVC) und die Visual Studio Build Tools mit Windows SDK.
 
-    cargo build --release
+    pwsh tools/build.ps1
 
 Ergebnis: `target/release/husch.exe`, eine einzelne Datei ohne Zusatzpakete. Ist der
 Projektpfad sehr lang, hilft ein kurzer Zielordner über `CARGO_TARGET_DIR`.
