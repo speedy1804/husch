@@ -16,6 +16,10 @@ pub struct Config {
     /// Umschalttasten (MOD_*) und virtuelle Taste
     pub hotkey: (u32, u32),
     pub percent: i32,
+    /// Beim Oeffnen nur das Suchfeld zeigen
+    pub compact: bool,
+    /// Angepinntes dann als Symbole im Suchfeld
+    pub favorites: bool,
     pub auto: Auto,
     /// Minuten seit Mitternacht
     pub light_at: u32,
@@ -33,6 +37,8 @@ impl Default for Config {
         Self {
             hotkey: (1, 0x20), // Alt+Leertaste
             percent: 90,
+            compact: false,
+            favorites: true,
             auto: Auto::Off,
             light_at: 7 * 60,
             dark_at: 19 * 60,
@@ -78,6 +84,8 @@ impl Config {
                     c.hotkey = hk.filter(|h| valid_hotkey(*h)).unwrap_or(c.hotkey);
                 }
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
+                "compact" => c.compact = v == "1",
+                "favorites" => c.favorites = v != "0",
                 "auto" => {
                     c.auto = match v {
                         "times" => Auto::Times,
@@ -107,8 +115,8 @@ impl Config {
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
         format!(
-            "hotkey = {},{}\npercent = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
-            self.hotkey.0, self.hotkey.1, self.percent, format_time(self.light_at), format_time(self.dark_at),
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied
         )
     }
@@ -131,6 +139,8 @@ mod tests {
     fn roundtrip_and_garbage() {
         let c = Config {
             hotkey: (3, 0x43),
+            compact: true,
+            favorites: false,
             auto: Auto::Sun,
             lat: Some(-12.5),
             lon: Some(100.25),

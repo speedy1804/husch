@@ -105,6 +105,17 @@ pub struct Launcher {
     pub flash: Option<&'static str>,
     /// Schneidet den Auswahlbalken am Rand der Liste ab
     list: IDCompositionVisual2,
+    /// Kompakt-Modus: Fenster startet nur als Suchfeld
+    pub compact: bool,
+    /// Angepinntes im kompakten Suchfeld als Symbole zeigen
+    pub favorites: bool,
+    /// Mit den Pfeiltasten aufgeklappt, ohne dass Text dasteht
+    browse: bool,
+    height: Anim,
+    /// Hoehe des zuletzt gezeigten Bildes; so wird auch der Endwert noch gesetzt
+    shown_h: f32,
+    /// Symbol unter dem Zeiger
+    fav: Option<usize>,
     caret_on: bool,
     text_x: f32,
     mouse: (i32, i32),
@@ -183,6 +194,12 @@ impl Launcher {
                 moving: false,
                 flash: None,
                 list,
+                compact: false,
+                favorites: false,
+                browse: false,
+                height: Anim::new(H),
+                shown_h: H,
+                fav: None,
                 caret_on: true,
                 text_x: 0.0,
                 mouse: (0, 0),
@@ -247,11 +264,41 @@ impl Launcher {
         })
     }
 
+    /// Ist (oder wird) die Liste sichtbar?
+    fn full(&self) -> bool {
+        !self.compact || self.browse || !self.edit.text.is_empty()
+    }
+
+    /// Klappt das Fenster passend zum Suchtext auf oder zu.
+    fn fit_height(&mut self) -> Result<()> {
+        let secs = if self.visible { self.secs(MOVE_S) } else { 0.0 };
+        self.height.go(if self.full() { H } else { SEARCH }, secs);
+        self.moving |= self.height.active();
+        if self.visible { self.apply_height() } else { Ok(()) }
+    }
+
+    fn apply_height(&self) -> Result<()> {
+        let (w, h) = (self.px(W), self.px(self.height.get()));
+        unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
+    }
+
+    /// Plaetze der angepinnten Eintraege im kompakten Suchfeld.
+    fn favs(&self) -> Vec<(usize, D2D_RECT_F)> {
+        if !self.favorites || self.full() {
+            return Vec::new();
+        }
+        let n = self.items.iter().take_while(|i| i.pinned).count();
+        let left = W - 12.0 - 40.0 * n as f32;
+        (0..n).map(|i| (i, left + 40.0 * i as f32)).map(|(i, x)| (i, rect(x, 11.0, x + 38.0, 49.0))).collect()
+    }
+
     /// `keep`: Auswahl behalten, weil sich nur die App-Liste im Hintergrund erneuert hat.
     pub fn set_items(&mut self, items: Vec<Item>, keep: bool) -> Result<()> {
         let old = if keep { self.selected() } else { None };
         self.swap = Anim::new(0.0);
         self.items = items;
+        self.fav = None;
+        self.fit_height()?;
         if let Some(i) = old.and_then(|o| self.items.iter().position(|i| i.action == o)) {
             return self.select(i, false);
         }
@@ -346,7 +393,7 @@ impl Launcher {
 
     /// Setzt den Balken an seine augenblickliche Stelle. Er folgt dabei der Liste.
     fn sync_mark(&mut self) -> Result<()> {
-        self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active();
+        self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active() || self.height.active();
         let y = (SEARCH + self.mark_y.get() - self.scroll.get()) * self.scale;
         unsafe { self.mark.visual.SetOffsetY2(y.round()) }
     }
@@ -354,6 +401,10 @@ impl Launcher {
     /// Naechstes Bild einer laufenden Bewegung.
     pub fn frame(&mut self) -> Result<()> {
         let scrolling = self.scroll.active() || self.swap.active();
+        if self.height.active() || self.height.target() != self.shown_h {
+            self.apply_height()?;
+            self.shown_h = self.height.get();
+        }
         self.sync_mark()?;
         // Nach dem Ende noch einmal zeichnen, damit alles genau am Ziel steht.
         if scrolling || !self.moving { self.paint() } else { self.gfx.commit() }
@@ -395,7 +446,11 @@ impl Launcher {
         let query = &self.edit;
 
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
-        let field = rect(52.0, 0.0, W - 20.0, SEARCH);
+        let favs = self.favs();
+        let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
+        // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
+        let tip = self.fav.and_then(|i| self.items.get(i)).map_or("Apps und Befehle suchen …", |i| &i.title);
+        let (full, fav) = (self.full(), self.fav);
         let layout = g.layout(&query.text, &f.search, 8000.0, SEARCH)?;
         let at = |i: usize| {
             let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
@@ -411,10 +466,10 @@ impl Launcher {
         let (a, b) = query.selection();
 
         let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
-        let tip = self.sortable() && items.iter().filter(|i| i.pinned).count() > 1;
+        let sort = self.sortable() && items.iter().filter(|i| i.pinned).count() > 1;
         let left = match self.flash {
             Some(f) => f,
-            None if tip => "Verschieben: Strg + ↑ ↓",
+            None if sort => "Verschieben: Strg + ↑ ↓",
             None if self.hint.is_empty() => "Husch",
             None => &self.hint,
         };
@@ -433,14 +488,26 @@ impl Launcher {
                     c.fill(rect(x0 + at(a), 18.0, x0 + at(b), SEARCH - 18.0), 2.0, hl);
                 }
                 if query.text.is_empty() {
-                    c.text("Apps und Befehle suchen …", &f.search, field, t.text3());
+                    c.text(tip, &f.search, field, t.text3());
                 }
                 c.layout(&layout, x0, 0.0, t.text());
                 if caret {
                     c.fill(rect(x0 + cx, 19.0, x0 + cx + 1.5, SEARCH - 19.0), 0.0, t.accent);
                 }
             });
-            c.fill(rect(0.0, SEARCH - 1.0, W, SEARCH), 0.0, t.line());
+            for (i, r) in &favs {
+                if fav == Some(*i) {
+                    c.fill(*r, 6.0, t.select());
+                }
+                let it = &items[*i];
+                if !draw_icon(icons, c, &it.action, rect(r.left + 7.0, r.top + 7.0, r.left + 31.0, r.top + 31.0)) {
+                    let mut b = [0u8; 4];
+                    c.text(it.glyph.encode_utf8(&mut b), &f.icon, *r, t.text());
+                }
+            }
+            if full {
+                c.fill(rect(0.0, SEARCH - 1.0, W, SEARCH), 0.0, t.line());
+            }
 
             c.clip(rect(0.0, SEARCH, W, H - FOOT), || {
                 for (i, (it, (y, head))) in items.iter().zip(&rows).enumerate() {
@@ -520,10 +587,15 @@ impl Launcher {
                 self.root.SetOffsetY2(0.0)?;
             }
             self.gfx.commit()?;
+            self.browse = false;
+            self.fav = None;
+            self.height = Anim::new(if self.full() { H } else { SEARCH });
+            self.shown_h = self.height.get();
+            // Die Oberkante liegt in beiden Modi gleich, aufgeklappt wird nach unten.
             let (w, h, wa) = (self.px(W), self.px(H), mi.rcWork);
             let x = wa.left + (wa.right - wa.left - w) / 2;
             let y = wa.top + ((wa.bottom - wa.top - h) as f32 * 0.36) as i32;
-            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)?;
+            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, self.px(self.shown_h), SWP_NOACTIVATE)?;
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             crate::window::focus_own(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
@@ -597,6 +669,20 @@ impl Launcher {
         let n = self.items.len();
         self.flash = None;
         self.touched();
+        if !self.full() {
+            match vk {
+                // Erst zeigen, dann auswaehlen: nie etwas Unsichtbares starten.
+                VK_RETURN | VK_DOWN | VK_UP | VK_TAB | VK_NEXT | VK_PRIOR => {
+                    self.browse = true;
+                    self.fav = None;
+                    self.fit_height()?;
+                    self.select(0, false)?;
+                    return Ok(Next::Nothing);
+                }
+                VK_P if cmd => return Ok(Next::Nothing),
+                _ => {}
+            }
+        }
         match vk {
             VK_ESCAPE => return Ok(if self.edit.text.is_empty() { Next::Hide } else {
                 self.edit.set("");
@@ -643,7 +729,17 @@ impl Launcher {
         self.rows().0.iter().position(|(r, _)| (*r..*r + ROW).contains(&y))
     }
 
-    pub fn mouse_move(&mut self, y: i32) -> Result<()> {
+    fn fav_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        let inside = |r: &D2D_RECT_F| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y);
+        self.favs().iter().find(|f| inside(&f.1)).map(|f| f.0)
+    }
+
+    pub fn mouse_leave(&mut self) -> Result<()> {
+        if self.fav.take().is_some() { self.paint() } else { Ok(()) }
+    }
+
+    pub fn mouse_move(&mut self, x: i32, y: i32) -> Result<()> {
         // Nur echte Bewegungen zaehlen, sonst wuerde ein ruhender Zeiger beim Oeffnen auswaehlen.
         let mut p = POINT::default();
         unsafe {
@@ -653,6 +749,20 @@ impl Launcher {
             return Ok(());
         }
         self.mouse = (p.x, p.y);
+        let fav = self.fav_at(x, y);
+        if fav != self.fav {
+            self.fav = fav;
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            unsafe {
+                let _ = TrackMouseEvent(&mut t);
+            }
+            return self.paint();
+        }
         match self.hit(y) {
             Some(i) if i != self.sel => {
                 self.sel = i;
@@ -664,15 +774,15 @@ impl Launcher {
         }
     }
 
-    pub fn click(&mut self, y: i32) -> Result<Next> {
-        let Some(i) = self.hit(y) else { return Ok(Next::Nothing) };
+    pub fn click(&mut self, x: i32, y: i32) -> Result<Next> {
+        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(Next::Nothing) };
         self.sel = i;
         self.place_mark(false)?;
         Ok(Next::Run)
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
-        if self.items.is_empty() {
+        if self.items.is_empty() || !self.full() {
             return Ok(());
         }
         let mut lines = 3u32;

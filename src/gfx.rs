@@ -190,6 +190,24 @@ impl Canvas<'_> {
             self.dc.FillRoundedRectangle(&rr, &self.brush);
         }
     }
+    /// Verlauf von links oben nach rechts unten
+    pub fn gradient(&self, r: D2D_RECT_F, radius: f32, stops: &[(f32, D2D1_COLOR_F)]) {
+        let stops: Vec<_> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: r.left, y: r.top },
+            endPoint: Vector2 { x: r.right, y: r.bottom },
+        };
+        let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+        unsafe {
+            let dc: &ID2D1RenderTarget = self.dc;
+            let made = dc
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|s| dc.CreateLinearGradientBrush(&line, None, &s));
+            if let Ok(b) = made {
+                dc.FillRoundedRectangle(&rr, &b);
+            }
+        }
+    }
     pub fn stroke(&self, r: D2D_RECT_F, radius: f32, width: f32, c: D2D1_COLOR_F) {
         unsafe {
             self.color(c);

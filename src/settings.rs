@@ -22,7 +22,9 @@ use windows::{
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
 const W: f32 = 600.0;
-const H: f32 = 548.0;
+const H: f32 = 710.0;
+/// Hoehe der Zeile mit den Vorschaubildern
+const MODE_H: f32 = 104.0;
 const M: f32 = 20.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
@@ -34,6 +36,9 @@ enum Ctl {
     Hotkey,
     Autostart,
     Percent,
+    /// Fenstermodus, `true` = kompakt
+    Mode(bool),
+    Favorites,
     Auto,
     FieldA,
     FieldB,
@@ -42,7 +47,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 10;
+    const COUNT: usize = 13;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -53,6 +58,8 @@ impl Ctl {
             Ctl::FieldB => 5,
             Ctl::Wall(d) => 6 + d as usize,
             Ctl::Clear(d) => 8 + d as usize,
+            Ctl::Mode(c) => 10 + c as usize,
+            Ctl::Favorites => 12,
         }
     }
 }
@@ -109,6 +116,8 @@ pub struct Settings {
     a_press: [Anim; Ctl::COUNT],
     a_focus: [Anim; Ctl::COUNT],
     a_switch: Anim,
+    a_mode: Anim,
+    a_fav: Anim,
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
@@ -180,6 +189,8 @@ impl Settings {
                     a_press: still,
                     a_focus: still,
                     a_switch: Anim::new(on as i32 as f32),
+                    a_mode: Anim::new(cfg.compact as i32 as f32),
+                    a_fav: Anim::new(cfg.favorites as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
                     a_swap: Anim::new(1.0),
@@ -231,13 +242,20 @@ impl Settings {
     fn resize(&mut self, at: Option<(i32, i32)>) -> Result<()> {
         use windows::Win32::Graphics::Gdi::*;
         unsafe {
-            let mut r = RECT { left: 0, top: 0, right: self.px(W) as i32, bottom: self.px(H) as i32 };
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let a = mi.rcWork;
+            let mut r = RECT::default();
             AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), (self.scale * 96.0) as u32)?;
+            // Auf kleinen Bildschirmen etwas verkleinern, damit alles erreichbar bleibt.
+            let room = (a.bottom - a.top - (r.bottom - r.top)) as f32;
+            if room > 0.0 {
+                self.scale = self.scale.min(room / H);
+            }
+            r.right += self.px(W) as i32;
+            r.bottom += self.px(H) as i32;
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = at.unwrap_or_else(|| {
-                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
-                let a = mi.rcWork;
                 (a.left + ((a.right - a.left - w) / 2).max(0), a.top + ((a.bottom - a.top - h) / 2).max(0))
             });
             SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
@@ -318,6 +336,8 @@ impl Settings {
         let open = self.cfg.auto != Auto::Off;
         let mut v = Self::places(if open { 1.0 } else { 0.0 });
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
+        // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
+        v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
         v
     }
 
@@ -328,9 +348,12 @@ impl Settings {
             (Ctl::Hotkey, rect(r - 200.0, 57.0, r, 89.0)),
             (Ctl::Autostart, rect(r - 40.0, 117.0, r, 137.0)),
             (Ctl::Percent, rect(r - 64.0, 165.0, r, 197.0)),
-            (Ctl::Auto, rect(r - 270.0, 269.0, r, 301.0)),
+            (Ctl::Mode(true), rect(r - 210.0, 217.0, r - 112.0, 307.0)),
+            (Ctl::Mode(false), rect(r - 98.0, 217.0, r, 307.0)),
+            (Ctl::Favorites, rect(r - 40.0, 333.0, r, 353.0)),
+            (Ctl::Auto, rect(r - 270.0, 431.0, r, 463.0)),
         ];
-        let mut y = 323.0;
+        let mut y = 485.0;
         let fy = y - 12.0 * (1.0 - expand);
         v.push((Ctl::FieldA, rect(M + 90.0, fy, M + 200.0, fy + 32.0)));
         v.push((Ctl::FieldB, rect(M + 310.0, fy, M + 420.0, fy + 32.0)));
@@ -356,7 +379,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_seg, self.a_expand, self.a_swap];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_seg, self.a_expand, self.a_swap];
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -378,6 +401,7 @@ impl Settings {
         let on_accent = if t.dark { rgba(0, 1.0) } else { rgba(0xFFFFFF, 1.0) };
         let (focus, ring, rec) = (self.focus, self.ring, self.recording);
         let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
+        let (mode, favorites) = (self.a_mode.get(), self.a_fav.get());
         let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
         let (body, small, head, center, note) = (&self.body, &self.small, &self.head, &self.center, &self.note);
@@ -390,9 +414,9 @@ impl Settings {
                 c.fill(rect(0.0, 0.0, W, H), 0.0, if t.dark { rgba(0x202020, 1.0) } else { rgba(0xF3F3F3, 1.0) });
             }
             c.text("Allgemein", head, rect(M, 14.0, W, 42.0), t.text());
-            c.text("Dark und Light Mode", head, rect(M, 226.0, W, 254.0), t.text());
-            let row = |y: f32, title: &str, sub: &str| {
-                let r = rect(M, y, W - M, y + 50.0);
+            c.text("Dark und Light Mode", head, rect(M, 388.0, W, 416.0), t.text());
+            let row_h = |y: f32, h: f32, title: &str, sub: &str| {
+                let r = rect(M, y, W - M, y + h);
                 c.fill(r, 6.0, card);
                 c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
                 if sub.is_empty() {
@@ -402,13 +426,18 @@ impl Settings {
                     c.text(sub, small, rect(M + 14.0, y + 25.0, 330.0, y + 45.0), t.text2());
                 }
             };
+            let row = |y: f32, title: &str, sub: &str| row_h(y, 50.0, title, sub);
             row(48.0, "Husch öffnen", note);
             row(102.0, "Mit Windows starten", "");
             row(156.0, "Größe bei „Fast maximieren“ in Prozent", "50 bis 100");
-            row(260.0, "Automatischer Wechsel", "");
-            let mut end = 314.0;
+            row_h(210.0, MODE_H, "Fenstermodus", "Ansicht beim Öffnen von Husch");
+            c.alpha.set(0.4 + 0.6 * mode);
+            row(318.0, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
+            c.alpha.set(1.0);
+            row(422.0, "Automatischer Wechsel", "");
+            let mut end = 476.0;
             // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.
-            let gap = rect(0.0, 311.0, W, 311.0 + 56.0 * expand);
+            let gap = rect(0.0, 473.0, W, 473.0 + 56.0 * expand);
             for (k, r) in &ctl {
                 let y = r.top - 9.0;
                 match k {
@@ -446,7 +475,38 @@ impl Settings {
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
                         c.text(&n, center, *r, ink);
                     }
-                    Ctl::Autostart => {
+                    Ctl::Mode(compact) => {
+                        let on = if *compact { mode } else { 1.0 - mode };
+                        let img = rect(r.left, r.top, r.right, r.top + 58.0);
+                        // Gewaehlt in der Akzentfarbe, sonst grau
+                        let shade = |k: f32, g: u32| {
+                            let a = t.accent;
+                            mix(rgba(g, 1.0), D2D1_COLOR_F { r: a.r * k, g: a.g * k, b: a.b * k, a: 1.0 }, on)
+                        };
+                        let bg = [(0.0, shade(0.45, 0x3A3A3A)), (0.45, shade(1.0, 0x8A8A8A)), (1.0, shade(0.2, 0x1C1C1C))];
+                        c.gradient(img, 5.0, &bg);
+                        let h = if *compact { 8.0 } else { 34.0 };
+                        let top = img.top + if *compact { 25.0 } else { 12.0 };
+                        let win = rect(img.left + 20.0, top, img.right - 20.0, top + h);
+                        c.fill(win, 2.0, if t.dark { rgba(0x101010, 0.75) } else { rgba(0xFFFFFF, 0.85) });
+                        c.fill(rect(win.left + 3.0, top + 3.0, win.left + 5.0, top + 5.0), 1.0, t.text2());
+                        if !*compact {
+                            c.fill(rect(win.left, top + 8.0, win.right, top + 8.5), 0.0, t.text3());
+                        }
+                        let edge = D2D1_COLOR_F { a: 0.35 * hov[i], ..t.text() };
+                        c.stroke(rect(img.left + 0.5, img.top + 0.5, img.right - 0.5, img.bottom - 0.5), 5.0, 1.0, edge);
+                        let name = if *compact { "Kompakt" } else { "Erweitert" };
+                        let half = g.width(name, center) / 2.0 + 9.0;
+                        let mid = (r.left + r.right) / 2.0;
+                        let pill = rect(mid - half, r.top + 65.0, mid + half, r.bottom);
+                        let hl = t.select();
+                        c.fill(pill, 4.0, D2D1_COLOR_F { a: hl.a * on.max(0.4 * hov[i]), ..hl });
+                        c.text(name, center, pill, mix(t.text2(), t.text(), on));
+                    }
+                    Ctl::Autostart | Ctl::Favorites => {
+                        let own = *k == Ctl::Favorites;
+                        let switch = if own { favorites } else { switch };
+                        c.alpha.set(if own { 0.4 + 0.6 * mode } else { 1.0 });
                         // Aus: Rahmen mit grauem Knopf. An: Akzentflaeche mit hellem oder dunklem Knopf.
                         let mut on = mix(t.accent, D2D1_COLOR_F { a: 0.85, ..t.accent }, hov[i].max(prs[i]));
                         on.a *= switch;
@@ -463,6 +523,7 @@ impl Settings {
                         let x = left + (right - left) * switch;
                         let y = r.top + 10.0 - size / 2.0;
                         c.fill(rect(x, y, x + wide, y + size), size / 2.0, mix(t.text2(), on_accent, switch));
+                        c.alpha.set(1.0);
                     }
                     Ctl::Auto => {
                         c.fill(*r, 4.0, fill[2]);
@@ -611,6 +672,18 @@ impl Settings {
                 let n = self.secs(NORMAL);
                 self.a_switch.go(self.autostart as i32 as f32, n);
                 Reply::None
+            }
+            Ctl::Mode(compact) => {
+                self.cfg.compact = compact;
+                let n = self.secs(NORMAL);
+                self.a_mode.go(compact as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Favorites => {
+                self.cfg.favorites ^= true;
+                let n = self.secs(NORMAL);
+                self.a_fav.go(self.cfg.favorites as i32 as f32, n);
+                Reply::Changed
             }
             Ctl::Wall(d) => Reply::Pick(d),
             Ctl::Clear(d) => {

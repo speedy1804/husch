@@ -10,6 +10,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Befehle: Zentrieren, Fast maximieren, Dark/Light Mode umschalten, Einstellungen
 - automatischer Theme-Wechsel nach Uhrzeit oder Sonnenstand, je mit Hintergrundbild
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
+- Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 

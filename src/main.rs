@@ -266,6 +266,7 @@ impl App {
         }
         self.ui.edit.set("");
         self.ui.flash = None;
+        (self.ui.compact, self.ui.favorites) = (self.cfg.compact, self.cfg.favorites);
         self.search(false)?;
         self.ui.show()?;
         self.load_icons();
@@ -519,7 +520,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     let post = |m| unsafe {
         let _ = PostMessageW(Some(hwnd), m, WPARAM(0), LPARAM(0));
     };
-    let y = (lp.0 >> 16) as i16 as i32;
+    let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
     let r = match msg {
         // Kein Fensterrahmen: die ganze Flaeche gehoert uns.
         WM_NCCALCSIZE if wp.0 != 0 => return LRESULT(0),
@@ -568,8 +569,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         // Verhindert das Systemmenue auf Alt+Leertaste im eigenen Fenster.
         WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize => return LRESULT(0),
-        WM_MOUSEMOVE => with(|a| a.ui.mouse_move(y)),
-        WM_LBUTTONUP => with(|a| a.ui.click(y).and_then(|n| a.next(n))),
+        WM_MOUSEMOVE => with(|a| a.ui.mouse_move(x, y)),
+        WM_MOUSELEAVE => with(|a| a.ui.mouse_leave()),
+        WM_LBUTTONUP => with(|a| a.ui.click(x, y).and_then(|n| a.next(n))),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),
         // Aufgewacht oder Uhr/Zeitzone geaendert: Verpasstes nachholen.
         WM_POWERBROADCAST | WM_TIMECHANGE => {
