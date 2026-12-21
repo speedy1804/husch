@@ -151,7 +151,7 @@ impl Menu {
             }
             SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE)?;
             let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
+            crate::window::focus_own(hwnd);
             Ok(s)
         }
     }

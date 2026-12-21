@@ -3,7 +3,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        UI::WindowsAndMessaging::*,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::BOOL,
 };
@@ -121,6 +121,20 @@ pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
 /// Gibt den Fokus an das vorherige Fenster zurueck.
 pub fn focus(h: HWND) -> BOOL {
     unsafe { SetForegroundWindow(h) }
+}
+
+/// Holt ein eigenes Fenster sicher nach vorn. Ohne Fokus wuerde es Tasten verpassen und
+/// beim Klick daneben offen bleiben. Windows erlaubt den Wechsel nur dem Programm mit der
+/// letzten Eingabe; ein leeres Mausereignis (keine Bewegung, keine Taste) genuegt dafuer.
+pub fn focus_own(h: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() != h {
+            let nothing = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+            SendInput(&[nothing], size_of::<INPUT>() as i32);
+            let _ = SetForegroundWindow(h);
+        }
+    }
 }
 
 #[cfg(test)]

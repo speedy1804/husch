@@ -217,7 +217,7 @@ impl Settings {
                     s.gfx.commit()?;
                 }
                 let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(hwnd);
+                crate::window::focus_own(hwnd);
                 Ok(s)
             };
             let r = build();
