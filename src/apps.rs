@@ -92,6 +92,8 @@ pub fn worker(args: &[String]) {
             }
         }
         [c, id] if c == "launch" => open(&target(id), None),
+        [c, id] if c == "admin" => admin(&target(id), None),
+        [c, file] if c == "admin-file" => admin(&HSTRING::from(file), Path::new(file).parent()),
         [c, file] if c == "open" => open(&HSTRING::from(file), Path::new(file).parent()),
         [c, file] if c == "reveal" => {
             let _ = reveal(file);
@@ -294,6 +296,21 @@ pub fn launch_file(path: &str, reveal: bool) {
     hand_over(&[if reveal { "reveal" } else { "open" }, path]);
 }
 
+/// Bittet Windows, eine App als Administrator zu starten. Husch selbst bekommt dabei keine Rechte.
+pub fn launch_admin(id: &str) {
+    hand_over(&["admin", id]);
+}
+
+pub fn launch_file_admin(path: &str) {
+    hand_over(&["admin-file", path]);
+}
+
+/// Dateien, die Windows als Administrator starten kann
+pub fn is_program(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("");
+    ["exe", "bat", "cmd", "msc", "lnk"].iter().any(|p| ext.eq_ignore_ascii_case(p))
+}
+
 pub fn index_helper(file: &Path, fast: bool) -> bool {
     let Some(file) = file.to_str() else { return false };
     helper(&["index", file, if fast { "1" } else { "0" }]).and_then(|mut c| c.wait()).is_ok_and(|s| s.success())
@@ -319,25 +336,54 @@ fn reveal(path: &str) -> Result<()> {
     }
 }
 
+fn admin(file: &HSTRING, dir: Option<&Path>) {
+    unsafe {
+        // Ohne eigenes Fenster im Vordergrund blinkt die Windows-Abfrage nur in der Taskleiste.
+        let style = WS_POPUP | WS_VISIBLE;
+        let owner = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!("Husch"), style, 0, 0, 0, 0, None, None, None, None)
+            .unwrap_or_default();
+        crate::window::focus_own(owner);
+        let Err(e) = execute(file, dir, Some(owner)) else { return };
+        // Wer die Abfrage ablehnt, braucht keine Meldung.
+        if e.code() != ERROR_CANCELLED.to_hresult() {
+            let text = w!("Das lässt sich nicht als Administrator starten.");
+            MessageBoxW(Some(owner), text, w!("Husch"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
+    }
+}
+
 fn open(file: &HSTRING, dir: Option<&Path>) {
+    let _ = execute(file, dir, None);
+}
+
+/// Mit `admin` (Fenster fuer die Abfrage) startet Windows das Programm mit Administratorrechten.
+fn execute(file: &HSTRING, dir: Option<&Path>, admin: Option<HWND>) -> Result<()> {
     let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut i = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOASYNC,
+            fMask: if admin.is_some() { SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI } else { SEE_MASK_NOASYNC },
+            hwnd: admin.unwrap_or_default(),
+            lpVerb: if admin.is_some() { w!("runas") } else { PCWSTR::null() },
             lpFile: PCWSTR(file.as_ptr()),
             lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
-        let _ = ShellExecuteExW(&mut i);
+        ShellExecuteExW(&mut i)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admin_only_for_programs() {
+        assert!(is_program(r"C:\a\Setup.EXE") && is_program(r"C:\a b\x.cmd"));
+        assert!(!is_program(r"C:\a\brief.pdf") && !is_program(r"C:\exe") && !is_program(r"C:\a.exe\b"));
+    }
+
     #[test]
     fn finds_apps_and_icons() {
         unsafe {

@@ -444,7 +444,7 @@ impl App {
 
     fn act(&mut self, n: Next) -> Result<()> {
         // Schneller getippt als gesucht: erst ausfuehren, wenn die Treffer zum Text passen.
-        if self.ui.files && self.files.pending() && matches!(n, Next::Run | Next::Reveal | Next::CopyPath) {
+        if self.ui.files && self.files.pending() && matches!(n, Next::Run | Next::Reveal | Next::CopyPath | Next::Admin) {
             self.later = Some(n);
             return Ok(());
         }
@@ -462,6 +462,21 @@ impl App {
                     return self.ui.paint();
                 }
                 apps::launch_file(&path, true);
+                self.ui.hide(true)
+            }
+            Next::Admin => {
+                match self.ui.selected() {
+                    None => return Ok(()),
+                    Some(Action::App(id)) => {
+                        apps::launch_admin(&id);
+                        self.usage.add(&id);
+                    }
+                    Some(Action::File(path, _)) if apps::is_program(&path) => apps::launch_file_admin(&path),
+                    Some(_) => {
+                        self.ui.flash = Some("Als Admin nur bei Programmen");
+                        return self.ui.paint();
+                    }
+                }
                 self.ui.hide(true)
             }
             Next::Nothing => Ok(()),

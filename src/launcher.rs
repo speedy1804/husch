@@ -76,6 +76,8 @@ pub enum Next {
     /// Datei im Explorer zeigen
     Reveal,
     CopyPath,
+    /// Auswahl als Administrator starten
+    Admin,
     /// Dateisuche verlassen
     Leave,
 }
@@ -543,6 +545,14 @@ impl Launcher {
         let lens = if self.files { "\u{EC50}" } else { "\u{E721}" };
         let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
         let files = self.files;
+        let admin = match items.get(self.sel).map(|i| &i.action) {
+            Some(Action::App(_)) => true,
+            // In der Dateisuche ist es eng: eine Meldung links geht vor.
+            Some(Action::File(path, _)) => self.flash.is_none() && crate::apps::is_program(path),
+            _ => false,
+        };
+        // Dann braucht die Fusszeile den ganzen Platz.
+        let left = if files && admin { "" } else { left };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -617,10 +627,14 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            let keys: &[(&str, &str)] = if !files {
+            let keys: &[(&str, &str)] = if !files && admin {
+                &[(esc, "Esc"), (pin, "Strg+P"), ("Als Admin", "Strg+Umschalt+↵"), (run, "↵")]
+            } else if !files {
                 &[(esc, "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), (run, "↵")]
             } else if items.is_empty() {
                 &[(esc, "Esc")]
+            } else if admin {
+                &[(esc, "Esc"), ("Pfad kopieren", "Strg+Umschalt+C"), ("Im Explorer", "Strg+↵"), ("Als Admin", "Strg+Umschalt+↵"), (run, "↵")]
             } else {
                 &[(esc, "Esc"), ("Pfad kopieren", "Strg+Umschalt+C"), ("Im Explorer", "Strg+↵"), (run, "↵")]
             };
@@ -769,6 +783,7 @@ impl Launcher {
         }
         match vk {
             VK_ESCAPE | VK_BACK if self.files && self.edit.text.is_empty() => return Ok(Next::Leave),
+            VK_RETURN if cmd && shift => return Ok(Next::Admin),
             VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
             VK_C if cmd && shift && self.files => return Ok(Next::CopyPath),
             VK_ESCAPE => return Ok(if self.edit.text.is_empty() { Next::Hide } else {
