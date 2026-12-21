@@ -1,0 +1,551 @@
+//! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
+use crate::{
+    edit::Edit,
+    gfx::{Canvas, Gfx, Layer, ease_at, rect},
+    theme::Theme,
+};
+use std::time::Instant;
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{DirectComposition::*, DirectWrite::*, Dwm::*, Gdi::*},
+        UI::{
+            Controls::MARGINS,
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            WindowsAndMessaging::*,
+        },
+    },
+    core::*,
+};
+use windows_numerics::Matrix3x2;
+
+const W: f32 = 750.0;
+const H: f32 = 474.0;
+const SEARCH: f32 = 60.0;
+const FOOT: f32 = 40.0;
+const ROW: f32 = 40.0;
+const HEAD: f32 = 30.0;
+const PAD: f32 = 8.0;
+const LIST_H: f32 = H - SEARCH - FOOT;
+const OPEN_S: f32 = 0.15;
+const CLOSE_S: f32 = 0.10;
+const MOVE_S: f32 = 0.12;
+
+pub const T_BLINK: usize = 1;
+pub const T_HIDE: usize = 2;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Quit,
+}
+
+pub struct Item {
+    pub section: &'static str,
+    pub title: String,
+    pub kind: &'static str,
+    /// Zeichen aus der Windows-Symbolschrift "Segoe Fluent Icons".
+    pub glyph: char,
+    pub action: Action,
+}
+
+/// Was die App nach einem Tastendruck tun soll.
+pub enum Next {
+    Nothing,
+    Search,
+    Hide,
+    Run,
+}
+
+struct Fonts {
+    search: IDWriteTextFormat,
+    body: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+    head: IDWriteTextFormat,
+    icon: IDWriteTextFormat,
+    icon_big: IDWriteTextFormat,
+}
+
+pub struct Launcher {
+    pub hwnd: HWND,
+    pub edit: Edit,
+    pub visible: bool,
+    pub hint: String,
+    gfx: Gfx,
+    _target: IDCompositionTarget,
+    root: IDCompositionVisual2,
+    back: Layer,
+    mark: Layer,
+    front: Layer,
+    fonts: Fonts,
+    theme: Theme,
+    scale: f32,
+    items: Vec<Item>,
+    sel: usize,
+    scroll: f32,
+    move_from: f32,
+    move_to: f32,
+    move_at: Instant,
+    caret_on: bool,
+    text_x: f32,
+    mouse: (i32, i32),
+}
+
+pub fn attr<T>(hwnd: HWND, a: DWMWINDOWATTRIBUTE, v: T) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, a, &v as *const T as _, size_of::<T>() as u32);
+    }
+}
+
+fn down(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(k.0 as i32) < 0 }
+}
+
+impl Launcher {
+    pub fn new(hwnd: HWND, theme: Theme) -> Result<Self> {
+        let gfx = Gfx::new()?;
+        let (text, disp, ico) =
+            (w!("Segoe UI Variable Text"), w!("Segoe UI Variable Display"), w!("Segoe Fluent Icons"));
+        let fonts = Fonts {
+            search: gfx.format(disp, 20.0, 400)?,
+            body: gfx.format(text, 14.0, 400)?,
+            small: gfx.format(text, 12.0, 400)?,
+            head: gfx.format(text, 12.0, 600)?,
+            icon: gfx.format(ico, 16.0, 400)?,
+            icon_big: gfx.format(ico, 18.0, 400)?,
+        };
+        unsafe {
+            fonts.icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            fonts.icon_big.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            // Der Rahmen wird auf die ganze Flaeche ausgedehnt, damit DWM dort Acrylic zeigt.
+            let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+            DwmExtendFrameIntoClientArea(hwnd, &m)?;
+            attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+
+            let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let root = gfx.dcomp.CreateVisual()?;
+            let (back, mark, front) = (gfx.layer()?, gfx.layer()?, gfx.layer()?);
+            back.visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
+            back.visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            root.AddVisual(&back.visual, true, None)?;
+            root.AddVisual(&mark.visual, true, &back.visual)?;
+            root.AddVisual(&front.visual, true, &mark.visual)?;
+            target.SetRoot(&root)?;
+            let mut l = Self {
+                hwnd,
+                edit: Edit::default(),
+                visible: false,
+                hint: String::new(),
+                gfx,
+                _target: target,
+                root,
+                back,
+                mark,
+                front,
+                fonts,
+                theme,
+                scale: 1.0,
+                items: Vec::new(),
+                sel: 0,
+                scroll: 0.0,
+                move_from: 0.0,
+                move_to: 0.0,
+                move_at: Instant::now(),
+                caret_on: true,
+                text_x: 0.0,
+                mouse: (0, 0),
+            };
+            l.set_theme(theme)?;
+            Ok(l)
+        }
+    }
+
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+
+    pub fn set_theme(&mut self, t: Theme) -> Result<()> {
+        self.theme = t;
+        attr(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL(t.dark as i32));
+        attr(
+            self.hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            if t.transparency { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE },
+        );
+        self.paint_static()?;
+        self.paint()
+    }
+
+    /// Hintergrund und Auswahlbalken aendern sich nur mit Theme oder Skalierung.
+    fn paint_static(&mut self) -> Result<()> {
+        let (t, s) = (self.theme, self.scale);
+        self.back.draw(&self.gfx, 8, 8, 1.0, |c| {
+            unsafe { c.dc.Clear(Some(&premul(t.back()))) };
+            Ok(())
+        })?;
+        let (w, h) = (self.px(W), self.px(H));
+        unsafe {
+            self.back.visual.SetTransform2(&Matrix3x2 {
+                m11: w as f32 / 8.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: h as f32 / 8.0,
+                m31: 0.0,
+                m32: 0.0,
+            })?;
+            self.mark.visual.SetOffsetX2(PAD * s)?;
+        }
+        let (mw, mh) = (self.px(W - 2.0 * PAD), self.px(ROW));
+        self.mark.draw(&self.gfx, mw as u32, mh as u32, s, |c| {
+            c.fill(rect(0.0, 0.0, W - 2.0 * PAD, ROW), 8.0, t.select());
+            c.fill(rect(0.0, 12.0, 3.0, ROW - 12.0), 1.5, t.accent);
+            Ok(())
+        })
+    }
+
+    pub fn set_items(&mut self, items: Vec<Item>) -> Result<()> {
+        self.items = items;
+        self.sel = 0;
+        self.scroll = 0.0;
+        self.place_mark(false)?;
+        self.paint()
+    }
+
+    pub fn selected(&self) -> Option<Action> {
+        self.items.get(self.sel).map(|i| i.action)
+    }
+
+    /// y-Position jeder Zeile im ungescrollten Inhalt; `head` = davor steht ein Abschnittstitel.
+    fn rows(&self) -> (Vec<(f32, bool)>, f32) {
+        let (mut y, mut last) = (4.0, "");
+        let mut v = Vec::with_capacity(self.items.len());
+        for i in &self.items {
+            let head = i.section != last;
+            if head {
+                y += HEAD;
+                last = i.section;
+            }
+            v.push((y, head));
+            y += ROW;
+        }
+        (v, y + 6.0)
+    }
+
+    fn place_mark(&mut self, animate: bool) -> Result<()> {
+        let (rows, _) = self.rows();
+        let Some((y, _)) = rows.get(self.sel) else {
+            return self.mark.opacity(0.0);
+        };
+        self.mark.opacity(1.0)?;
+        let to = ((SEARCH + y - self.scroll) * self.scale).round();
+        let from = ease_at(self.move_from, self.move_to, MOVE_S, self.move_at.elapsed().as_secs_f32());
+        unsafe {
+            if animate && self.theme.animations && (to - from).abs() > 0.5 {
+                self.mark.visual.SetOffsetY(&self.gfx.ease(from, to, MOVE_S)?)?;
+                self.move_from = from;
+            } else {
+                self.mark.visual.SetOffsetY2(to)?;
+                self.move_from = to;
+            }
+        }
+        self.move_to = to;
+        self.move_at = Instant::now();
+        Ok(())
+    }
+
+    fn select(&mut self, i: usize, animate: bool) -> Result<()> {
+        if i >= self.items.len() {
+            return Ok(());
+        }
+        self.sel = i;
+        let (rows, total) = self.rows();
+        let (y, head) = rows[i];
+        let top = if head { y - HEAD - 4.0 } else { y };
+        self.scroll = self.scroll.min(top).max(y + ROW + 6.0 - LIST_H).clamp(0.0, (total - LIST_H).max(0.0));
+        self.place_mark(animate)?;
+        self.paint()
+    }
+
+    pub fn paint(&mut self) -> Result<()> {
+        let (w, h) = (self.px(W) as u32, self.px(H) as u32);
+        let (rows, total) = self.rows();
+        let (g, f, t) = (&self.gfx, &self.fonts, self.theme);
+        let query = &self.edit;
+
+        // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
+        let field = rect(52.0, 0.0, W - 20.0, SEARCH);
+        let layout = g.layout(&query.text, &f.search, 8000.0, SEARCH)?;
+        let at = |i: usize| {
+            let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+            unsafe {
+                let _ = layout.HitTestTextPosition(i as u32, false, &mut x, &mut y, &mut m);
+            }
+            x
+        };
+        let cx = at(query.caret);
+        let room = field.right - field.left - 4.0;
+        self.text_x = self.text_x.min(cx).max(cx - room).max(0.0);
+        let x0 = field.left - self.text_x;
+        let (a, b) = query.selection();
+
+        let (items, scroll, caret, hint) = (&self.items, self.scroll, self.caret_on, &self.hint);
+        self.front.draw(g, w, h, self.scale, |c: &Canvas| {
+            c.text("\u{E721}", &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
+            c.clip(field, || {
+                if a != b {
+                    let mut hl = t.accent;
+                    hl.a = 0.4;
+                    c.fill(rect(x0 + at(a), 18.0, x0 + at(b), SEARCH - 18.0), 2.0, hl);
+                }
+                if query.text.is_empty() {
+                    c.text("Apps und Befehle suchen …", &f.search, field, t.text3());
+                }
+                c.layout(&layout, x0, 0.0, t.text());
+                if caret {
+                    c.fill(rect(x0 + cx, 19.0, x0 + cx + 1.5, SEARCH - 19.0), 0.0, t.accent);
+                }
+            });
+            c.fill(rect(0.0, SEARCH - 1.0, W, SEARCH), 0.0, t.line());
+
+            c.clip(rect(0.0, SEARCH, W, H - FOOT), || {
+                for (it, (y, head)) in items.iter().zip(&rows) {
+                    let y = SEARCH + y - scroll;
+                    if y > H - FOOT + HEAD || y + ROW < SEARCH {
+                        continue;
+                    }
+                    if *head {
+                        c.text(it.section, &f.head, rect(20.0, y - HEAD, W - 20.0, y), t.text2());
+                    }
+                    let mut b = [0u8; 4];
+                    c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
+                    let kw = g.width(it.kind, &f.small);
+                    c.text(&it.title, &f.body, rect(56.0, y, W - 40.0 - kw, y + ROW), t.text());
+                    c.text(it.kind, &f.small, rect(W - 22.0 - kw, y, W, y + ROW), t.text2());
+                }
+                if items.is_empty() {
+                    c.text("Keine Treffer", &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
+                }
+                if total > LIST_H {
+                    let len = (LIST_H * LIST_H / total).max(24.0);
+                    let y = SEARCH + 2.0 + scroll / (total - LIST_H) * (LIST_H - 4.0 - len);
+                    c.fill(rect(W - 5.0, y, W - 2.0, y + len), 1.5, t.text3());
+                }
+            });
+
+            let fy = H - FOOT;
+            c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
+            let left = if hint.is_empty() { "Husch" } else { hint };
+            c.text(left, &f.small, rect(18.0, fy, W * 0.5, H), t.text2());
+            let mut x = W - 14.0;
+            for (label, key) in [("Schließen", "Esc"), ("Auswählen", "↑ ↓"), ("Ausführen", "↵")] {
+                let kw = g.width(key, &f.small) + 14.0;
+                let k = rect(x - kw, fy + 10.0, x, H - 9.0);
+                c.fill(k, 5.0, t.key());
+                c.text(key, &f.small, rect(k.left + 7.0, k.top, k.right, k.bottom), t.text2());
+                let lw = g.width(label, &f.small);
+                c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, H), t.text2());
+                x = k.left - 7.0 - lw - 18.0;
+            }
+            Ok(())
+        })?;
+        self.gfx.commit()
+    }
+
+    pub fn show(&mut self) -> Result<()> {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_HIDE);
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            self.mouse = (p.x, p.y);
+            let mon = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let (mut dx, mut dy) = (96, 96);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            let scale = dx as f32 / 96.0;
+            if scale != self.scale {
+                self.scale = scale;
+                self.paint_static()?;
+            }
+            self.caret_on = true;
+            self.place_mark(false)?;
+            self.paint()?;
+            if self.theme.animations {
+                let a = self.gfx.ease(0.0, 1.0, OPEN_S)?;
+                self.front.animate_opacity(&a)?;
+                self.root.SetOffsetY(&self.gfx.ease(-10.0 * scale, 0.0, OPEN_S)?)?;
+            } else {
+                self.front.opacity(1.0)?;
+                self.root.SetOffsetY2(0.0)?;
+            }
+            self.gfx.commit()?;
+            let (w, h, wa) = (self.px(W), self.px(H), mi.rcWork);
+            let x = wa.left + (wa.right - wa.left - w) / 2;
+            let y = wa.top + ((wa.bottom - wa.top - h) as f32 * 0.36) as i32;
+            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE)?;
+            let _ = ShowWindow(self.hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.hwnd));
+            let blink = GetCaretBlinkTime();
+            if blink != u32::MAX && blink != 0 {
+                SetTimer(Some(self.hwnd), T_BLINK, blink, None);
+            }
+        }
+        self.visible = true;
+        Ok(())
+    }
+
+    /// Blendet aus. `now` ueberspringt die Animation.
+    pub fn hide(&mut self, now: bool) -> Result<()> {
+        if !self.visible {
+            return Ok(());
+        }
+        self.visible = false;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_BLINK);
+            if now || !self.theme.animations {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            } else {
+                self.front.animate_opacity(&self.gfx.ease(1.0, 0.0, CLOSE_S)?)?;
+                self.gfx.commit()?;
+                SetTimer(Some(self.hwnd), T_HIDE, (CLOSE_S * 1000.0) as u32, None);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn timer(&mut self, id: usize) -> Result<()> {
+        if id == T_BLINK && self.visible {
+            self.caret_on = !self.caret_on;
+            return self.paint();
+        }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+            if id == T_HIDE && !self.visible {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+        Ok(())
+    }
+
+    /// Nach jeder Eingabe soll der Cursor sofort sichtbar sein.
+    fn touched(&mut self) {
+        self.caret_on = true;
+        unsafe {
+            let blink = GetCaretBlinkTime();
+            if blink != u32::MAX && blink != 0 {
+                SetTimer(Some(self.hwnd), T_BLINK, blink, None);
+            }
+        }
+    }
+
+    pub fn char(&mut self, c: u16) -> Next {
+        if c < 32 || c == 127 {
+            return Next::Nothing;
+        }
+        self.edit.insert(&[c]);
+        self.touched();
+        Next::Search
+    }
+
+    pub fn key(&mut self, vk: VIRTUAL_KEY) -> Result<Next> {
+        let (ctrl, shift) = (down(VK_CONTROL), down(VK_SHIFT));
+        // AltGr meldet Windows als Strg+Alt; das sind normale Zeichen.
+        let cmd = ctrl && !down(VK_MENU);
+        let n = self.items.len();
+        self.touched();
+        match vk {
+            VK_ESCAPE => return Ok(if self.edit.text.is_empty() { Next::Hide } else {
+                self.edit.set("");
+                Next::Search
+            }),
+            VK_RETURN => return Ok(Next::Run),
+            VK_DOWN | VK_TAB if n > 0 && !(vk == VK_TAB && shift) => self.select((self.sel + 1) % n, true)?,
+            VK_UP | VK_TAB if n > 0 => self.select((self.sel + n - 1) % n, true)?,
+            VK_NEXT if n > 0 => self.select((self.sel + 7).min(n - 1), true)?,
+            VK_PRIOR if n > 0 => self.select(self.sel.saturating_sub(7), true)?,
+            VK_LEFT => self.edit.arrow(true, ctrl, shift),
+            VK_RIGHT => self.edit.arrow(false, ctrl, shift),
+            VK_HOME => self.edit.go(0, shift),
+            VK_END => self.edit.go(usize::MAX, shift),
+            VK_BACK | VK_DELETE => {
+                self.edit.delete(vk == VK_BACK, ctrl);
+                return Ok(Next::Search);
+            }
+            VK_A if cmd => self.edit.select_all(),
+            VK_C if cmd => self.edit.copy(self.hwnd),
+            VK_X if cmd => {
+                self.edit.copy(self.hwnd);
+                self.edit.delete(true, false);
+                return Ok(Next::Search);
+            }
+            VK_V if cmd => {
+                self.edit.paste(self.hwnd);
+                return Ok(Next::Search);
+            }
+            _ => return Ok(Next::Nothing),
+        }
+        self.paint()?;
+        Ok(Next::Nothing)
+    }
+
+    fn hit(&self, y: i32) -> Option<usize> {
+        let y = y as f32 / self.scale;
+        if !(SEARCH..H - FOOT).contains(&y) {
+            return None;
+        }
+        let y = y - SEARCH + self.scroll;
+        self.rows().0.iter().position(|(r, _)| (*r..*r + ROW).contains(&y))
+    }
+
+    pub fn mouse_move(&mut self, y: i32) -> Result<()> {
+        // Nur echte Bewegungen zaehlen, sonst wuerde ein ruhender Zeiger beim Oeffnen auswaehlen.
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        if (p.x, p.y) == self.mouse {
+            return Ok(());
+        }
+        self.mouse = (p.x, p.y);
+        match self.hit(y) {
+            Some(i) if i != self.sel => {
+                self.sel = i;
+                self.place_mark(true)?;
+                self.gfx.commit()
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn click(&mut self, y: i32) -> Result<Next> {
+        let Some(i) = self.hit(y) else { return Ok(Next::Nothing) };
+        self.sel = i;
+        self.place_mark(false)?;
+        Ok(Next::Run)
+    }
+
+    pub fn wheel(&mut self, delta: i16) -> Result<()> {
+        let total = self.rows().1;
+        self.scroll = (self.scroll - delta as f32 / 120.0 * ROW * 2.0).clamp(0.0, (total - LIST_H).max(0.0));
+        // Die Auswahl bleibt im sichtbaren Bereich.
+        let (rows, _) = self.rows();
+        let seen = |i: usize| rows[i].0 >= self.scroll && rows[i].0 + ROW <= self.scroll + LIST_H;
+        if !rows.is_empty() && !seen(self.sel) {
+            let up = rows[self.sel].0 > self.scroll;
+            let mut v = (0..rows.len()).filter(|i| seen(*i));
+            if let Some(i) = if up { v.next_back() } else { v.next() } {
+                self.sel = i;
+            }
+        }
+        self.place_mark(false)?;
+        self.paint()
+    }
+}
+
+fn premul(mut c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+    c.r *= c.a;
+    c.g *= c.a;
+    c.b *= c.a;
+    c
+}

@@ -1,0 +1,4 @@
+# crt-static: C-Laufzeit wird eingebaut, die Exe braucht keine Zusatzpakete.
+# control-flow-guard: Schutz von Windows gegen umgebogene Funktionsaufrufe.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "control-flow-guard=checks"]

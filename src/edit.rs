@@ -1,0 +1,154 @@
+//! Kleines einzeiliges Eingabefeld: Text, Cursor, Markierung, Zwischenablage.
+use windows::Win32::{
+    Foundation::*,
+    System::{DataExchange::*, Memory::*, Ole::CF_UNICODETEXT},
+};
+
+#[derive(Default)]
+pub struct Edit {
+    pub text: Vec<u16>,
+    pub caret: usize,
+    pub anchor: usize,
+}
+
+const MAX: usize = 256;
+
+impl Edit {
+    pub fn string(&self) -> String {
+        String::from_utf16_lossy(&self.text)
+    }
+    pub fn set(&mut self, s: &str) {
+        self.text = s.encode_utf16().take(MAX).collect();
+        self.caret = self.text.len();
+        self.anchor = self.caret;
+    }
+    pub fn selection(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+    pub fn insert(&mut self, s: &[u16]) {
+        let (a, b) = self.selection();
+        let room = MAX.saturating_sub(self.text.len() - (b - a));
+        let new: Vec<u16> = s.iter().copied().filter(|c| *c >= 32 && *c != 127).take(room).collect();
+        self.caret = a + new.len();
+        self.anchor = self.caret;
+        self.text.splice(a..b, new);
+    }
+    fn step(&self, back: bool, word: bool) -> usize {
+        let t = &self.text;
+        let space = |i: usize| t[i] == 32;
+        let mut i = self.caret;
+        if back {
+            if word {
+                while i > 0 && space(i - 1) { i -= 1 }
+                while i > 0 && !space(i - 1) { i -= 1 }
+            } else if i > 0 {
+                i -= 1;
+                // Emoji bestehen aus zwei Einheiten und duerfen nicht zerteilt werden.
+                if i > 0 && (0xDC00..0xE000).contains(&t[i]) { i -= 1 }
+            }
+        } else if word {
+            while i < t.len() && !space(i) { i += 1 }
+            while i < t.len() && space(i) { i += 1 }
+        } else if i < t.len() {
+            i += 1;
+            if i < t.len() && (0xDC00..0xE000).contains(&t[i]) { i += 1 }
+        }
+        i
+    }
+    pub fn go(&mut self, to: usize, extend: bool) {
+        self.caret = to.min(self.text.len());
+        if !extend {
+            self.anchor = self.caret;
+        }
+    }
+    pub fn arrow(&mut self, back: bool, word: bool, extend: bool) {
+        let (a, b) = self.selection();
+        let to = if a != b && !extend && !word { if back { a } else { b } } else { self.step(back, word) };
+        self.go(to, extend);
+    }
+    pub fn delete(&mut self, back: bool, word: bool) {
+        if self.caret == self.anchor {
+            self.anchor = self.step(back, word);
+        }
+        self.insert(&[]);
+    }
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.caret = self.text.len();
+    }
+    pub fn copy(&self, hwnd: HWND) {
+        let (a, b) = self.selection();
+        if a == b {
+            return;
+        }
+        let mut data = self.text[a..b].to_vec();
+        data.push(0);
+        unsafe {
+            if OpenClipboard(Some(hwnd)).is_err() {
+                return;
+            }
+            let _ = EmptyClipboard();
+            if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) {
+                let p = GlobalLock(h) as *mut u16;
+                let mut done = false;
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+                    let _ = GlobalUnlock(h);
+                    done = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0))).is_ok();
+                }
+                if !done {
+                    let _ = GlobalFree(Some(h));
+                }
+            }
+            let _ = CloseClipboard();
+        }
+    }
+    pub fn paste(&mut self, hwnd: HWND) {
+        unsafe {
+            if OpenClipboard(Some(hwnd)).is_err() {
+                return;
+            }
+            let mut got = Vec::new();
+            if let Ok(h) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+                let g = HGLOBAL(h.0);
+                let p = GlobalLock(g) as *const u16;
+                if !p.is_null() {
+                    // Hoechstens MAX Zeichen und nie ueber den Speicherblock hinaus lesen.
+                    let max = (GlobalSize(g) / 2).min(MAX);
+                    for i in 0..max {
+                        let c = *p.add(i);
+                        if c == 0 { break }
+                        got.push(if c == 10 || c == 13 || c == 9 { 32 } else { c });
+                    }
+                    let _ = GlobalUnlock(g);
+                }
+            }
+            let _ = CloseClipboard();
+            self.insert(&got);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn editing() {
+        let mut e = Edit::default();
+        e.set("hallo schöne welt");
+        e.delete(true, true);
+        assert_eq!(e.string(), "hallo schöne ");
+        e.arrow(true, true, true);
+        e.insert(&"x".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(e.string(), "hallo x");
+        e.set("a😀");
+        e.delete(true, false);
+        assert_eq!(e.string(), "a");
+        e.select_all();
+        e.delete(false, false);
+        assert!(e.text.is_empty());
+        e.delete(true, false);
+        e.insert(&vec![65; 999]);
+        assert_eq!(e.text.len(), MAX);
+    }
+}

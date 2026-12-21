@@ -1,0 +1,13 @@
+# Bauergebnisse
+target/
+*.pdb
+*.exe
+
+# Lokale Daten, die nie ins Repo gehoeren
+*.log
+*.ini
+usage.txt
+.env
+.vscode/
+.idea/
+Thumbs.db

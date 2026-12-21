@@ -1,0 +1,211 @@
+//! Duenne Schicht um Direct3D/Direct2D/DirectWrite/DirectComposition.
+//! Gezeichnet wird nur, wenn sich etwas aendert. Animationen laufen im
+//! Fenstermanager (DWM) und koennen das Tippen deshalb nicht ausbremsen.
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Direct3D::*,
+            Direct3D11::*,
+            DirectComposition::*,
+            DirectWrite::*,
+            Dxgi::{Common::*, IDXGIDevice},
+        },
+    },
+    core::*,
+};
+use windows_numerics::{Matrix3x2, Vector2};
+
+pub struct Gfx {
+    pub dcomp: IDCompositionDesktopDevice,
+    pub dwrite: IDWriteFactory,
+}
+
+pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: l, top: t, right: r, bottom: b }
+}
+
+impl Gfx {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            // Ohne diese Schalter legt der Treiber mehrere Hintergrund-Threads
+            // an, die ein so kleines Fenster nicht braucht.
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                | D3D11_CREATE_DEVICE_SINGLETHREADED
+                | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+            let mut kinds = vec![D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP];
+            // Nur zum Vergleichen beim Messen in Testversionen.
+            if cfg!(feature = "warp") {
+                kinds.remove(0);
+            }
+            let mut d3d: Option<ID3D11Device> = None;
+            let mut last = Ok(());
+            for kind in kinds {
+                last = D3D11CreateDevice(
+                    None,
+                    kind,
+                    HMODULE::default(),
+                    flags,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d),
+                    None,
+                    None,
+                );
+                if last.is_ok() {
+                    break;
+                }
+            }
+            last?;
+            let dxgi: IDXGIDevice = d3d.ok_or_else(Error::empty)?.cast()?;
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let d2d = factory.CreateDevice(&dxgi)?;
+            Ok(Self {
+                dcomp: DCompositionCreateDevice2(&d2d)?,
+                dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+            })
+        }
+    }
+
+    pub fn format(&self, family: PCWSTR, size: f32, weight: i32) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let f = self.dwrite.CreateTextFormat(
+                family,
+                None,
+                DWRITE_FONT_WEIGHT(weight),
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("de-de"),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+            let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+            f.SetTrimming(&trim, &sign)?;
+            Ok(f)
+        }
+    }
+
+    pub fn layout(&self, text: &[u16], f: &IDWriteTextFormat, w: f32, h: f32) -> Result<IDWriteTextLayout> {
+        unsafe { self.dwrite.CreateTextLayout(text, f, w, h) }
+    }
+
+    pub fn width(&self, text: &str, f: &IDWriteTextFormat) -> f32 {
+        let t: Vec<u16> = text.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if let Ok(l) = self.layout(&t, f, 4000.0, 100.0) {
+            unsafe {
+                let _ = l.GetMetrics(&mut m);
+            }
+        }
+        m.widthIncludingTrailingWhitespace
+    }
+
+    pub fn layer(&self) -> Result<Layer> {
+        Ok(Layer { visual: unsafe { self.dcomp.CreateVisual()? }, surface: None, size: (0, 0) })
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        unsafe { self.dcomp.Commit() }
+    }
+
+    /// Sanft auslaufende Bewegung von `from` nach `to`.
+    pub fn ease(&self, from: f32, to: f32, secs: f32) -> Result<IDCompositionAnimation> {
+        let d = to - from;
+        unsafe {
+            let a = self.dcomp.CreateAnimation()?;
+            a.AddCubic(0.0, from, 3.0 * d / secs, -3.0 * d / (secs * secs), d / (secs * secs * secs))?;
+            a.End(secs as f64, to)?;
+            Ok(a)
+        }
+    }
+}
+
+/// Zwischenwert derselben Kurve, damit eine unterbrochene Bewegung ohne Sprung weitergeht.
+pub fn ease_at(from: f32, to: f32, secs: f32, t: f32) -> f32 {
+    let u = (t / secs).clamp(0.0, 1.0);
+    from + (to - from) * (1.0 - (1.0 - u).powi(3))
+}
+
+/// Eine Zeichenflaeche, die DWM verschieben und ein-/ausblenden kann.
+pub struct Layer {
+    pub visual: IDCompositionVisual2,
+    surface: Option<IDCompositionSurface>,
+    size: (u32, u32),
+}
+
+impl Layer {
+    pub fn opacity(&self, v: f32) -> Result<()> {
+        unsafe { self.visual.cast::<IDCompositionVisual3>()?.SetOpacity2(v) }
+    }
+    pub fn animate_opacity(&self, a: &IDCompositionAnimation) -> Result<()> {
+        unsafe { self.visual.cast::<IDCompositionVisual3>()?.SetOpacity(a) }
+    }
+
+    /// Zeichnet die Flaeche neu. `w`/`h` in echten Pixeln, gemalt wird in DIPs.
+    pub fn draw(&mut self, gfx: &Gfx, w: u32, h: u32, scale: f32, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        unsafe {
+            if self.surface.is_none() || self.size != (w, h) {
+                let s = gfx.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                self.visual.SetContent(&s)?;
+                self.surface = Some(s);
+                self.size = (w, h);
+            }
+            let surface = self.surface.as_ref().unwrap();
+            let mut off = POINT::default();
+            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut off)?;
+            dc.SetDpi(96.0 * scale, 96.0 * scale);
+            dc.SetTransform(&Matrix3x2::translation(off.x as f32 / scale, off.y as f32 / scale));
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.Clear(Some(&D2D1_COLOR_F::default()));
+            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
+            let r = f(&Canvas { dc: &dc, brush });
+            surface.EndDraw()?;
+            r
+        }
+    }
+}
+
+pub struct Canvas<'a> {
+    pub dc: &'a ID2D1DeviceContext,
+    pub brush: ID2D1SolidColorBrush,
+}
+
+impl Canvas<'_> {
+    pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
+        unsafe {
+            self.brush.SetColor(&c);
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+            self.dc.FillRoundedRectangle(&rr, &self.brush);
+        }
+    }
+    pub fn stroke(&self, r: D2D_RECT_F, radius: f32, width: f32, c: D2D1_COLOR_F) {
+        unsafe {
+            self.brush.SetColor(&c);
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+            self.dc.DrawRoundedRectangle(&rr, &self.brush, width, None);
+        }
+    }
+    pub fn text(&self, s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F) {
+        let t: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            self.brush.SetColor(&c);
+            self.dc.DrawText(&t, f, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+    pub fn layout(&self, l: &IDWriteTextLayout, x: f32, y: f32, c: D2D1_COLOR_F) {
+        unsafe {
+            self.brush.SetColor(&c);
+            self.dc.DrawTextLayout(Vector2 { x, y }, l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        }
+    }
+    pub fn clip(&self, r: D2D_RECT_F, f: impl FnOnce()) {
+        unsafe {
+            self.dc.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            f();
+            self.dc.PopAxisAlignedClip();
+        }
+    }
+}

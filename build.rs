@@ -1,0 +1,32 @@
+//! Bettet Icon und Manifest in die Exe ein. Dafuer reicht `rc.exe` aus dem
+//! Windows SDK, das zum Bauen ohnehin noetig ist, also keine Zusatz-Crate.
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn find_rc() -> Option<PathBuf> {
+    let base = PathBuf::from(env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
+    let mut found: Vec<PathBuf> = fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("x64/rc.exe"))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=assets");
+    println!("cargo:rerun-if-changed=build.rs");
+    let rc = find_rc().expect("rc.exe nicht gefunden: Windows SDK installieren");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("husch.res");
+    let status = Command::new(rc)
+        .current_dir("assets")
+        .args(["/nologo", "/fo"])
+        .arg(&out)
+        .arg("husch.rc")
+        .status()
+        .expect("rc.exe konnte nicht gestartet werden");
+    assert!(status.success(), "rc.exe meldet einen Fehler");
+    println!("cargo:rustc-link-arg-bins={}", out.display());
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
+}
