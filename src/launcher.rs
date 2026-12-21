@@ -35,6 +35,8 @@ const OPEN_S: f32 = 0.15;
 const CLOSE_S: f32 = 0.10;
 const MOVE_S: f32 = 0.12;
 const SCROLL_S: f32 = 0.20;
+const PAGE_S: f32 = 0.20;
+const PAGE_X: f32 = 56.0;
 
 pub const T_BLINK: usize = 1;
 pub const T_HIDE: usize = 2;
@@ -297,6 +299,25 @@ impl Launcher {
     fn apply_height(&self) -> Result<()> {
         let (w, h) = (self.px(W), self.px(self.height.get()));
         unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
+    }
+
+    /// Seitenwechsel: der neue Inhalt gleitet von rechts (hinein) oder links (zurueck) an seinen Platz.
+    pub fn slide_page(&mut self, forward: bool) -> Result<()> {
+        if !self.theme.animations || !self.visible {
+            return Ok(());
+        }
+        let from = if forward { PAGE_X } else { -PAGE_X } * self.scale;
+        let x = self.gfx.ease(from, 0.0, PAGE_S)?;
+        unsafe {
+            self.front.visual.SetOffsetX(&x)?;
+            self.list.SetOffsetX(&x)?;
+        }
+        let fade = self.gfx.ease(0.0, 1.0, PAGE_S)?;
+        self.front.animate_opacity(&fade)?;
+        if !self.items.is_empty() {
+            self.mark.animate_opacity(&fade)?;
+        }
+        self.gfx.commit()
     }
 
     /// Nur den Suchtext neu zeigen; die Trefferliste folgt, sobald sie da ist.

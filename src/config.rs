@@ -24,6 +24,8 @@ pub struct Config {
     pub file_key: String,
     /// Sofort oeffnen statt erst nach der Leertaste
     pub file_now: bool,
+    /// So viele Sekunden nach dem Schliessen geht es in der Dateisuche weiter, 0 = nie
+    pub resume: u32,
     pub auto: Auto,
     /// Minuten seit Mitternacht
     pub light_at: u32,
@@ -45,6 +47,7 @@ impl Default for Config {
             favorites: true,
             file_key: "'".into(),
             file_now: false,
+            resume: 60,
             auto: Auto::Off,
             light_at: 7 * 60,
             dark_at: 19 * 60,
@@ -76,6 +79,10 @@ pub fn parse_coord(s: &str, max: f64) -> Option<f64> {
 /// Erlaubt sind Tasten mit Strg, Alt oder Win (Umschalt allein wuerde normales Tippen stoeren).
 pub fn valid_hotkey((m, vk): (u32, u32)) -> bool {
     m < 16 && m & 0b1011 != 0 && (8..255).contains(&vk) && !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+pub fn parse_resume(s: &str) -> Option<u32> {
+    s.trim().parse().ok().filter(|s| *s <= 120)
 }
 
 /// Kurz und ohne Leerzeichen, denn die Leertaste schliesst das Kuerzel ab.
@@ -114,6 +121,7 @@ impl Config {
                 "favorites" => c.favorites = v != "0",
                 "file_key" if valid_key(v) => c.file_key = v.into(),
                 "file_now" => c.file_now = v == "1",
+                "resume" => c.resume = parse_resume(v).unwrap_or(c.resume),
                 "auto" => {
                     c.auto = match v {
                         "times" => Auto::Times,
@@ -143,8 +151,8 @@ impl Config {
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, format_time(self.light_at), format_time(self.dark_at),
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied
         )
     }
@@ -184,6 +192,7 @@ mod tests {
             favorites: false,
             file_key: "=ß".into(),
             file_now: true,
+            resume: 0,
             auto: Auto::Sun,
             lat: Some(-12.5),
             lon: Some(100.25),
@@ -192,7 +201,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);
-        let d = Config::parse("percent=900\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
+        let d = Config::parse("percent=900\nresume=121\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
         assert_eq!(d, Config::default());
         assert_eq!(parse_coord("48,137", 90.0), Some(48.137));
         assert_eq!(parse_coord("NaN", 90.0), None);

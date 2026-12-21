@@ -15,6 +15,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
 - Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
 - Dateisuche mit `'` und Leertaste (Kürzel änderbar): findet Dateien und Ordner aller festen Laufwerke in Millisekunden
+  und bleibt nach dem Schließen auf Wunsch bis zu 2 Minuten offen
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 
 ## Bauen

@@ -6,7 +6,6 @@ use crate::{
     store,
 };
 use std::{
-    cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
     os::windows::{fs::MetadataExt, io::AsRawHandle, io::FromRawHandle},
@@ -159,7 +158,8 @@ fn find(index: Option<&Index>, fresh: &Fresh, text: &str) -> Vec<Found> {
         let p = fresh.paths.lock().unwrap();
         all.extend(p.iter().filter_map(|(p, (_, dir))| Some((q.path(p, *dir)?, Found { path: p.clone(), dir: *dir }))));
     }
-    all.sort_by_key(|a| Reverse(a.0));
+    // Bei gleicher Guete immer dieselbe Reihenfolge, auch nach einem neuen Index
+    all.sort_by(|a, b| (b.0, a.1.path.len(), &a.1.path).cmp(&(a.0, b.1.path.len(), &b.1.path)));
     let mut seen = HashSet::new();
     all.into_iter()
         .map(|a| a.1)

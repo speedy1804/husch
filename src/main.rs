@@ -79,6 +79,10 @@ struct App {
     settings: Option<Settings>,
     menu: Option<Menu>,
     files: Files,
+    /// Seit wann das Fenster mit offener Dateisuche zu ist
+    closed: Option<Instant>,
+    /// Die naechsten Treffer behalten die Auswahl
+    hold: bool,
     /// Taste kam, bevor die Treffer zum Text da waren
     later: Option<Next>,
 }
@@ -127,6 +131,7 @@ impl App {
         let q = self.ui.edit.string();
         if self.ui.files {
             self.later = None;
+            self.hold = keep;
             if q.trim().is_empty() {
                 // Wer aus Gewohnheit noch die Leertaste drueckt, soll sie nicht im Feld haben.
                 self.ui.edit.set("");
@@ -314,7 +319,8 @@ impl App {
             "Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …"
         };
         self.ui.set_items(Vec::new(), false)?;
-        self.search(false)
+        self.search(false)?;
+        self.ui.slide_page(true)
     }
 
     fn leave_files(&mut self) {
@@ -361,7 +367,8 @@ impl App {
                 pinned: false,
             }
         };
-        self.ui.set_items(hits.into_iter().map(item).collect(), false)?;
+        let keep = std::mem::take(&mut self.hold);
+        self.ui.set_items(hits.into_iter().map(item).collect(), keep)?;
         self.load_icons();
         match self.later.take() {
             Some(n) => self.next(n),
@@ -389,19 +396,32 @@ impl App {
 
     fn open(&mut self) -> Result<()> {
         if self.ui.visible {
-            return self.ui.hide(false);
+            let r = self.ui.hide(false);
+            self.settle();
+            return r;
         }
         self.prev = window::previous();
-        self.leave_files();
+        let limit = Duration::from_secs(self.cfg.resume as u64);
+        let resume = self.closed.take().is_some_and(|t| self.ui.files && t.elapsed() < limit);
+        if !resume {
+            self.leave_files();
+        }
         self.refresh_theme()?;
         // Ist der Wunsch-Hotkey inzwischen frei, z. B. weil Raycast beendet wurde?
         if self.active != Some(self.cfg.hotkey) {
             self.hotkey();
         }
-        self.ui.edit.set("");
+        if resume {
+            // Der alte Text ist markiert: weitertippen ersetzt ihn, die Treffer stehen noch da.
+            self.ui.edit.select_all();
+            self.files.open();
+            self.files.refresh();
+        } else {
+            self.ui.edit.set("");
+        }
         self.ui.flash = None;
         (self.ui.compact, self.ui.favorites) = (self.cfg.compact, self.cfg.favorites);
-        self.search(false)?;
+        self.search(resume)?;
         self.ui.show()?;
         self.load_icons();
         self.rescan();
@@ -412,7 +432,7 @@ impl App {
     fn settle(&mut self) {
         if self.ui.files && !self.ui.visible {
             self.files.close();
-            self.ui.drop_file_icons();
+            self.closed.get_or_insert_with(Instant::now);
         }
     }
 
@@ -431,7 +451,8 @@ impl App {
         match n {
             Next::Leave => {
                 self.leave_files();
-                self.search(false)
+                self.search(false)?;
+                self.ui.slide_page(false)
             }
             Next::Reveal | Next::CopyPath => {
                 let Some(Action::File(path, _)) = self.ui.selected() else { return Ok(()) };
@@ -830,13 +851,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1012,6 +1033,8 @@ fn run() -> Result<()> {
             settings: None,
             menu: None,
             files: Files::new(out.clone()),
+            closed: None,
+            hold: false,
             later: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
