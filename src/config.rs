@@ -20,6 +20,10 @@ pub struct Config {
     pub compact: bool,
     /// Angepinntes dann als Symbole im Suchfeld
     pub favorites: bool,
+    /// Kuerzel, das im Suchfeld die Dateisuche oeffnet
+    pub file_key: String,
+    /// Sofort oeffnen statt erst nach der Leertaste
+    pub file_now: bool,
     pub auto: Auto,
     /// Minuten seit Mitternacht
     pub light_at: u32,
@@ -39,6 +43,8 @@ impl Default for Config {
             percent: 90,
             compact: false,
             favorites: true,
+            file_key: "'".into(),
+            file_now: false,
             auto: Auto::Off,
             light_at: 7 * 60,
             dark_at: 19 * 60,
@@ -72,7 +78,27 @@ pub fn valid_hotkey((m, vk): (u32, u32)) -> bool {
     m < 16 && m & 0b1011 != 0 && (8..255).contains(&vk) && !matches!(vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
 
+/// Kurz und ohne Leerzeichen, denn die Leertaste schliesst das Kuerzel ab.
+pub fn valid_key(s: &str) -> bool {
+    (1..=5).contains(&s.chars().count()) && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 impl Config {
+    /// Text hinter dem Kuerzel, wenn die Eingabe damit die Dateisuche oeffnet.
+    pub fn file_search<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let key = crate::index::lower(&self.file_key);
+        // Das typografische Apostroph zaehlt wie das gerade.
+        let same = |a: char, b: char| a == b || (a == '’' && b == '\'');
+        let mut rest = text.chars();
+        for k in key.chars() {
+            let c = rest.next()?;
+            if !same(crate::index::lower(c.encode_utf8(&mut [0; 4])).chars().next()?, k) {
+                return None;
+            }
+        }
+        if self.file_now { Some(rest.as_str()) } else { rest.as_str().strip_prefix(' ') }
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut c = Self::default();
         for l in text.lines() {
@@ -86,6 +112,8 @@ impl Config {
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
+                "file_key" if valid_key(v) => c.file_key = v.into(),
+                "file_now" => c.file_now = v == "1",
                 "auto" => {
                     c.auto = match v {
                         "times" => Auto::Times,
@@ -115,8 +143,8 @@ impl Config {
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, format_time(self.light_at), format_time(self.dark_at),
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied
         )
     }
@@ -136,11 +164,26 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn file_shortcut() {
+        let mut c = Config::default();
+        assert_eq!(c.file_search("' "), Some(""));
+        assert_eq!(c.file_search("’ abc"), Some("abc"));
+        assert_eq!((c.file_search("'"), c.file_search("'a"), c.file_search("a ' ")), (None, None, None));
+        c.file_now = true;
+        assert_eq!((c.file_search("'"), c.file_search("'a"), c.file_search("")), (Some(""), Some("a"), None));
+        (c.file_key, c.file_now) = ("Äf".into(), false);
+        assert_eq!((c.file_search("äF x"), c.file_search("äfx")), (Some("x"), None));
+        assert!(valid_key("ß") && !valid_key("") && !valid_key("a b") && !valid_key("123456"));
+        assert_eq!(Config::parse("file_key = \n").file_key, "'");
+    }
+    #[test]
     fn roundtrip_and_garbage() {
         let c = Config {
             hotkey: (3, 0x43),
             compact: true,
             favorites: false,
+            file_key: "=ß".into(),
+            file_now: true,
             auto: Auto::Sun,
             lat: Some(-12.5),
             lon: Some(100.25),

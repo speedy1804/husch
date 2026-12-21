@@ -128,6 +128,8 @@ impl App {
         if self.ui.files {
             self.later = None;
             if q.trim().is_empty() {
+                // Wer aus Gewohnheit noch die Leertaste drueckt, soll sie nicht im Feld haben.
+                self.ui.edit.set("");
                 // Laufende Anfragen verwerfen
                 self.files.find("");
                 return self.ui.set_items(Vec::new(), false);
@@ -135,8 +137,7 @@ impl App {
             self.files.find(&q);
             return self.ui.typed();
         }
-        // Apostroph und Leertaste oeffnen die Dateisuche.
-        if let Some(rest) = q.strip_prefix("' ").or_else(|| q.strip_prefix("’ ")) {
+        if let Some(rest) = self.cfg.file_search(&q) {
             return self.enter_files(rest);
         }
         let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q)) };
@@ -152,7 +153,13 @@ impl App {
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
         let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
-        Item { section, title, sub: "".into(), kind: "Befehl", glyph: c.glyph, action, pinned }
+        // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
+        let sub = match c.cmd {
+            commands::Cmd::Files if self.cfg.file_now => self.cfg.file_key.clone(),
+            commands::Cmd::Files => format!("{}  + Leertaste", self.cfg.file_key),
+            _ => String::new(),
+        };
+        Item { section, title, sub: sub.into(), kind: "Befehl", glyph: c.glyph, action, pinned }
     }
 
     /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.

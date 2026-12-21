@@ -3,7 +3,7 @@
 use crate::{
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, format_time, parse_coord, parse_time, valid_hotkey},
+    config::{Auto, Config, format_time, parse_coord, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -22,7 +22,7 @@ use windows::{
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
 const W: f32 = 600.0;
-const H: f32 = 710.0;
+const H: f32 = 818.0;
 /// Hoehe der Zeile mit den Vorschaubildern
 const MODE_H: f32 = 104.0;
 const M: f32 = 20.0;
@@ -39,6 +39,9 @@ enum Ctl {
     /// Fenstermodus, `true` = kompakt
     Mode(bool),
     Favorites,
+    FileKey,
+    /// Dateisuche sofort oder erst nach der Leertaste
+    FileNow,
     Auto,
     FieldA,
     FieldB,
@@ -47,7 +50,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 13;
+    const COUNT: usize = 15;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -60,6 +63,8 @@ impl Ctl {
             Ctl::Clear(d) => 8 + d as usize,
             Ctl::Mode(c) => 10 + c as usize,
             Ctl::Favorites => 12,
+            Ctl::FileKey => 13,
+            Ctl::FileNow => 14,
         }
     }
 }
@@ -101,6 +106,7 @@ pub struct Settings {
     recording: bool,
     autostart: bool,
     percent: Edit,
+    file_key: Edit,
     a: Edit,
     b: Edit,
     /// Zuletzt gezeigte Art der Felder; bleibt beim Ausblenden stehen.
@@ -118,6 +124,7 @@ pub struct Settings {
     a_switch: Anim,
     a_mode: Anim,
     a_fav: Anim,
+    a_now: Anim,
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
@@ -191,6 +198,7 @@ impl Settings {
                     a_switch: Anim::new(on as i32 as f32),
                     a_mode: Anim::new(cfg.compact as i32 as f32),
                     a_fav: Anim::new(cfg.favorites as i32 as f32),
+                    a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
                     a_swap: Anim::new(1.0),
@@ -210,6 +218,7 @@ impl Settings {
                     recording: false,
                     autostart: on,
                     percent: Edit::default(),
+                    file_key: Edit::default(),
                     a: Edit::default(),
                     b: Edit::default(),
                 };
@@ -281,6 +290,7 @@ impl Settings {
 
     fn fill_fields(&mut self) {
         self.percent.set(&self.cfg.percent.to_string());
+        self.file_key.set(&self.cfg.file_key);
         let deg = |v: Option<f64>| v.map(|v| v.to_string().replace('.', ",")).unwrap_or_default();
         let (a, b) = match self.shown {
             Auto::Sun => (deg(self.cfg.lat), deg(self.cfg.lon)),
@@ -293,6 +303,7 @@ impl Settings {
     fn field(&mut self, c: Ctl) -> Option<&mut Edit> {
         match c {
             Ctl::Percent => Some(&mut self.percent),
+            Ctl::FileKey => Some(&mut self.file_key),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
             _ => None,
@@ -304,6 +315,7 @@ impl Settings {
         let ok = |e: &Edit, max| if sun { parse_coord(&e.string(), max).is_some() } else { parse_time(&e.string()).is_some() };
         match c {
             Ctl::Percent => self.percent.string().trim().parse().is_ok_and(|p: i32| (50..=100).contains(&p)),
+            Ctl::FileKey => valid_key(self.file_key.string().trim()),
             Ctl::FieldA => ok(&self.a, 90.0),
             Ctl::FieldB => ok(&self.b, 180.0),
             _ => true,
@@ -315,6 +327,9 @@ impl Settings {
         let old = self.cfg.clone();
         if self.valid(Ctl::Percent) {
             self.cfg.percent = self.percent.string().trim().parse().unwrap_or(old.percent);
+        }
+        if self.valid(Ctl::FileKey) {
+            self.cfg.file_key = self.file_key.string().trim().into();
         }
         let (a, b) = (self.a.string(), self.b.string());
         match self.cfg.auto {
@@ -351,9 +366,11 @@ impl Settings {
             (Ctl::Mode(true), rect(r - 210.0, 217.0, r - 112.0, 307.0)),
             (Ctl::Mode(false), rect(r - 98.0, 217.0, r, 307.0)),
             (Ctl::Favorites, rect(r - 40.0, 333.0, r, 353.0)),
-            (Ctl::Auto, rect(r - 270.0, 431.0, r, 463.0)),
+            (Ctl::FileKey, rect(r - 64.0, 381.0, r, 413.0)),
+            (Ctl::FileNow, rect(r - 40.0, 441.0, r, 461.0)),
+            (Ctl::Auto, rect(r - 270.0, 539.0, r, 571.0)),
         ];
-        let mut y = 485.0;
+        let mut y = 593.0;
         let fy = y - 12.0 * (1.0 - expand);
         v.push((Ctl::FieldA, rect(M + 90.0, fy, M + 200.0, fy + 32.0)));
         v.push((Ctl::FieldB, rect(M + 310.0, fy, M + 420.0, fy + 32.0)));
@@ -379,7 +396,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_seg, self.a_expand, self.a_swap];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_seg, self.a_expand, self.a_swap];
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -391,7 +408,7 @@ impl Settings {
         let ctl = Self::places(expand);
         let status = self.status();
         let ok = |c| self.valid(c);
-        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB)];
+        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
         let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
         // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
@@ -401,11 +418,19 @@ impl Settings {
         let on_accent = if t.dark { rgba(0, 1.0) } else { rgba(0xFFFFFF, 1.0) };
         let (focus, ring, rec) = (self.focus, self.ring, self.recording);
         let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
-        let (mode, favorites) = (self.a_mode.get(), self.a_fav.get());
+        let (mode, favorites, now) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get());
+        let key = &self.cfg.file_key;
+        let now_note = if !self.cfg.file_now {
+            format!("Aus: erst nach {key} und Leertaste")
+        } else if key.starts_with(|c: char| c.is_alphanumeric() || "(+-,.√".contains(c)) {
+            format!("Achtung: Suchen, die mit {key} beginnen, gehen dann nicht")
+        } else {
+            format!("Ohne Leertaste, direkt nach {key}")
+        };
         let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
         let (body, small, head, center, note) = (&self.body, &self.small, &self.head, &self.center, &self.note);
-        let (ep, ea, eb) = (&self.percent, &self.a, &self.b);
+        let (ep, ea, eb, ek) = (&self.percent, &self.a, &self.b, &self.file_key);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
 
@@ -414,7 +439,7 @@ impl Settings {
                 c.fill(rect(0.0, 0.0, W, H), 0.0, if t.dark { rgba(0x202020, 1.0) } else { rgba(0xF3F3F3, 1.0) });
             }
             c.text("Allgemein", head, rect(M, 14.0, W, 42.0), t.text());
-            c.text("Dark und Light Mode", head, rect(M, 388.0, W, 416.0), t.text());
+            c.text("Dark und Light Mode", head, rect(M, 496.0, W, 524.0), t.text());
             let row_h = |y: f32, h: f32, title: &str, sub: &str| {
                 let r = rect(M, y, W - M, y + h);
                 c.fill(r, 6.0, card);
@@ -434,10 +459,12 @@ impl Settings {
             c.alpha.set(0.4 + 0.6 * mode);
             row(318.0, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
             c.alpha.set(1.0);
-            row(422.0, "Automatischer Wechsel", "");
-            let mut end = 476.0;
+            row(372.0, "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
+            row(426.0, "Dateisuche sofort öffnen", &now_note);
+            row(530.0, "Automatischer Wechsel", "");
+            let mut end = 584.0;
             // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.
-            let gap = rect(0.0, 473.0, W, 473.0 + 56.0 * expand);
+            let gap = rect(0.0, 581.0, W, 581.0 + 56.0 * expand);
             for (k, r) in &ctl {
                 let y = r.top - 9.0;
                 match k {
@@ -503,9 +530,13 @@ impl Settings {
                         c.fill(pill, 4.0, D2D1_COLOR_F { a: hl.a * on.max(0.4 * hov[i]), ..hl });
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
                     }
-                    Ctl::Autostart | Ctl::Favorites => {
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow => {
                         let own = *k == Ctl::Favorites;
-                        let switch = if own { favorites } else { switch };
+                        let switch = match k {
+                            Ctl::Favorites => favorites,
+                            Ctl::FileNow => now,
+                            _ => switch,
+                        };
                         c.alpha.set(if own { 0.4 + 0.6 * mode } else { 1.0 });
                         // Aus: Rahmen mit grauem Knopf. An: Akzentflaeche mit hellem oder dunklem Knopf.
                         let mut on = mix(t.accent, D2D1_COLOR_F { a: 0.85, ..t.accent }, hov[i].max(prs[i]));
@@ -545,15 +576,17 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FieldA | Ctl::FieldB => {
+                    Ctl::Percent | Ctl::FileKey | Ctl::FieldA | Ctl::FieldB => {
+                        let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
+                            Ctl::FileKey => (ek, valid[3]),
                             Ctl::FieldA => (ea, valid[1]),
                             _ => (eb, valid[2]),
                         };
-                        let fade = if *k == Ctl::Percent { 1.0 } else { expand };
+                        let fade = if folds { expand } else { 1.0 };
                         let (l, x) = text_line(g, body, e, r)?;
-                        if *k != Ctl::Percent {
+                        if folds {
                             c.push_clip(gap);
                         }
                         c.alpha.set(fade);
@@ -568,7 +601,7 @@ impl Settings {
                             let line = if bad { rgba(0xE5484D, 1.0) } else { t.accent };
                             c.fill(rect(mid - half, r.bottom - 2.0, mid + half, r.bottom), 1.0, line);
                         }
-                        if *k != Ctl::Percent {
+                        if folds {
                             c.alpha.set(fade * swap);
                         }
                         c.clip(rect(r.left + 4.0, r.top, r.right - 4.0, r.bottom - 2.0), || {
@@ -586,7 +619,7 @@ impl Settings {
                             c.layout(&l, x, r.top, t.text());
                         });
                         c.alpha.set(1.0);
-                        if *k != Ctl::Percent {
+                        if folds {
                             c.pop_clip();
                         }
                     }
@@ -645,6 +678,10 @@ impl Settings {
 
     fn move_focus(&mut self, to: Option<Ctl>) -> Reply {
         let changed = self.commit();
+        // Ein leeres oder zu langes Kuerzel gilt nicht, dann steht wieder das alte da.
+        if self.focus == Some(Ctl::FileKey) && !self.valid(Ctl::FileKey) {
+            self.file_key.set(&self.cfg.file_key);
+        }
         let f = self.secs(FAST);
         if let Some(o) = self.focus {
             self.a_focus[o.index()].go(0.0, f);
@@ -677,6 +714,13 @@ impl Settings {
                 self.cfg.compact = compact;
                 let n = self.secs(NORMAL);
                 self.a_mode.go(compact as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::FileNow => {
+                self.commit();
+                self.cfg.file_now ^= true;
+                let n = self.secs(NORMAL);
+                self.a_now.go(self.cfg.file_now as i32 as f32, n);
                 Reply::Changed
             }
             Ctl::Favorites => {
@@ -746,7 +790,7 @@ impl Settings {
 
     /// Textcursor ueber Eingabefeldern
     pub fn text_cursor(&self, hit: u32) -> bool {
-        let field = matches!(self.hover, Some(Ctl::Percent | Ctl::FieldA | Ctl::FieldB));
+        let field = matches!(self.hover, Some(Ctl::Percent | Ctl::FileKey | Ctl::FieldA | Ctl::FieldB));
         if !field || hit != HTCLIENT {
             return false;
         }
@@ -762,6 +806,7 @@ impl Settings {
     fn caret_at(&self, c: Ctl, x: i32) -> Option<usize> {
         let e = match c {
             Ctl::Percent => &self.percent,
+            Ctl::FileKey => &self.file_key,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
             _ => return None,
@@ -832,7 +877,7 @@ impl Settings {
     /// Cursor sofort zeigen und neu blinken lassen; ohne Feld oder Fokus ruht der Timer.
     fn blink(&mut self) {
         self.caret_on = true;
-        let field = matches!(self.focus, Some(Ctl::Percent | Ctl::FieldA | Ctl::FieldB));
+        let field = matches!(self.focus, Some(Ctl::Percent | Ctl::FileKey | Ctl::FieldA | Ctl::FieldB));
         unsafe {
             let ms = GetCaretBlinkTime();
             if field && self.active && ms != 0 && ms != u32::MAX {

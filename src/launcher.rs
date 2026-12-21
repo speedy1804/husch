@@ -520,7 +520,8 @@ impl Launcher {
         };
         let esc = if self.files && query.text.is_empty() { "Zurück" } else { "Schließen" };
         let lens = if self.files { "\u{EC50}" } else { "\u{E721}" };
-        let (pin, pin_key) = if self.files { ("Im Explorer", "Strg+↵") } else { (if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" }, "Strg+P") };
+        let pin = if items.get(self.sel).is_some_and(|i| i.pinned) { "Lösen" } else { "Anpinnen" };
+        let files = self.files;
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -595,7 +596,14 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            for (label, key) in [(esc, "Esc"), (pin, pin_key), ("Auswählen", "↑ ↓"), (run, "↵")] {
+            let keys: &[(&str, &str)] = if !files {
+                &[(esc, "Esc"), (pin, "Strg+P"), ("Auswählen", "↑ ↓"), (run, "↵")]
+            } else if items.is_empty() {
+                &[(esc, "Esc")]
+            } else {
+                &[(esc, "Esc"), ("Pfad kopieren", "Strg+Umschalt+C"), ("Im Explorer", "Strg+↵"), (run, "↵")]
+            };
+            for &(label, key) in keys {
                 if answer && key == "Strg+P" {
                     continue;
                 }
