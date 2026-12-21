@@ -1,14 +1,24 @@
 //! Husch: schlanker Launcher fuer Windows 11.
 #![windows_subsystem = "windows"]
 
+mod apps;
+mod commands;
 mod edit;
 mod gfx;
 mod launcher;
+mod search;
+mod store;
 mod theme;
 mod tray;
 
+use commands::Cmd;
 use launcher::{Action, Item, Launcher, Next};
-use std::cell::RefCell;
+use search::Usage;
+use std::{
+    cell::RefCell,
+    sync::mpsc::{Receiver, channel},
+    time::{Duration, Instant},
+};
 use theme::Theme;
 use windows::{
     Win32::{
@@ -24,11 +34,18 @@ const M_TRAY: u32 = WM_APP + 1;
 const M_HIDE: u32 = WM_APP + 2;
 const M_THEME: u32 = WM_APP + 3;
 const M_OPEN: u32 = WM_APP + 4;
+const M_WORK: u32 = WM_APP + 5;
 const HK_OPEN: i32 = 1;
 
 struct App {
     ui: Launcher,
     taskbar_created: u32,
+    apps: Vec<apps::App>,
+    usage: Usage,
+    out: apps::Out,
+    events: Receiver<apps::Event>,
+    scanned: Option<Instant>,
+    loading_icons: bool,
 }
 
 thread_local! {
@@ -42,15 +59,114 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 impl App {
-    fn search(&mut self) -> Result<()> {
-        let q = self.ui.edit.string().to_lowercase();
-        let all = [("Husch beenden", '\u{E7E8}', Action::Quit)];
-        let items = all
-            .into_iter()
-            .filter(|a| a.0.to_lowercase().contains(q.trim()))
-            .map(|(t, glyph, action)| Item { section: "Befehle", title: t.into(), kind: "Befehl", glyph, action })
+    fn search(&mut self, keep: bool) -> Result<()> {
+        let q = self.ui.edit.string();
+        let items = if q.trim().is_empty() { self.home() } else { self.find(&q) };
+        self.ui.set_items(items, keep)?;
+        self.load_icons();
+        Ok(())
+    }
+
+    fn app_item(a: &apps::App, section: &'static str) -> Item {
+        Item { section, title: a.name.clone(), kind: "App", glyph: '\u{ECAA}', action: Action::App(a.id.clone()) }
+    }
+
+    fn cmd_item(c: &commands::Command) -> Item {
+        Item { section: "Befehle", title: c.title.into(), kind: "Befehl", glyph: c.glyph, action: Action::Cmd(c.cmd) }
+    }
+
+    /// Ansicht ohne Suchtext: oft Genutztes, Befehle, dann alle Apps von A bis Z.
+    fn home(&self) -> Vec<Item> {
+        let mut top: Vec<_> = self.apps.iter().map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
+        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        top.truncate(6);
+        let rest = self.apps.iter().filter(|a| !top.iter().any(|t| t.1.id == a.id));
+        top.iter()
+            .map(|t| Self::app_item(t.1, "Häufig genutzt"))
+            .chain(commands::ALL.iter().map(Self::cmd_item))
+            .chain(rest.map(|a| Self::app_item(a, "Apps")))
+            .collect()
+    }
+
+    fn find(&self, q: &str) -> Vec<Item> {
+        let mut apps: Vec<(f32, &apps::App)> = self
+            .apps
+            .iter()
+            .filter_map(|a| {
+                let mut s = search::score(q, &a.key)? + self.usage.boost(&a.id);
+                let n = a.name.to_lowercase();
+                if n.contains("uninstall") || n.contains("deinstall") {
+                    s -= 40.0;
+                }
+                Some((s, a))
+            })
             .collect();
-        self.ui.set_items(items)
+        let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
+            .iter()
+            .filter_map(|c| {
+                let title = search::score(q, &search::normalize(c.title));
+                let words = search::score(q, &search::normalize(c.words)).map(|s| s - 10.0);
+                let s = match (title, words) {
+                    (Some(a), Some(b)) => a.max(b),
+                    (a, b) => a.or(b)?,
+                };
+                Some((s + self.usage.boost(c.id), c))
+            })
+            .collect();
+        apps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
+        apps.truncate(30);
+        // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt.
+        let first = cmds.first().map_or(f32::MIN, |c| c.0) > apps.first().map_or(f32::MIN, |a| a.0);
+        let a = apps.iter().map(|x| Self::app_item(x.1, "Apps"));
+        let c = cmds.iter().map(|x| Self::cmd_item(x.1));
+        if first { c.chain(a).collect() } else { a.chain(c).collect() }
+    }
+
+    fn load_icons(&mut self) {
+        // Vor dem ersten Oeffnen steht die Skalierung noch nicht fest.
+        if self.loading_icons || !self.ui.visible {
+            return;
+        }
+        let (ids, size) = self.ui.missing_icons();
+        if !ids.is_empty() {
+            self.loading_icons = true;
+            apps::icons(self.out.clone(), ids, size);
+        }
+    }
+
+    /// Ergebnisse der Hintergrund-Threads einsammeln.
+    fn work(&mut self) -> Result<()> {
+        let mut paint = false;
+        while let Ok(e) = self.events.try_recv() {
+            match e {
+                apps::Event::Apps(raw) if !raw.is_empty() => {
+                    let new = apps::build(raw);
+                    if new.len() != self.apps.len() || new.iter().zip(&self.apps).any(|(a, b)| a.id != b.id) {
+                        self.apps = new;
+                        self.search(true)?;
+                    }
+                }
+                apps::Event::Apps(_) => {}
+                apps::Event::Icon(id, size, px) => {
+                    self.ui.put_icon(id, size, px);
+                    paint = true;
+                }
+                apps::Event::IconsDone => {
+                    self.loading_icons = false;
+                    self.load_icons();
+                }
+            }
+        }
+        if paint && self.ui.visible { self.ui.paint() } else { Ok(()) }
+    }
+
+    /// Neu installierte Apps finden: beim Oeffnen, aber hoechstens alle zwei Minuten.
+    fn rescan(&mut self) {
+        if self.scanned.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.scanned = Some(Instant::now());
+            apps::scan(self.out.clone());
+        }
     }
 
     fn open(&mut self) -> Result<()> {
@@ -58,20 +174,31 @@ impl App {
             return self.ui.hide(false);
         }
         self.ui.edit.set("");
-        self.search()?;
-        self.ui.show()
+        self.search(false)?;
+        self.ui.show()?;
+        self.load_icons();
+        self.rescan();
+        Ok(())
     }
 
     fn next(&mut self, n: Next) -> Result<()> {
         match n {
             Next::Nothing => Ok(()),
-            Next::Search => self.search(),
+            Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
+                if let Action::App(id) = &a {
+                    apps::launch(id);
+                    self.usage.add(id);
+                }
                 self.ui.hide(true)?;
-                match a {
-                    Action::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) },
+                let Action::Cmd(c) = a else { return Ok(()) };
+                if let Some(c) = commands::ALL.iter().find(|x| x.cmd == c) {
+                    self.usage.add(c.id);
+                }
+                match c {
+                    Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) },
                 }
             }
         }
@@ -104,6 +231,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             a.ui.set_theme(t)
         }),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
+        M_WORK => with(App::work),
         M_OPEN => with(|a| if a.ui.visible { Ok(()) } else { a.open() }),
         WM_CHAR => with(|a| {
             let n = a.ui.char(wp.0 as u16);
@@ -163,15 +291,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 /// Die alte Oberflaeche muss weg sein, bevor das Fenster eine neue bekommt.
 fn rebuild(hwnd: HWND) {
     let Some(old) = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.take())) else { return };
-    let (taskbar_created, hint) = (old.taskbar_created, old.ui.hint.clone());
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    drop(old);
+    let App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons } = old;
+    let hint = ui.hint.clone();
+    drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            APP.with(|a| *a.borrow_mut() = Some(App { ui, taskbar_created }));
+            let app = App { ui, taskbar_created, apps, usage, out, events, scanned, loading_icons };
+            APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
     }
@@ -199,6 +329,11 @@ fn run() -> Result<()> {
     unsafe {
         // DLLs nur aus dem Windows-Ordner laden, nie aus dem Ordner der Exe.
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == "--worker") {
+            apps::worker(&args[1..]);
+            return Ok(());
+        }
         let _one = CreateMutexW(None, false, w!("Local\\HuschLauncherInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // Laeuft schon: das vorhandene Fenster oeffnen und beenden.
@@ -238,12 +373,25 @@ fn run() -> Result<()> {
         )?;
         let ui = Launcher::new(hwnd, Theme::read())?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        APP.with(|a| *a.borrow_mut() = Some(App { ui, taskbar_created }));
+        let (tx, events) = channel();
+        let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };
+        let app = App {
+            ui,
+            taskbar_created,
+            apps: Vec::new(),
+            usage: Usage::load(),
+            out,
+            events,
+            scanned: None,
+            loading_icons: false,
+        };
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        with(App::rescan);
         tray::add(hwnd, M_TRAY, "Husch");
         let key = hotkeys(hwnd);
         with(|a| a.ui.hint = format!("Husch  ·  {key}"));
         // Beim Autostart unsichtbar bleiben, beim Doppelklick sofort zeigen.
-        if !std::env::args().any(|a| a == "--hidden") {
+        if !args.iter().any(|a| a == "--hidden") {
             PostMessageW(Some(hwnd), M_OPEN, WPARAM(0), LPARAM(0))?;
         }
         let mut m = MSG::default();

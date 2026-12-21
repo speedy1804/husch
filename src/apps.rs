@@ -1,0 +1,260 @@
+//! Installierte Apps: auflisten, Symbole laden, starten.
+//!
+//! Dafuer startet Husch kurz sich selbst als Hilfsprozess (`--worker`). Windows
+//! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
+//! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
+use crate::search::normalize;
+use std::{
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+    rc::Rc,
+    sync::mpsc::Sender,
+    thread,
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::Com::*,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+    core::*,
+};
+
+pub struct App {
+    pub id: Rc<str>,
+    pub name: Rc<str>,
+    pub key: Vec<char>,
+}
+
+/// Rohbild eines Symbols: BGRA mit vormultipliziertem Alpha.
+pub struct Pixels {
+    pub size: u32,
+    pub data: Vec<u8>,
+}
+
+pub enum Event {
+    Apps(Vec<(String, String)>),
+    Icon(String, u32, Option<Pixels>),
+    IconsDone,
+}
+
+/// Groesstes Symbol, das wir anfordern (24 DIP bei 500 % Skalierung).
+const MAX_ICON: u32 = 120;
+
+fn helper(args: &[&str]) -> std::io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .arg("--worker")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Einstieg des Hilfsprozesses.
+pub fn worker(args: &[String]) {
+    unsafe {
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_err() {
+            return;
+        }
+    }
+    let mut out = std::io::stdout().lock();
+    match args {
+        [c] if c == "apps" => {
+            let all = list().unwrap_or_default();
+            let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+            let text: String = all.iter().map(|(id, n)| format!("{}\t{}\n", clean(id), clean(n))).collect();
+            let _ = out.write_all(text.as_bytes());
+        }
+        [c, size] if c == "icons" => {
+            let Some(size) = size.parse().ok().filter(|s| (1..=MAX_ICON).contains(s)) else { return };
+            let mut ids = String::new();
+            let _ = std::io::stdin().read_to_string(&mut ids);
+            for id in ids.lines() {
+                // Verknuepfungen auf Netzlaufwerke nicht anfassen: das wuerde ins Netz greifen.
+                let px = if id.starts_with("\\\\") { None } else { icon(id, size).ok() };
+                let sent = match px {
+                    Some(p) => out.write_all(&[1]).and_then(|_| out.write_all(&p.data)),
+                    None => out.write_all(&[0]),
+                };
+                if sent.and_then(|_| out.flush()).is_err() {
+                    return;
+                }
+            }
+        }
+        [c, id] if c == "launch" => open(id),
+        _ => {}
+    }
+}
+
+#[derive(Clone)]
+pub struct Out {
+    pub tx: Sender<Event>,
+    pub hwnd: isize,
+    pub msg: u32,
+}
+
+impl Out {
+    fn send(&self, e: Event) {
+        let _ = self.tx.send(e);
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.hwnd as _)), self.msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe fn take(p: PWSTR) -> String {
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    }
+}
+
+fn list() -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    unsafe {
+        let folder: IShellItem = SHCreateItemFromParsingName(w!("shell:AppsFolder"), None)?;
+        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        let mut one = [None];
+        while items.Next(&mut one, None).is_ok() {
+            let Some(i) = one[0].take() else { break };
+            let (Ok(n), Ok(p)) = (i.GetDisplayName(SIGDN_NORMALDISPLAY), i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING))
+            else {
+                continue;
+            };
+            let (name, id) = (take(n), take(p));
+            if !name.is_empty() && !id.is_empty() {
+                out.push((id, name));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn scan(out: Out) {
+    thread::spawn(move || {
+        let text = helper(&["apps"]).and_then(|c| c.wait_with_output()).map(|o| o.stdout).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let apps = text.lines().filter_map(|l| l.split_once('\t')).map(|(i, n)| (i.into(), n.into())).collect();
+        out.send(Event::Apps(apps));
+    });
+}
+
+pub fn build(raw: Vec<(String, String)>) -> Vec<App> {
+    let mut v: Vec<App> = raw
+        .into_iter()
+        .map(|(id, name)| App { id: id.into(), key: normalize(&name), name: name.into() })
+        .collect();
+    v.sort_by(|a, b| a.key.cmp(&b.key));
+    v
+}
+
+fn target(id: &str) -> HSTRING {
+    HSTRING::from(format!("shell:AppsFolder\\{id}"))
+}
+
+fn icon(id: &str, size: u32) -> Result<Pixels> {
+    unsafe {
+        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&target(id), None)?;
+        let bmp = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY)?;
+        let mut data = vec![0u8; (size * size * 4) as usize];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size as i32,
+                biHeight: -(size as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = GetDC(None);
+        let mut got = BITMAP::default();
+        GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut got as *mut _ as _));
+        // Nur wenn die Groesse stimmt, sonst passten Bild und Puffer nicht zusammen.
+        let ok = got.bmWidth == size as i32
+            && got.bmHeight == size as i32
+            && GetDIBits(dc, bmp, 0, size, Some(data.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS) == size as i32;
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(bmp.into());
+        if !ok {
+            return Err(E_FAIL.into());
+        }
+        for p in data.chunks_exact_mut(4) {
+            for i in 0..3 {
+                p[i] = p[i].min(p[3]);
+            }
+        }
+        Ok(Pixels { size, data })
+    }
+}
+
+pub fn icons(out: Out, ids: Vec<String>, size: u32) {
+    thread::spawn(move || {
+        let mut child = helper(&["icons", &size.to_string()]).ok();
+        if let Some(mut i) = child.as_mut().and_then(|c| c.stdin.take()) {
+            // Die Liste ist klein und wird vom Helfer komplett gelesen, bevor er antwortet.
+            let _ = i.write_all(ids.join("\n").as_bytes());
+        }
+        let mut pipe = child.as_mut().and_then(|c| c.stdout.take());
+        for id in ids {
+            let px = pipe.as_mut().and_then(|p| {
+                let mut ok = [0u8];
+                p.read_exact(&mut ok).ok()?;
+                let mut data = vec![0u8; if ok[0] == 1 { (size * size * 4) as usize } else { 0 }];
+                p.read_exact(&mut data).ok()?;
+                (ok[0] == 1).then_some(Pixels { size, data })
+            });
+            out.send(Event::Icon(id, size, px));
+        }
+        if let Some(mut c) = child {
+            let _ = c.wait();
+        }
+        out.send(Event::IconsDone);
+    });
+}
+
+/// Startet ueber die Windows-Shell, genau wie ein Klick im Startmenue.
+pub fn launch(id: &str) {
+    unsafe {
+        // Die gestartete App darf sich in den Vordergrund holen.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    if let Ok(mut c) = helper(&["launch", id]) {
+        thread::spawn(move || c.wait());
+    }
+}
+
+fn open(id: &str) {
+    let file = target(id);
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let _ = ShellExecuteExW(&mut i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn finds_apps_and_icons() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let all = list().unwrap();
+        assert!(all.len() > 10);
+        let good = all.iter().take(20).filter(|a| icon(&a.0, 30).is_ok_and(|p| p.data.iter().any(|b| *b != 0))).count();
+        println!("{} Apps, {good} von 20 Symbolen", all.len());
+        assert!(good >= 15);
+    }
+}

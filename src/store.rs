@@ -1,0 +1,19 @@
+//! Dateien unter %APPDATA%\Husch. Nur hier liegen persoenliche Daten.
+use std::{fs, path::PathBuf};
+
+fn path(name: &str) -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("Husch");
+    fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(name))
+}
+
+pub fn load(name: &str) -> String {
+    path(name).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default()
+}
+
+/// Erst daneben schreiben, dann austauschen: bei Stromausfall bleibt die alte Datei heil.
+pub fn save(name: &str, text: &str) -> bool {
+    let Some(p) = path(name) else { return false };
+    let tmp = p.with_extension("tmp");
+    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &p)).is_ok()
+}

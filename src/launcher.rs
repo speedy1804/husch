@@ -1,14 +1,16 @@
 //! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
 use crate::{
+    apps::Pixels,
+    commands::Cmd,
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, ease_at, rect},
     theme::Theme,
 };
-use std::time::Instant;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
 use windows::{
     Win32::{
         Foundation::*,
-        Graphics::{DirectComposition::*, DirectWrite::*, Dwm::*, Gdi::*},
+        Graphics::{Direct2D::{Common::*, *}, DirectComposition::*, DirectWrite::*, Dwm::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
         UI::{
             Controls::MARGINS,
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -35,16 +37,17 @@ const MOVE_S: f32 = 0.12;
 pub const T_BLINK: usize = 1;
 pub const T_HIDE: usize = 2;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Action {
-    Quit,
+    App(Rc<str>),
+    Cmd(Cmd),
 }
 
 pub struct Item {
     pub section: &'static str,
-    pub title: String,
+    pub title: Rc<str>,
     pub kind: &'static str,
-    /// Zeichen aus der Windows-Symbolschrift "Segoe Fluent Icons".
+    /// Zeichen aus "Segoe Fluent Icons"; bei Apps Platzhalter, bis das Symbol da ist.
     pub glyph: char,
     pub action: Action,
 }
@@ -89,6 +92,13 @@ pub struct Launcher {
     caret_on: bool,
     text_x: f32,
     mouse: (i32, i32),
+    icons: RefCell<HashMap<Rc<str>, Icon>>,
+}
+
+enum Icon {
+    Raw(Pixels),
+    Ready(ID2D1Bitmap),
+    Missing,
 }
 
 pub fn attr<T>(hwnd: HWND, a: DWMWINDOWATTRIBUTE, v: T) {
@@ -154,6 +164,7 @@ impl Launcher {
                 caret_on: true,
                 text_x: 0.0,
                 mouse: (0, 0),
+                icons: RefCell::default(),
             };
             l.set_theme(theme)?;
             Ok(l)
@@ -203,8 +214,13 @@ impl Launcher {
         })
     }
 
-    pub fn set_items(&mut self, items: Vec<Item>) -> Result<()> {
+    /// `keep`: Auswahl behalten, weil sich nur die App-Liste im Hintergrund erneuert hat.
+    pub fn set_items(&mut self, items: Vec<Item>, keep: bool) -> Result<()> {
+        let old = if keep { self.selected() } else { None };
         self.items = items;
+        if let Some(i) = old.and_then(|o| self.items.iter().position(|i| i.action == o)) {
+            return self.select(i, false);
+        }
         self.sel = 0;
         self.scroll = 0.0;
         self.place_mark(false)?;
@@ -212,7 +228,28 @@ impl Launcher {
     }
 
     pub fn selected(&self) -> Option<Action> {
-        self.items.get(self.sel).map(|i| i.action)
+        self.items.get(self.sel).map(|i| i.action.clone())
+    }
+
+    fn icon_size(&self) -> u32 {
+        self.px(24.0) as u32
+    }
+
+    /// Apps der aktuellen Liste, deren Symbol noch fehlt.
+    pub fn missing_icons(&self) -> (Vec<String>, u32) {
+        let have = self.icons.borrow();
+        let ids = self.items.iter().filter_map(|i| match &i.action {
+            Action::App(id) if !have.contains_key(id) => Some(id.to_string()),
+            _ => None,
+        });
+        (ids.collect(), self.icon_size())
+    }
+
+    pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
+        // Inzwischen auf einem Monitor mit anderer Skalierung: verwerfen.
+        if size == self.icon_size() {
+            self.icons.borrow_mut().insert(id.into(), px.map_or(Icon::Missing, Icon::Raw));
+        }
     }
 
     /// y-Position jeder Zeile im ungescrollten Inhalt; `head` = davor steht ein Abschnittstitel.
@@ -289,6 +326,7 @@ impl Launcher {
         let (a, b) = query.selection();
 
         let (items, scroll, caret, hint) = (&self.items, self.scroll, self.caret_on, &self.hint);
+        let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text("\u{E721}", &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
             c.clip(field, || {
@@ -316,8 +354,10 @@ impl Launcher {
                     if *head {
                         c.text(it.section, &f.head, rect(20.0, y - HEAD, W - 20.0, y), t.text2());
                     }
-                    let mut b = [0u8; 4];
-                    c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
+                    if !draw_icon(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
+                        let mut b = [0u8; 4];
+                        c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
+                    }
                     let kw = g.width(it.kind, &f.small);
                     c.text(&it.title, &f.body, rect(56.0, y, W - 40.0 - kw, y + ROW), t.text());
                     c.text(it.kind, &f.small, rect(W - 22.0 - kw, y, W, y + ROW), t.text2());
@@ -365,6 +405,7 @@ impl Launcher {
             let scale = dx as f32 / 96.0;
             if scale != self.scale {
                 self.scale = scale;
+                self.icons.borrow_mut().clear();
                 self.paint_static()?;
             }
             self.caret_on = true;
@@ -543,9 +584,35 @@ impl Launcher {
     }
 }
 
-fn premul(mut c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+fn premul(mut c: D2D1_COLOR_F) -> D2D1_COLOR_F {
     c.r *= c.a;
     c.g *= c.a;
     c.b *= c.a;
     c
+}
+
+/// Zeichnet das Symbol, falls es schon geladen ist.
+fn draw_icon(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
+    let Action::App(id) = a else { return false };
+    let mut map = icons.borrow_mut();
+    let Some(e) = map.get_mut(id) else { return false };
+    if let Icon::Raw(p) = e {
+        let prop = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let size = D2D_SIZE_U { width: p.size, height: p.size };
+        let b = unsafe {
+            let dc: &ID2D1RenderTarget = c.dc;
+            dc.CreateBitmap(size, Some(p.data.as_ptr() as _), p.size * 4, &prop)
+        };
+        *e = b.map_or(Icon::Missing, Icon::Ready);
+    }
+    let Icon::Ready(b) = e else { return false };
+    unsafe {
+        let dc: &ID2D1RenderTarget = c.dc;
+        dc.DrawBitmap(&*b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+    }
+    true
 }
