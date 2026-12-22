@@ -16,6 +16,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
   „Aktuellen Standort verwenden“ (auch in den Einstellungen) fragt einmalig den Standortdienst von Windows
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
+- Transparenz des Suchfensters von 0 bis 100 %, als Befehl „Transparenz“ (mit Vorschau beim Durchgehen) oder als Regler in den Einstellungen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
 - Seiten der Windows-Einstellungen direkt öffnen, etwa „Bluetooth“, „Bildschirm“ oder „Standardbrowser“
 - Systembefehle: Sperren, Energie sparen, Ruhezustand, Neu starten, Herunterfahren, Abmelden, Papierkorb leeren,

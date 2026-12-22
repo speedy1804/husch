@@ -216,6 +216,12 @@ impl App {
             }
             return self.ui.set_items(items, keep);
         }
+        if self.ui.sheer {
+            let items = self.glass_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            // Ohne Eingabe steht die Auswahl auf der geltenden Stufe, sonst zeigte die Vorschau eine andere.
+            return if keep || !q.trim().is_empty() { Ok(()) } else { self.ui.choose(&Action::Glass(Some(self.cfg.glass))) };
+        }
         if let Some(rest) = self.cfg.file_search(&q) {
             return self.enter_files(rest);
         }
@@ -251,6 +257,7 @@ impl App {
                 Auto::Sun => "Sonnenauf- und -untergang",
             }
             .into(),
+            Cmd::Glass => format!("{} %", self.cfg.glass),
             Cmd::Clips if !self.cfg.clips => "Aus".into(),
             Cmd::Clips if self.cfg.clip_key != (0, 0) => hotkey_name(self.cfg.clip_key),
             _ => String::new(),
@@ -374,6 +381,7 @@ impl App {
 
     /// Bestellt die Vorschau zum ausgewaehlten Bild, falls sie noch fehlt.
     fn look(&mut self) {
+        self.tint();
         if let Some((name, w, h)) = self.ui.want_view() {
             apps::view_picture(self.out.clone(), &name, w, h);
         }
@@ -668,6 +676,48 @@ impl App {
         self.ui.slide_page(true)
     }
 
+    /// Zeilen der Seite "Transparenz". Eine getippte Zahl ist selbst eine Stufe.
+    fn glass_page(&self, q: &str) -> Vec<Item> {
+        let now = self.cfg.glass;
+        let row = |title: &str, g: u32| {
+            let glyph = if g == 0 { '\u{E73B}' } else { '\u{E790}' };
+            let kind = if g == now { "✓  Aktiv" } else { "" };
+            Item { kind, ..simple("Transparenz des Suchfensters", title, &format!("{g} %"), glyph, Action::Glass(Some(g))) }
+        };
+        if let Some(g) = config::parse_glass(q) {
+            return vec![row("Eigener Wert", g)];
+        }
+        let mut steps = vec![(0, "Undurchsichtig"), (25, "Wenig"), (50, "Standard"), (75, "Viel"), (100, "Maximal")];
+        if steps.iter().all(|s| s.0 != now) {
+            steps.push((now, "Eigener Wert"));
+            steps.sort();
+        }
+        let manage = simple("Verwalten", "In den Einstellungen einstellen", "", '\u{E713}', Action::Glass(None));
+        let mut items: Vec<Item> = steps.into_iter().map(|(g, t)| row(t, g)).chain([manage]).collect();
+        items.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        items
+    }
+
+    fn enter_glass(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.sheer = true;
+        self.ui.edit.set("");
+        if !self.ui.theme().transparency {
+            self.ui.flash = Some("Transparenzeffekte sind in Windows ausgeschaltet");
+        }
+        self.search(false)?;
+        self.ui.slide_page(true)
+    }
+
+    /// Auf der Seite "Transparenz" zeigt das Fenster gleich die ausgewaehlte Stufe, sonst die gespeicherte.
+    fn tint(&mut self) {
+        let glass = match self.ui.selected() {
+            Some(Action::Glass(Some(g))) if self.ui.visible && self.ui.sheer => g,
+            _ => self.cfg.glass,
+        };
+        let _ = self.ui.set_glass(glass);
+    }
+
     /// Aendert den Plan vom Untermenue aus. Ein offenes Einstellungsfenster hat eine
     /// eigene Kopie: erst dessen Eingaben sichern, danach zeigt es den neuen Stand.
     fn change(&mut self, f: impl FnOnce(&mut Config)) -> Result<()> {
@@ -763,7 +813,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => return None,
         })
     }
 
@@ -993,6 +1043,7 @@ impl App {
 
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.auto = false;
+        self.ui.sheer = false;
         self.ui.files = true;
         self.ui.edit.set(text);
         self.files.open();
@@ -1031,6 +1082,7 @@ impl App {
             self.hotkey();
         }
         self.ui.auto = false;
+        self.ui.sheer = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
             self.later = None;
@@ -1133,6 +1185,7 @@ impl App {
         (self.ui.compact, self.ui.favorites) = (self.cfg.compact, self.cfg.favorites);
         self.ui.file_keys = self.file_keys();
         self.search(resume)?;
+        self.tint();
         self.ui.show()?;
         self.load_icons();
         self.look();
@@ -1297,6 +1350,19 @@ impl App {
                     self.usage.add("husch:auto-dark");
                     return self.enter_auto();
                 }
+                if a == Action::Cmd(Cmd::Glass) {
+                    self.usage.add("husch:glass");
+                    return self.enter_glass();
+                }
+                if let Action::Glass(g) = a {
+                    if let Some(g) = g {
+                        return self.change(|c| c.glass = g);
+                    }
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    self.open_settings(Some(Tab::View));
+                    return Ok(());
+                }
                 if let Action::Cmd(Cmd::Sys(s)) = a {
                     if let Some(q) = s.question() {
                         return self.ask(Yes::Sys(s), q);
@@ -1365,7 +1431,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Reindex | Cmd::AutoDark | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
+            Cmd::Files | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1584,6 +1650,7 @@ impl App {
                 if force {
                     let _ = self.tick(true);
                 }
+                self.tint();
                 // Steht das Suchfenster noch offen, soll es denselben Stand zeigen.
                 if self.ui.visible && !self.ui.files {
                     let _ = self.search(true);
@@ -1794,7 +1861,7 @@ fn rebuild(hwnd: HWND) {
     let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
-    match Launcher::new(hwnd, Theme::read()) {
+    match Launcher::new(hwnd, Theme::read(), cfg.glass) {
         Ok(mut ui) => {
             ui.hint = hint;
             let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later };
@@ -1959,11 +2026,11 @@ fn run() -> Result<()> {
             Some(inst),
             None,
         )?;
-        let ui = Launcher::new(hwnd, Theme::read())?;
+        let cfg = Config::load();
+        let ui = Launcher::new(hwnd, Theme::read(), cfg.glass)?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
         let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };
-        let cfg = Config::load();
         let app = App {
             ui,
             taskbar_created,

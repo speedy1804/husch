@@ -29,6 +29,8 @@ pub struct Config {
     pub compact: bool,
     /// Angepinntes dann als Symbole im Suchfeld
     pub favorites: bool,
+    /// Transparenz des Suchfensters in Prozent, 0 = deckend
+    pub glass: u32,
     /// Kuerzel, das im Suchfeld die Dateisuche oeffnet
     pub file_key: String,
     /// Sofort oeffnen statt erst nach der Leertaste
@@ -61,6 +63,7 @@ impl Default for Config {
             percent: 90,
             compact: false,
             favorites: true,
+            glass: 50,
             file_key: "'".into(),
             file_now: false,
             resume: 60,
@@ -103,6 +106,10 @@ pub fn valid_hotkey((m, vk): (u32, u32)) -> bool {
 
 pub fn parse_resume(s: &str) -> Option<u32> {
     s.trim().parse().ok().filter(|s| *s <= 120)
+}
+
+pub fn parse_glass(s: &str) -> Option<u32> {
+    s.trim().trim_end_matches('%').trim_end().parse().ok().filter(|p| *p <= 100)
 }
 
 pub fn parse_days(s: &str) -> Option<u32> {
@@ -156,6 +163,7 @@ impl Config {
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
+                "glass" => c.glass = parse_glass(v).unwrap_or(c.glass),
                 "file_key" if valid_key(v) => c.file_key = v.into(),
                 "file_now" => c.file_now = v == "1",
                 "resume" => c.resume = parse_resume(v).unwrap_or(c.resume),
@@ -191,8 +199,8 @@ impl Config {
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\n{snippets}",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\n{snippets}",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1
         )
@@ -298,6 +306,7 @@ mod tests {
             hotkey: (3, 0x43),
             compact: true,
             favorites: false,
+            glass: 0,
             file_key: "=ß".into(),
             file_now: true,
             resume: 0,
@@ -312,10 +321,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);
-        let d = Config::parse("percent=900\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
+        let d = Config::parse("percent=900\nglass=101\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
         assert_eq!(d, Config::default());
         assert_eq!(parse_coord("48,137", 90.0), Some(48.137));
         assert_eq!(parse_coord("NaN", 90.0), None);
         assert_eq!(parse_time("7:05"), Some(425));
+        assert_eq!((parse_glass("30 %"), parse_glass("100"), parse_glass("101"), parse_glass("-1")), (Some(30), Some(100), None, None));
     }
 }

@@ -59,6 +59,8 @@ pub enum Action {
     /// Pfad und Schluessel fuer das Symbol; gleiche Dateiarten teilen sich eins
     File(Rc<str>, Rc<str>),
     Plan(Plan),
+    /// Transparenz in Prozent; `None` = in den Einstellungen einstellen
+    Glass(Option<u32>),
     /// Textbaustein: Text und Kennung
     Snippet(Rc<str>, Rc<str>),
     /// Antwort auf eine Rueckfrage; `None` = abbrechen
@@ -200,6 +202,8 @@ pub struct Launcher {
     pub file_keys: String,
     fonts: Fonts,
     theme: Theme,
+    /// Gerade gezeigte Transparenz in Prozent
+    glass: u32,
     scale: f32,
     items: Vec<Item>,
     sel: usize,
@@ -219,6 +223,8 @@ pub struct Launcher {
     pub files: bool,
     /// Untermenue "Auto Dark Mode"
     pub auto: bool,
+    /// Seite "Transparenz"
+    pub sheer: bool,
     /// Seite "Textbausteine"
     pub texts: bool,
     /// Seite "Zwischenablage-Verlauf"
@@ -269,7 +275,7 @@ fn down(k: VIRTUAL_KEY) -> bool {
 }
 
 impl Launcher {
-    pub fn new(hwnd: HWND, theme: Theme) -> Result<Self> {
+    pub fn new(hwnd: HWND, theme: Theme, glass: u32) -> Result<Self> {
         let gfx = Gfx::new()?;
         let (text, disp, ico) =
             (w!("Segoe UI Variable Text"), w!("Segoe UI Variable Display"), w!("Segoe Fluent Icons"));
@@ -320,6 +326,7 @@ impl Launcher {
                 file_keys: String::new(),
                 fonts,
                 theme,
+                glass,
                 scale: 1.0,
                 items: Vec::new(),
                 sel: 0,
@@ -332,6 +339,7 @@ impl Launcher {
                 list,
                 files: false,
                 auto: false,
+                sheer: false,
                 ask: None,
                 texts: false,
                 clips: false,
@@ -383,12 +391,22 @@ impl Launcher {
         self.paint()
     }
 
-    /// Hintergrund und Auswahlbalken aendern sich nur mit Theme oder Skalierung.
+    /// Nur der Hintergrund aendert sich, Text und Liste bleiben stehen.
+    pub fn set_glass(&mut self, glass: u32) -> Result<()> {
+        if self.glass == glass {
+            return Ok(());
+        }
+        self.glass = glass;
+        self.paint_static()?;
+        self.gfx.commit()
+    }
+
+    /// Hintergrund und Auswahlbalken aendern sich nur mit Theme, Transparenz oder Skalierung.
     fn paint_static(&mut self) -> Result<()> {
-        let (t, s) = (self.theme, self.scale);
+        let (t, s, glass) = (self.theme, self.scale, self.glass);
         self.back.draw(&self.gfx, 8, 8, 1.0, |c| {
             // Clear rechnet die Deckkraft selbst ein, die Farbe darf es nicht schon sein.
-            unsafe { c.dc.Clear(Some(&t.back())) };
+            unsafe { c.dc.Clear(Some(&t.back(glass))) };
             Ok(())
         })?;
         let (w, h) = (self.px(W), self.px(H));
@@ -414,7 +432,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.texts || self.clips || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.texts || self.clips || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -699,6 +717,7 @@ impl Launcher {
             Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
             Some(Action::Log(Log::Switch | Log::Wipe)) => "Auswählen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
+            Some(Action::Glass(Some(_))) => "Übernehmen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
             Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
             Some(Action::Sure(_)) => "Auswählen",
@@ -735,7 +754,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add("Nur kopieren", "Strg+↵", Next::CopyClip);
@@ -865,7 +884,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -902,7 +921,7 @@ impl Launcher {
         let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());

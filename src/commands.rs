@@ -8,6 +8,8 @@ pub enum Cmd {
     AlmostMax,
     ToggleTheme,
     AutoDark,
+    /// Seite mit der Transparenz des Suchfensters
+    Glass,
     Files,
     /// Datei-Index neu aufbauen
     Reindex,
@@ -76,6 +78,14 @@ pub const ALL: &[Command] = &[
         names: &["Automatischer Dark Mode"],
         words: "zeitplan schedule sonne sunrise sunset uhrzeit wallpaper hintergrundbild automatisch dunkel hell",
         glyph: '\u{E706}',
+    },
+    Command {
+        cmd: Cmd::Glass,
+        id: "husch:glass",
+        title: "Transparenz",
+        names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
+        words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
+        glyph: '\u{E790}',
     },
     Command {
         cmd: Cmd::Files,
@@ -261,6 +271,10 @@ mod tests {
             ("auto dark", Cmd::AutoDark),
             ("auto", Cmd::AutoDark),
             ("sunset", Cmd::AutoDark),
+            ("transparenz", Cmd::Glass),
+            ("transp", Cmd::Glass),
+            ("durchsichtig", Cmd::Glass),
+            ("opacity", Cmd::Glass),
             ("toggle", Cmd::ToggleTheme),
             ("dark", Cmd::ToggleTheme),
             ("settings", Cmd::Settings),

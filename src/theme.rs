@@ -1,4 +1,5 @@
 //! Farben und Anzeige-Einstellungen, wie Windows sie vorgibt.
+use crate::anim::mix;
 use windows::{
     Win32::{
         Foundation::*,
@@ -102,13 +103,21 @@ impl Theme {
     pub fn panel(&self) -> D2D1_COLOR_F {
         self.pick(rgba(0x2C2C2E, 1.0), rgba(0xFBFBFC, 1.0))
     }
-    /// Hintergrund: mit Acrylic nur ein Hauch fuer mehr Kontrast, sonst deckend.
-    pub fn back(&self) -> D2D1_COLOR_F {
-        if self.transparency {
-            self.pick(rgba(0x0A0A0A, 0.35), rgba(0xF9F9F9, 0.82))
-        } else {
-            self.pick(rgba(0x262626, 1.0), rgba(0xF6F6F6, 1.0))
+    /// Hintergrund ueber dem Acrylic von Windows. `glass` in Prozent: 0 = deckend, 50 = ein
+    /// Hauch Farbe fuer mehr Kontrast, 100 = nur noch das Acrylic selbst.
+    pub fn back(&self, glass: u32) -> D2D1_COLOR_F {
+        let solid = self.pick(rgba(0x262626, 1.0), rgba(0xF6F6F6, 1.0));
+        if !self.transparency {
+            return solid;
         }
+        let tint = self.pick(rgba(0x0A0A0A, 0.35), rgba(0xF9F9F9, 0.82));
+        let g = glass.min(100) as f32 / 50.0;
+        if g >= 1.0 {
+            return D2D1_COLOR_F { a: tint.a * (2.0 - g), ..tint };
+        }
+        // Zwischen den fertigen Bildern ueberblenden, sonst waere die Mitte dunkler als beide Enden.
+        let a = 1.0 - g + g * tint.a;
+        D2D1_COLOR_F { a, ..mix(solid, tint, g * tint.a / a) }
     }
 }
 
@@ -151,4 +160,19 @@ pub fn switch(dark: bool, wallpaper: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn glass_steps() {
+        for dark in [true, false] {
+            let t = Theme { dark, transparency: true, animations: true, accent: rgba(0, 1.0) };
+            let a: Vec<f32> = (0..=100).map(|g| t.back(g).a).collect();
+            assert!(a[0] == 1.0 && a[100] == 0.0 && a.windows(2).all(|w| w[1] < w[0]), "{a:?}");
+            assert_eq!(a[50], if dark { 0.35 } else { 0.82 });
+            assert_eq!(Theme { transparency: false, ..t }.back(100).a, 1.0);
+        }
+    }
 }

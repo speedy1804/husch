@@ -162,7 +162,7 @@ impl Menu {
         let (body, small, icon, hotkey) = (&self.body, &self.small, &self.icon, &self.hotkey);
         self.layer.draw(&self.gfx, w, h, self.scale, |c: &Canvas| {
             if !t.transparency {
-                c.fill(rect(0.0, 0.0, W, H), 0.0, t.back());
+                c.fill(rect(0.0, 0.0, W, H), 0.0, t.back(0));
             }
             for (i, (e, glyph, name)) in ENTRIES.iter().enumerate() {
                 let y = top(i);

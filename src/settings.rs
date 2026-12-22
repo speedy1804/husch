@@ -24,7 +24,7 @@ use windows::{
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
 const W: f32 = 720.0;
-const H: f32 = 380.0;
+const H: f32 = 436.0;
 const M: f32 = 24.0;
 /// Leiste mit den Kategorien, darunter beginnen die Zeilen.
 const BAR: f32 = 74.0;
@@ -35,7 +35,7 @@ const STEP: f32 = ROW + 6.0;
 const MODE_H: f32 = 110.0;
 const TAB_W: f32 = 104.0;
 /// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
-const SHOWN: usize = 6;
+const SHOWN: usize = 7;
 const T_TOP: f32 = 106.0;
 const T_STEP: f32 = 38.0;
 const FAST: f32 = 0.12;
@@ -72,6 +72,8 @@ enum Ctl {
     /// Fenstermodus, `true` = kompakt
     Mode(bool),
     Favorites,
+    /// Regler fuer die Transparenz des Suchfensters
+    Glass,
     FileKey,
     /// Dateisuche sofort oder erst nach der Leertaste
     FileNow,
@@ -104,7 +106,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 56;
+    const COUNT: usize = 61;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -124,17 +126,18 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
-            Ctl::Latest => 50,
-            Ctl::Name(r) => 25 + r as usize * 4,
-            Ctl::Text(r) => 26 + r as usize * 4,
-            Ctl::Key(r) => 27 + r as usize * 4,
-            Ctl::Drop(r) => 28 + r as usize * 4,
-            Ctl::New => 49,
-            Ctl::ClipsOn => 51,
-            Ctl::ClipKey => 52,
-            Ctl::ClipDays => 53,
-            Ctl::Wipe => 54,
-            Ctl::Reindex => 55,
+            Ctl::Latest => 26,
+            Ctl::Name(r) => 33 + r as usize * 4,
+            Ctl::Text(r) => 34 + r as usize * 4,
+            Ctl::Key(r) => 35 + r as usize * 4,
+            Ctl::Drop(r) => 36 + r as usize * 4,
+            Ctl::New => 25,
+            Ctl::ClipsOn => 27,
+            Ctl::ClipKey => 28,
+            Ctl::ClipDays => 29,
+            Ctl::Wipe => 30,
+            Ctl::Reindex => 31,
+            Ctl::Glass => 32,
         }
     }
 
@@ -307,6 +310,17 @@ pub fn unfit((m, vk): (u32, u32)) -> Option<&'static str> {
     }
     let sign = m & 0b1011 == 3 && altgr(m & 4 != 0, vk).is_some();
     sign.then_some("Damit schreibt deine Tastatur ein Zeichen wie € oder @. Bitte andere Tasten.")
+}
+
+/// Schiene des Reglers: linke Kante und Laenge, rechts daneben steht der Wert.
+fn track(r: &D2D_RECT_F) -> (f32, f32) {
+    (r.left + 10.0, r.right - r.left - 66.0)
+}
+
+/// Transparenz an einer Stelle des Reglers, in Schritten von 5
+fn glass_at(r: &D2D_RECT_F, x: f32) -> u32 {
+    let (left, len) = track(r);
+    (((x - left) / len).clamp(0.0, 1.0) * 20.0).round() as u32 * 5
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -662,7 +676,8 @@ impl Settings {
                     (Ctl::Mode(true), rect(r - 210.0, TOP + 10.0, r - 112.0, TOP + 100.0)),
                     (Ctl::Mode(false), rect(r - 98.0, TOP + 10.0, r, TOP + 100.0)),
                     switch(Ctl::Favorites, below),
-                    wide(Ctl::Resume, below + STEP, 64.0, 0.0),
+                    wide(Ctl::Glass, below + STEP, 208.0, 0.0),
+                    wide(Ctl::Resume, below + 2.0 * STEP, 64.0, 0.0),
                 ]
             }
             Tab::Texts => {
@@ -848,7 +863,9 @@ impl Settings {
                     c.alpha.set(0.4 + 0.6 * mode);
                     row(y, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
                     c.alpha.set(1.0);
-                    row(y + STEP, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
+                    let sub = if t.transparency { "Wie weit der Hintergrund durchscheint" } else { "In Windows sind Transparenzeffekte ausgeschaltet" };
+                    row(y + STEP, "Transparenz des Suchfensters", sub);
+                    row(y + 2.0 * STEP, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
                 }
                 Tab::Files => {
                     row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
@@ -952,8 +969,10 @@ impl Settings {
                         c.gradient(img, 5.0, &bg);
                         let h = if *compact { 8.0 } else { 34.0 };
                         let top = img.top + if *compact { 25.0 } else { 12.0 };
+                        // Die kleinen Fenster zeigen die eingestellte Transparenz.
+                        let see = cfg.glass as f32 / 100.0;
                         let win = rect(img.left + 20.0, top, img.right - 20.0, top + h);
-                        c.fill(win, 2.0, if t.dark { rgba(0x101010, 0.75) } else { rgba(0xFFFFFF, 0.85) });
+                        c.fill(win, 2.0, if t.dark { rgba(0x101010, 1.0 - 0.5 * see) } else { rgba(0xFFFFFF, 1.0 - 0.3 * see) });
                         c.fill(rect(win.left + 3.0, top + 3.0, win.left + 5.0, top + 5.0), 1.0, t.text2());
                         if !*compact {
                             c.fill(rect(win.left, top + 8.0, win.right, top + 8.5), 0.0, t.text3());
@@ -967,6 +986,17 @@ impl Settings {
                         let hl = t.select();
                         c.fill(pill, 4.0, D2D1_COLOR_F { a: hl.a * on.max(0.4 * hov[i]), ..hl });
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
+                    }
+                    Ctl::Glass => {
+                        let (left, len) = track(r);
+                        let (x, y) = (left + len * cfg.glass as f32 / 100.0, (r.top + r.bottom) / 2.0);
+                        c.fill(rect(left, y - 2.0, left + len, y + 2.0), 2.0, t.text3());
+                        c.fill(rect(left, y - 2.0, x, y + 2.0), 2.0, t.accent);
+                        let dot = |half: f32, col| c.fill(rect(x - half, y - half, x + half, y + half), half, col);
+                        dot(10.5, border);
+                        dot(10.0, if t.dark { rgba(0x454545, 1.0) } else { rgba(0xFFFFFF, 1.0) });
+                        dot(5.0 + 1.5 * hov[i] * (1.0 - prs[i]), t.accent);
+                        c.text(&format!("{} %", cfg.glass), center, rect(r.right - 48.0, r.top, r.right, r.bottom), t.text());
                     }
                     Ctl::Wipe => {
                         button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
@@ -1313,8 +1343,18 @@ impl Settings {
         self.controls().into_iter().find(|(_, r)| inside(r, x, y))
     }
 
+    /// Stellt den Regler auf die Stelle unter der Maus. Gespeichert wird beim Loslassen.
+    fn slide(&mut self, x: i32) -> bool {
+        let Some((_, r)) = self.controls().into_iter().find(|c| c.0 == Ctl::Glass) else { return false };
+        let new = glass_at(&r, x as f32 / self.scale);
+        std::mem::replace(&mut self.cfg.glass, new) != new
+    }
+
     /// Mausbewegung, `None` = Maus hat das Fenster verlassen. Liefert, ob neu gezeichnet werden muss.
     pub fn mouse(&mut self, at: Option<(i32, i32)>) -> bool {
+        if let (Some((x, _)), Some(Ctl::Glass)) = (at, self.pressed) {
+            return self.slide(x);
+        }
         // Text markieren, solange die Taste gehalten wird
         if let (Some((x, _)), Some(c)) = (at, self.pressed)
             && let Some(i) = self.caret_at(c, x)
@@ -1427,6 +1467,9 @@ impl Settings {
         let caret = hit.and_then(|c| self.caret_at(c, x));
         let moved = if hit != self.focus { self.move_focus(hit) } else { Reply::None };
         self.pressed = hit;
+        if hit == Some(Ctl::Glass) {
+            self.slide(x);
+        }
         if let Some(c) = hit {
             let f = self.secs(FAST);
             self.a_press[c.index()].go(1.0, f);
@@ -1453,6 +1496,9 @@ impl Settings {
         unsafe {
             let _ = ReleaseCapture();
         }
+        if c == Ctl::Glass {
+            return Reply::Changed;
+        }
         match self.at(x, y) {
             Some((k, r)) if k == c => {
                 if c == Ctl::Auto {
@@ -1469,6 +1515,9 @@ impl Settings {
         if let Some(c) = self.pressed.take() {
             let f = self.secs(FAST);
             self.a_press[c.index()].go(0.0, f);
+            if c == Ctl::Glass {
+                return Reply::Changed;
+            }
         }
         Reply::None
     }
@@ -1615,6 +1664,18 @@ impl Settings {
             let n = if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) };
             return self.set_auto(all[n]);
         }
+        if f == Ctl::Glass {
+            let g = self.cfg.glass;
+            let new = match vk {
+                VK_LEFT => g.saturating_sub(5),
+                VK_RIGHT => (g + 5).min(100),
+                VK_HOME => 0,
+                VK_END => 100,
+                _ => return Reply::None,
+            };
+            self.cfg.glass = new;
+            return if new != g { Reply::Changed } else { Reply::None };
+        }
         let Some(e) = self.field(f) else {
             return if vk == VK_SPACE { self.activate(f) } else { Reply::None };
         };
@@ -1659,6 +1720,12 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!((seen.len(), seen.last()), (n, Some(&(Ctl::COUNT - 1))));
+    }
+    #[test]
+    fn slider() {
+        let r = Settings::places(Tab::View, 1.0).into_iter().find(|c| c.0 == Ctl::Glass).unwrap().1;
+        let (left, len) = track(&r);
+        assert_eq!([-50.0, 0.0, len * 0.26, len / 2.0, len, len + 90.0].map(|x| glass_at(&r, left + x)), [0, 0, 25, 50, 100, 100]);
     }
     #[test]
     fn unfit_hotkeys() {
