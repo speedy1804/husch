@@ -11,6 +11,8 @@ pub enum Cmd {
     /// Seite mit der Transparenz des Suchfensters
     Glass,
     Files,
+    /// Seite mit allen Spielen
+    Games,
     /// Datei-Index neu aufbauen
     Reindex,
     /// Seite mit allen Textbausteinen
@@ -86,6 +88,14 @@ pub const ALL: &[Command] = &[
         names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
         words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
         glyph: '\u{E790}',
+    },
+    Command {
+        cmd: Cmd::Games,
+        id: "husch:games",
+        title: "Spiele",
+        names: &["Games", "Game Launcher", "Search Games", "Spielebibliothek"],
+        words: "steam epic gog ubisoft ea riot rockstar xbox gaming zocken bibliothek library",
+        glyph: '\u{E7FC}',
     },
     Command {
         cmd: Cmd::Files,
@@ -271,6 +281,9 @@ mod tests {
             ("auto dark", Cmd::AutoDark),
             ("auto", Cmd::AutoDark),
             ("sunset", Cmd::AutoDark),
+            ("spiele", Cmd::Games),
+            ("games", Cmd::Games),
+            ("game launcher", Cmd::Games),
             ("transparenz", Cmd::Glass),
             ("transp", Cmd::Glass),
             ("durchsichtig", Cmd::Glass),

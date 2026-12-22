@@ -47,6 +47,9 @@ const P_W: f32 = 380.0;
 const P_ROW: f32 = 36.0;
 const P_PAD: f32 = 6.0;
 
+/// Bezeichnung in der rechten Spalte fuer alles, was als Spiel gilt
+pub const GAME: &str = "Spiel";
+
 pub const T_BLINK: usize = 1;
 pub const T_HIDE: usize = 2;
 
@@ -70,6 +73,15 @@ pub enum Action {
     /// Nummer, Schluessel fuer das Symbol und bei Dateien der Pfad dazu
     Clip(u64, Rc<str>, Rc<str>),
     Log(Log),
+    Games(Games),
+}
+
+/// Zeilen unter den Spielen
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Games {
+    /// Datei aussuchen und als Spiel hinzufuegen
+    Add,
+    Manage,
 }
 
 /// Zeilen unter dem Zwischenablage-Verlauf
@@ -145,6 +157,8 @@ pub enum Next {
     CopyPath,
     /// Auswahl als Administrator starten
     Admin,
+    /// Auswahl als Spiel behandeln oder nicht mehr
+    Game,
     /// Dateisuche oeffnen
     Files,
     /// Hintergrundbild entfernen
@@ -229,6 +243,8 @@ pub struct Launcher {
     pub texts: bool,
     /// Seite "Zwischenablage-Verlauf"
     pub clips: bool,
+    /// Seite "Spiele"
+    pub games: bool,
     /// Textbaustein anlegen oder aendern: Hinweis im leeren Feld
     pub form: Option<&'static str>,
     /// Tastenkombination aufnehmen statt Text eingeben
@@ -343,6 +359,7 @@ impl Launcher {
                 ask: None,
                 texts: false,
                 clips: false,
+                games: false,
                 form: None,
                 record: false,
                 empty: "Keine Treffer",
@@ -432,7 +449,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.texts || self.clips || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -520,7 +537,7 @@ impl Launcher {
 
     /// Verschieben geht nur in der Ansicht ohne Suchtext, denn nur dort steht die eigene Reihenfolge.
     fn sortable(&self) -> bool {
-        self.edit.string().trim().is_empty() && self.items.get(self.sel).is_some_and(|i| i.pinned)
+        !self.sub() && self.edit.string().trim().is_empty() && self.items.get(self.sel).is_some_and(|i| i.pinned)
     }
 
     pub fn index(&self) -> usize {
@@ -717,6 +734,8 @@ impl Launcher {
             Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
             Some(Action::Log(Log::Switch | Log::Wipe)) => "Auswählen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
+            Some(Action::App(_)) if self.games => "Spielen",
+            Some(Action::Games(Games::Add)) => "Datei auswählen",
             Some(Action::Glass(Some(_))) => "Übernehmen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
             Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
@@ -747,6 +766,11 @@ impl Launcher {
             if program {
                 add("Als Administrator ausführen", "Strg+Umschalt+↵", Next::Admin);
             }
+            // Ordner sind keine Spiele, alles andere darf man selbst dazu erklaeren.
+            if matches!(&i.action, Action::App(_)) || matches!(&i.action, Action::File(_, k) if **k != *"F|:") {
+                let is = i.kind == GAME || self.games;
+                add(if is { "Nicht mehr als Spiel behandeln" } else { "Als Spiel behandeln" }, "Strg+G", Next::Game);
+            }
             match i.action {
                 Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
                 Action::App(_) | Action::Cmd(_) | Action::Snippet(..) => {
@@ -754,7 +778,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add("Nur kopieren", "Strg+↵", Next::CopyClip);
@@ -884,7 +908,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -921,7 +945,7 @@ impl Launcher {
         let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1181,7 +1205,7 @@ impl Launcher {
                     self.select(0, false)?;
                     return Ok(Next::Nothing);
                 }
-                VK_P if cmd => return Ok(Next::Nothing),
+                VK_P | VK_G if cmd => return Ok(Next::Nothing),
                 _ => {}
             }
         }
@@ -1225,6 +1249,7 @@ impl Launcher {
                 return Ok(Next::Search);
             }
             VK_P if cmd => return Ok(Next::Pin),
+            VK_G if cmd => return Ok(Next::Game),
             VK_V if cmd => {
                 self.edit.paste(self.hwnd);
                 return Ok(Next::Search);

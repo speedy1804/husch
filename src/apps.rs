@@ -3,7 +3,7 @@
 //! Dafuer startet Husch kurz sich selbst als Hilfsprozess (`--worker`). Windows
 //! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
 //! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
-use crate::{clips::{self, Fail, Kind}, pictures, search::normalize};
+use crate::{clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -26,7 +26,14 @@ pub struct App {
     pub id: Rc<str>,
     pub name: Rc<str>,
     pub key: Vec<char>,
+    /// Launcher, aus dem ein erkanntes Spiel stammt, sonst leer
+    pub source: Rc<str>,
+    /// Gehoert auf die Seite "Spiele"
+    pub game: bool,
 }
+
+/// Kennung, Name und Herkunft als Spiel, wie der Hilfsprozess sie meldet
+pub type Raw = (String, String, String);
 
 /// Rohbild eines Symbols: BGRA mit vormultipliziertem Alpha.
 pub struct Pixels {
@@ -35,7 +42,9 @@ pub struct Pixels {
 }
 
 pub enum Event {
-    Apps(Vec<(String, String)>),
+    Apps(Vec<Raw>),
+    /// Ausgesuchte Datei fuer ein Spiel, vom Suchfenster aus?
+    Game(bool, String),
     Icon(String, u32, Option<Pixels>),
     IconsDone,
     ThemeFailed,
@@ -88,9 +97,9 @@ pub fn worker(args: &[String]) {
     let mut out = std::io::stdout().lock();
     match args {
         [c] if c == "apps" => {
-            let all = list().unwrap_or_default();
+            let all = games::add_to(list().unwrap_or_default());
             let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-            let text: String = all.iter().map(|(id, n)| format!("{}\t{}\n", clean(id), clean(n))).collect();
+            let text: String = all.iter().map(|(id, n, s)| format!("{}\t{}\t{s}\n", clean(id), clean(n))).collect();
             let _ = out.write_all(text.as_bytes());
         }
         [c, size] if c == "icons" => {
@@ -129,8 +138,12 @@ pub fn worker(args: &[String]) {
                 Err(Fail::Missing) => std::process::exit(2),
             }
         }
-        [c, id] if c == "launch" => open(&target(id), None),
-        [c, id] if c == "admin" => admin(&target(id), None),
+        // Tests sollen keine Spiele starten.
+        [c, id] if c == "launch" && cfg!(feature = "dry") => {
+            let _ = crate::store::path("gestartet.txt").map(|p| std::fs::write(p, id));
+        }
+        [c, id] if c == "launch" => open(&target(id), folder(id)),
+        [c, id] if c == "admin" => admin(&target(id), folder(id)),
         [c, file] if c == "admin-file" => admin(&HSTRING::from(file), Path::new(file).parent()),
         [c, h, fit] if c == "fit"
             && !h.parse::<isize>().ok().zip(crate::window::Fit::parse(fit)).zip(fit_helper())
@@ -157,7 +170,7 @@ pub fn worker(args: &[String]) {
             && !crate::files::build(file, fast == "1") => {
                 std::process::exit(1);
             }
-        [c, owner] if matches!(c.as_str(), "pick" | "export" | "import") => {
+        [c, owner] if matches!(c.as_str(), "pick" | "export" | "import" | "game") => {
             if let Ok(p) = pick(c, HWND(owner.parse::<isize>().unwrap_or(0) as _)) {
                 let _ = out.write_all(p.as_bytes());
             }
@@ -227,22 +240,45 @@ pub fn scan(out: Out) {
     thread::spawn(move || {
         let text = helper(&["apps"]).and_then(|c| c.wait_with_output()).map(|o| o.stdout).unwrap_or_default();
         let text = String::from_utf8_lossy(&text);
-        let apps = text.lines().filter_map(|l| l.split_once('\t')).map(|(i, n)| (i.into(), n.into())).collect();
+        let apps = text.lines().filter_map(|l| {
+            let mut p = l.split('\t').map(String::from);
+            Some((p.next()?, p.next()?, p.next()?))
+        });
+        let apps = apps.collect();
         out.send(Event::Apps(apps));
     });
 }
 
-pub fn build(raw: Vec<(String, String)>) -> Vec<App> {
-    let mut v: Vec<App> = raw
-        .into_iter()
-        .map(|(id, name)| App { id: id.into(), key: normalize(&name), name: name.into() })
-        .collect();
+/// Sortierte Liste aller Apps, dazu die selbst hinzugefuegten Dateien.
+pub fn build(raw: &[Raw], marks: &Marks) -> Vec<App> {
+    let app = |id: &str, name: &str, source: &str| App {
+        game: marks.is(id, name, !source.is_empty()),
+        id: id.into(),
+        key: normalize(name),
+        name: name.into(),
+        source: source.into(),
+    };
+    let mut v: Vec<App> = raw.iter().map(|(id, name, source)| app(id, name, source)).collect();
+    for (id, name) in marks.files() {
+        // Steht dasselbe Programm schon im Startmenue, genuegt dieser Eintrag.
+        if !v.iter().any(|a| *a.id == *id || *a.name == *name) {
+            v.push(app(id, name, ""));
+        }
+    }
     v.sort_by(|a, b| a.key.cmp(&b.key));
     v
 }
 
 fn target(id: &str) -> HSTRING {
+    if let Some(t) = id.strip_prefix(OWN) {
+        return HSTRING::from(t);
+    }
     HSTRING::from(format!("shell:AppsFolder\\{id}"))
+}
+
+/// Ordner, in dem ein selbst gefundenes Programm starten soll
+fn folder(id: &str) -> Option<&Path> {
+    id.strip_prefix(OWN).filter(|t| !t.contains("://")).and_then(|t| Path::new(t).parent())
 }
 
 fn icon(id: &str, size: u32) -> Result<Pixels> {
@@ -252,6 +288,10 @@ fn icon(id: &str, size: u32) -> Result<Pixels> {
     // Symbole fuer Dateien: "F|Schluessel|Pfad"
     let name = match id.strip_prefix("F|").and_then(|f| f.split_once('|')) {
         Some((_, path)) => HSTRING::from(path),
+        None if id.starts_with(OWN) => {
+            let path = games::icon(&id[OWN.len()..]).filter(|p| !p.starts_with("\\\\"));
+            HSTRING::from(path.ok_or(E_FAIL)?)
+        }
         None => target(id),
     };
     unsafe {
@@ -365,6 +405,7 @@ fn pick(kind: &str, owner: HWND) -> Result<String> {
         let (title, name, spec) = match kind {
             "export" => (w!("Husch-Einstellungen exportieren"), w!("Husch-Einstellungen"), w!("*.ini")),
             "import" => (w!("Husch-Einstellungen importieren"), w!("Husch-Einstellungen"), w!("*.ini")),
+            "game" => (w!("Spiel auswählen"), w!("Programme und Verknüpfungen"), w!("*.exe;*.lnk;*.url;*.bat;*.cmd")),
             _ => (w!("Hintergrundbild auswählen"), w!("Bilder"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl")),
         };
         d.SetTitle(title)?;
@@ -372,6 +413,10 @@ fn pick(kind: &str, owner: HWND) -> Result<String> {
         if kind == "export" {
             d.SetFileName(w!("Husch-Einstellungen.ini"))?;
             d.SetDefaultExtension(w!("ini"))?;
+        }
+        if kind == "game" {
+            // Die Verknuepfung selbst nehmen, nicht ihr Ziel: darin stecken oft Startangaben.
+            d.SetOptions(d.GetOptions()? | FOS_NODEREFERENCELINKS)?;
         }
         d.Show(Some(if owner.is_invalid() { front() } else { owner }))?;
         Ok(take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
@@ -389,6 +434,17 @@ pub fn pick_wallpaper(out: Out, owner: HWND, dark: bool) {
             // Leer heisst abgebrochen, auch das will die App wissen.
             out.send(Event::Picked(dark, String::from_utf8_lossy(&o.stdout).into_owned()));
         }
+    });
+}
+
+pub fn pick_game(out: Out, owner: HWND, launcher: bool) {
+    let owner = (owner.0 as isize).to_string();
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    thread::spawn(move || {
+        let o = helper(&["game", &owner]).and_then(|c| c.wait_with_output()).map(|o| o.stdout).unwrap_or_default();
+        out.send(Event::Game(launcher, String::from_utf8_lossy(&o).into_owned()));
     });
 }
 

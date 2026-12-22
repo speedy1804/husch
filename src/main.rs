@@ -11,6 +11,7 @@ mod config;
 mod edit;
 mod gfx;
 mod files;
+mod games;
 mod index;
 mod launcher;
 mod menu;
@@ -32,7 +33,8 @@ mod window;
 use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
-use launcher::{Action, Item, Launcher, Log, Next, Plan, Texts, Yes};
+use games::{Marks, OWN};
+use launcher::{Action, GAME, Games, Item, Launcher, Log, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -70,14 +72,19 @@ const T_INDEX: usize = 11;
 const T_CLIP: usize = 12;
 const T_CLIP_SAVE: usize = 13;
 const HK_OPEN: i32 = 1;
-/// Zwischenablage-Verlauf, danach die Textbausteine in ihrer Reihenfolge
+/// Zwischenablage-Verlauf, Spiele, danach die Textbausteine in ihrer Reihenfolge
 const HK_CLIPS: i32 = 100;
-const HK_TEXT: i32 = HK_CLIPS + 1;
+const HK_GAMES: i32 = HK_CLIPS + 1;
+const HK_TEXT: i32 = HK_CLIPS + 2;
 
 struct App {
     ui: Launcher,
     taskbar_created: u32,
     apps: Vec<apps::App>,
+    /// Was der Hilfsprozess zuletzt gefunden hat, daraus entsteht `apps`
+    raw: Vec<apps::Raw>,
+    /// Selbst als Spiel markiert oder ausgeblendet
+    marks: Marks,
     usage: Usage,
     pins: Pins,
     out: apps::Out,
@@ -209,6 +216,12 @@ impl App {
             self.load_icons();
             return Ok(());
         }
+        if self.ui.games {
+            let items = self.game_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            self.load_icons();
+            return Ok(());
+        }
         if self.ui.auto {
             let mut items = self.plan();
             if !q.trim().is_empty() {
@@ -233,7 +246,8 @@ impl App {
 
     fn app_item(&self, a: &apps::App, section: &'static str) -> Item {
         let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
-        Item { section, title, sub: "".into(), kind: "App", glyph: '\u{ECAA}', action, pinned }
+        let kind = if a.game { GAME } else { "App" };
+        Item { section, title, sub: "".into(), kind, glyph: '\u{ECAA}', action, pinned }
     }
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
@@ -258,6 +272,7 @@ impl App {
             }
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
+            Cmd::Games if self.cfg.games_key != (0, 0) => hotkey_name(self.cfg.games_key),
             Cmd::Clips if !self.cfg.clips => "Aus".into(),
             Cmd::Clips if self.cfg.clip_key != (0, 0) => hotkey_name(self.cfg.clip_key),
             _ => String::new(),
@@ -345,6 +360,139 @@ impl App {
         self.search(false)?;
         self.back = true;
         self.open()
+    }
+
+    /// Zeilen der Seite "Spiele"
+    fn game_page(&self, q: &str) -> Vec<Item> {
+        let row = |a: &apps::App, section| {
+            let mut i = self.app_item(a, section);
+            // Hier ist alles ein Spiel, interessanter ist, woher es kommt.
+            i.kind = match &*a.source {
+                "" => "Markiert",
+                s => games::SOURCES.into_iter().find(|x| *x == s).unwrap_or(GAME),
+            };
+            i.glyph = '\u{E7FC}';
+            i
+        };
+        let all = self.apps.iter().filter(|a| a.game);
+        let add = simple("Verwalten", "Spiel hinzufügen", "Programm oder Verknüpfung aussuchen", '\u{E710}', Action::Games(Games::Add));
+        let manage = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Games(Games::Manage));
+        let mut items: Vec<Item> = if q.is_empty() {
+            let mut top: Vec<_> = all.clone().map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
+            top.sort_by(|a, b| b.0.total_cmp(&a.0));
+            top.truncate(5);
+            let rest = all.filter(|a| !top.iter().any(|t| t.1.id == a.id));
+            top.iter().map(|t| row(t.1, "Häufig gespielt")).chain(rest.map(|a| row(a, "Alle Spiele"))).collect()
+        } else {
+            // Auch die Herkunft zaehlt: "steam" zeigt alles von Steam.
+            let score = |a: &apps::App| {
+                let by = search::score(q, &search::normalize(&a.source)).filter(|s| *s > 50.0).map(|s| s - 30.0);
+                Some(search::score(q, &a.key).into_iter().chain(by).max_by(f32::total_cmp)? + self.usage.boost(&a.id))
+            };
+            let mut hits: Vec<_> = all.filter_map(|a| Some((score(a)?, a))).collect();
+            hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+            hits.iter().map(|h| row(h.1, "Spiele")).collect()
+        };
+        let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some();
+        items.extend([add, manage].into_iter().filter(fits));
+        items
+    }
+
+    fn enter_games(&mut self, forward: bool) -> Result<()> {
+        self.leave_sub();
+        self.ui.games = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Eigener Hotkey: oeffnet Husch gleich mit den Spielen, noch einmal schliesst es.
+    fn open_games(&mut self) -> Result<()> {
+        if self.ui.visible {
+            return if self.ui.games { self.open() } else { self.enter_games(true) };
+        }
+        self.leave_sub();
+        self.ui.games = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.back = true;
+        self.open()
+    }
+
+    fn run_games(&mut self, g: Games) -> Result<()> {
+        self.ui.hide(true)?;
+        match g {
+            Games::Add => apps::pick_game(self.out.clone(), HWND::default(), true),
+            Games::Manage => {
+                self.leave_sub();
+                self.open_settings(Some(Tab::Games));
+            }
+        }
+        Ok(())
+    }
+
+    /// Strg+G: die Auswahl als Spiel behandeln oder eben nicht mehr.
+    fn toggle_game(&mut self) -> Result<()> {
+        let at = self.ui.index();
+        let on = match self.ui.selected() {
+            Some(Action::App(id)) => {
+                let Some(a) = self.apps.iter().find(|a| a.id == id) else { return Ok(()) };
+                self.marks.set(&a.id, &a.name, !a.source.is_empty(), !a.game);
+                !a.game
+            }
+            Some(Action::File(path, key)) if *key != *"F|:" => {
+                let id = format!("{OWN}{path}");
+                let on = !self.marks.has(&id);
+                self.marks.set(&id, games::stem(&path), false, on);
+                on
+            }
+            _ => {
+                self.ui.flash = Some("Das geht nur bei Programmen und Dateien");
+                return self.ui.paint();
+            }
+        };
+        self.sort_games();
+        self.ui.flash = Some(if on { "Ist jetzt bei den Spielen" } else { "Gilt nicht mehr als Spiel" });
+        self.search(true)?;
+        if self.ui.games { self.ui.go_near(at) } else { Ok(()) }
+    }
+
+    /// Bringt die Apps auf den Stand der Markierungen.
+    fn sort_games(&mut self) {
+        self.apps = apps::build(&self.raw, &self.marks);
+        self.show_marks();
+    }
+
+    /// Zeigt in den Einstellungen, wie viel selbst markiert ist.
+    fn show_marks(&mut self) {
+        let n = self.marks.count();
+        if let Some(s) = &mut self.settings
+            && s.marks != n
+        {
+            s.marks = n;
+            self.reply(Reply::None);
+        }
+    }
+
+    /// Eine Datei wurde ausgesucht (leer = abgebrochen), um sie als Spiel hinzuzufuegen.
+    fn add_game(&mut self, launcher: bool, path: &str) -> Result<()> {
+        const DONE: &str = "Ist jetzt bei den Spielen";
+        if !path.is_empty() {
+            self.marks.set(&format!("{OWN}{path}"), games::stem(path), false, true);
+            self.sort_games();
+        }
+        if launcher {
+            if !self.ui.visible {
+                self.open_games()?;
+            }
+            if !path.is_empty() {
+                self.ui.flash = Some(DONE);
+                return self.ui.paint();
+            }
+        } else if !path.is_empty() {
+            self.tell(DONE);
+        }
+        Ok(())
     }
 
     fn use_clip(&mut self, id: u64, paste: bool) -> Result<()> {
@@ -574,7 +722,11 @@ impl App {
     fn bind(&mut self) {
         let key = |s: &snippets::Snippet| if s.text.is_empty() { (0, 0) } else { s.hotkey };
         self.listen();
-        let want: Vec<_> = std::iter::once(self.cfg.clip_key).chain(self.cfg.snippets.iter().map(key)).collect();
+        if self.marks.auto != self.cfg.games {
+            self.marks.auto = self.cfg.games;
+            self.sort_games();
+        }
+        let want: Vec<_> = [self.cfg.clip_key, self.cfg.games_key].into_iter().chain(self.cfg.snippets.iter().map(key)).collect();
         if self.bound.as_ref() != Some(&want) {
             self.unbind();
             let reg = |(i, h): (usize, &(u32, u32))| unsafe {
@@ -741,16 +893,21 @@ impl App {
     fn transfer(&mut self, export: bool, owner: HWND) {
         self.save_settings();
         if export {
-            apps::export_settings(self.out.clone(), owner, self.cfg.export(self.pins.ids()));
+            apps::export_settings(self.out.clone(), owner, self.cfg.export(self.pins.ids(), self.marks.lines()));
         } else {
             apps::import_settings(self.out.clone(), owner);
         }
     }
 
     /// Uebernimmt importierte Einstellungen. Der alte Stand bleibt als Datei daneben liegen.
-    fn adopt(&mut self, new: Config, pins: &[String]) -> Result<()> {
-        Config::backup(&self.cfg.export(self.pins.ids()));
+    fn adopt(&mut self, new: Config, pins: &[String], games: &[String]) -> Result<()> {
+        Config::backup(&self.cfg.export(self.pins.ids(), self.marks.lines()));
         self.pins.replace(pins);
+        // Aeltere Exporte kennen keine Spiele, dann bleiben die eigenen.
+        if !games.is_empty() {
+            self.marks.replace(games);
+            self.sort_games();
+        }
         self.change(|c| *c = new)?;
         self.ui.flash = None;
         if self.active != Some(self.cfg.hotkey) {
@@ -813,7 +970,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) => return None,
         })
     }
 
@@ -907,13 +1064,14 @@ impl App {
         while let Ok(e) = self.events.try_recv() {
             match e {
                 apps::Event::Apps(raw) if !raw.is_empty() => {
-                    let new = apps::build(raw);
-                    if new.len() != self.apps.len() || new.iter().zip(&self.apps).any(|(a, b)| a.id != b.id) {
-                        self.apps = new;
+                    if raw != self.raw {
+                        self.raw = raw;
+                        self.sort_games();
                         self.search(true)?;
                     }
                 }
                 apps::Event::Apps(_) => {}
+                apps::Event::Game(launcher, path) => self.add_game(launcher, &path)?,
                 apps::Event::Icon(id, size, px) => {
                     self.ui.put_icon(id, size, px);
                     paint = true;
@@ -964,8 +1122,8 @@ impl App {
                 }
                 apps::Event::Imported(text) => {
                     let text = match text.and_then(|t| self.cfg.import(&t)) {
-                        Some((new, pins)) => {
-                            self.adopt(new, &pins)?;
+                        Some((new, pins, games)) => {
+                            self.adopt(new, &pins, &games)?;
                             "Einstellungen importiert."
                         }
                         None => "Das ist keine Datei mit Husch-Einstellungen.",
@@ -1044,6 +1202,7 @@ impl App {
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.games = false;
         self.ui.files = true;
         self.ui.edit.set(text);
         self.files.open();
@@ -1083,6 +1242,7 @@ impl App {
         }
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.games = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
             self.later = None;
@@ -1106,6 +1266,7 @@ impl App {
             (false, _) => "Tippe einen Namen, auch mehrere Wörter oder *.pdf",
         };
         let home = std::env::var("USERPROFILE").unwrap_or_default();
+        let marks = &self.marks;
         let item = |f: index::Found| {
             let (dir, name) = f.path.rsplit_once('\\').unwrap_or(("", &f.path));
             let short = dir.strip_prefix(&home).filter(|r| r.is_empty() || r.starts_with('\\'));
@@ -1114,7 +1275,11 @@ impl App {
                 section: "Dateien",
                 title: name.into(),
                 sub: short.map_or(dir.to_string(), |r| format!("~{r}")).into(),
-                kind: if f.dir { "Ordner" } else { "Datei" },
+                kind: match f.dir {
+                    true => "Ordner",
+                    false if marks.has(&format!("{OWN}{}", f.path)) => GAME,
+                    false => "Datei",
+                },
                 glyph: if f.dir { '\u{E8B7}' } else { '\u{E8A5}' },
                 action: Action::File(f.path.as_str().into(), key.into()),
                 pinned: false,
@@ -1258,6 +1423,7 @@ impl App {
                 }
                 self.ui.hide(true)
             }
+            Next::Game => self.toggle_game(),
             Next::Clear => {
                 match self.ui.selected() {
                     Some(Action::Plan(Plan::Wall(dark))) => {
@@ -1350,6 +1516,13 @@ impl App {
                     self.usage.add("husch:auto-dark");
                     return self.enter_auto();
                 }
+                if a == Action::Cmd(Cmd::Games) {
+                    self.usage.add("husch:games");
+                    return self.enter_games(true);
+                }
+                if let Action::Games(g) = a {
+                    return self.run_games(g);
+                }
                 if a == Action::Cmd(Cmd::Glass) {
                     self.usage.add("husch:glass");
                     return self.enter_glass();
@@ -1410,6 +1583,12 @@ impl App {
                 if let Action::App(id) = &a {
                     apps::launch(id);
                     self.usage.add(id);
+                    if self.ui.games {
+                        // Wer spielt, will beim naechsten Oeffnen wieder die Startseite.
+                        self.ui.hide(true)?;
+                        self.leave_sub();
+                        return Ok(());
+                    }
                 }
                 let Action::Cmd(c) = a else { return self.ui.hide(true) };
                 if let Some(c) = commands::all().find(|x| x.cmd == c) {
@@ -1431,7 +1610,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1534,6 +1713,7 @@ impl App {
             Ok(s) => {
                 self.settings = Some(s);
                 self.show_index();
+                self.show_marks();
                 self.bind();
                 self.reply(Reply::None);
             }
@@ -1621,6 +1801,18 @@ impl App {
             Reply::Reindex => {
                 self.files.rebuild();
                 self.show_index();
+            }
+            Reply::AddGame => {
+                if let Some(s) = &self.settings {
+                    apps::pick_game(self.out.clone(), s.hwnd, false);
+                }
+            }
+            Reply::ResetGames => {
+                self.marks.replace(&[]);
+                self.sort_games();
+                if self.ui.visible {
+                    let _ = self.search(true);
+                }
             }
             Reply::Wipe => {
                 self.clips.clear();
@@ -1723,6 +1915,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
         WM_HOTKEY if wp.0 as i32 == HK_CLIPS => with(App::open_clips),
+        WM_HOTKEY if wp.0 as i32 == HK_GAMES => with(App::open_games),
         // Kurz warten: manche Programme kopieren in mehreren Schritten.
         WM_CLIPBOARDUPDATE => {
             unsafe {
@@ -1858,13 +2051,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read(), cfg.glass) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later };
+            let app = App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -2027,6 +2220,7 @@ fn run() -> Result<()> {
             None,
         )?;
         let cfg = Config::load();
+        let games_on = cfg.games;
         let ui = Launcher::new(hwnd, Theme::read(), cfg.glass)?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
@@ -2038,6 +2232,8 @@ fn run() -> Result<()> {
             listening: false,
             cfg,
             apps: Vec::new(),
+            raw: Vec::new(),
+            marks: Marks::load(games_on),
             usage: Usage::load(),
             pins: Pins::load(),
             out: out.clone(),

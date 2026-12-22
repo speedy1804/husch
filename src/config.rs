@@ -57,6 +57,10 @@ pub struct Config {
     pub clip_days: u32,
     /// Eigener Hotkey fuer den Verlauf, (0, 0) = keiner
     pub clip_key: (u32, u32),
+    /// Spiele aus Steam, Epic und anderen Launchern von allein erkennen
+    pub games: bool,
+    /// Eigener Hotkey fuer die Seite "Spiele"
+    pub games_key: (u32, u32),
 }
 
 impl Default for Config {
@@ -82,6 +86,8 @@ impl Default for Config {
             clips: true,
             clip_days: 7,
             clip_key: (0, 0),
+            games: true,
+            games_key: (0, 0),
         }
     }
 }
@@ -127,7 +133,7 @@ pub fn valid_key(s: &str) -> bool {
 impl Config {
     /// Nimmt eine Kombination allen weg, die sie bisher hatten. Die neue Zuordnung gewinnt.
     pub fn free(&mut self, hk: (u32, u32)) {
-        for k in self.snippets.iter_mut().map(|s| &mut s.hotkey).chain([&mut self.clip_key]) {
+        for k in self.snippets.iter_mut().map(|s| &mut s.hotkey).chain([&mut self.clip_key, &mut self.games_key]) {
             if *k == hk {
                 *k = (0, 0);
             }
@@ -163,6 +169,8 @@ impl Config {
                 "clips" => c.clips = v != "0",
                 "clip_days" => c.clip_days = parse_days(v).unwrap_or(c.clip_days),
                 "clip_key" => c.clip_key = keys(v).unwrap_or((0, 0)),
+                "games" => c.games = v != "0",
+                "games_key" => c.games_key = keys(v).unwrap_or((0, 0)),
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
@@ -202,19 +210,19 @@ impl Config {
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\n{snippets}",
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\n{snippets}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
-            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1
+            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1
         )
     }
 
-    /// Text zum Mitnehmen auf ein anderes Geraet.
-    pub fn export<'a>(&self, pins: impl Iterator<Item = &'a str>) -> String {
+    /// Text zum Mitnehmen auf ein anderes Geraet. `games`: eigene Markierungen
+    pub fn export<'a>(&self, pins: impl Iterator<Item = &'a str>, games: impl Iterator<Item = String>) -> String {
         let mut s = format!("{HEADER}\n");
         let text = self.text();
         let pins = pins.map(|p| format!("pin = {p}"));
-        for l in text.lines().filter(|l| shared(l)).map(String::from).chain(pins) {
+        for l in text.lines().filter(|l| shared(l)).map(String::from).chain(pins).chain(games.map(|g| format!("game = {g}"))) {
             s += &l;
             s.push('\n');
         }
@@ -222,8 +230,8 @@ impl Config {
     }
 
     /// Uebernimmt eine exportierte Datei, `None` = das ist keine. Was fehlt oder
-    /// ungueltig ist, bleibt wie es war.
-    pub fn import(&self, text: &str) -> Option<(Self, Vec<String>)> {
+    /// ungueltig ist, bleibt wie es war. Dazu Angepinntes und als Spiel Markiertes.
+    pub fn import(&self, text: &str) -> Option<(Self, Vec<String>, Vec<String>)> {
         let mut lines = text.trim_start_matches('\u{FEFF}').lines();
         if lines.next()?.trim() != HEADER {
             return None;
@@ -232,17 +240,18 @@ impl Config {
         // Bringt die Datei Textbausteine mit, ersetzen sie die eigenen.
         let brings = lines.iter().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "snippet"));
         let own = Self { snippets: if brings { Vec::new() } else { self.snippets.clone() }, ..self.clone() };
-        let (mut all, mut pins) = (own.text(), Vec::new());
+        let (mut all, mut pins, mut games) = (own.text(), Vec::new(), Vec::new());
         for l in lines {
             match l.split_once('=') {
                 Some((k, v)) if k.trim() == "pin" => pins.push(v.trim().into()),
+                Some((k, v)) if k.trim() == "game" => games.push(v.trim().into()),
                 _ => {
                     all += l;
                     all.push('\n');
                 }
             }
         }
-        Some((Self::parse(&all), pins))
+        Some((Self::parse(&all), pins, games))
     }
 
     /// Stand vor einem Import, falls man zurueck moechte.
@@ -267,15 +276,16 @@ mod tests {
     #[test]
     fn export_and_import() {
         let there = Config { percent: 80, compact: true, file_key: "=".into(), auto: Auto::Sun, lat: Some(1.0), lon: Some(2.0), wall_dark: "C:\\a.jpg".into(), applied: 5, ..Default::default() };
-        let text = there.export(["husch:center", "a=b!App"].into_iter());
+        let text = there.export(["husch:center", "a=b!App"].into_iter(), ["+a=b\tA".to_string()].into_iter());
         assert!(!text.contains("a.jpg") && !text.contains("lat") && !text.contains("applied"), "{text}");
         let here = Config { lat: Some(9.0), wall_light: "D:\\b.png".into(), applied: 7, percent: 70, ..Default::default() };
-        let (new, pins) = here.import(&format!("\u{FEFF}{}", text.replace('\n', "\r\n"))).unwrap();
+        let (new, pins, games) = here.import(&format!("\u{FEFF}{}", text.replace('\n', "\r\n"))).unwrap();
         let want = Config { lat: Some(9.0), lon: None, wall_light: "D:\\b.png".into(), wall_dark: String::new(), applied: 7, ..there };
+        assert_eq!(games, ["+a=b\tA"]);
         assert_eq!((new, pins), (want, vec!["husch:center".to_string(), "a=b!App".to_string()]));
         // Fremde Dateien ablehnen, Unsinn und Oertliches ueberspringen
         assert!(here.import("").is_none() && here.import("percent = 80").is_none());
-        let (same, pins) = here.import(&format!("{HEADER}\npercent = 900\nhotkey = 0,65\nlat = 3\nwall_light = x\nMuell")).unwrap();
+        let (same, pins, _) = here.import(&format!("{HEADER}\npercent = 900\nhotkey = 0,65\nlat = 3\nwall_light = x\nMuell")).unwrap();
         assert!(same == here && pins.is_empty());
     }
     #[test]
@@ -285,8 +295,8 @@ mod tests {
         assert_eq!(Config::parse(&there.text()).snippets, [s("a = b\nc "), s("2")]);
         let here = Config { snippets: vec![s("alt")], ..Default::default() };
         let get = |t: String| here.import(&t).unwrap().0.snippets;
-        assert_eq!(get(there.export([].into_iter())), [s("a = b\nc "), s("2")]);
-        assert_eq!(get(Config::default().export([].into_iter())), [s("alt")]);
+        assert_eq!(get(there.export([].into_iter(), [].into_iter())), [s("a = b\nc "), s("2")]);
+        assert_eq!(get(Config::default().export([].into_iter(), [].into_iter())), [s("alt")]);
         let many = "snippet = 0,0\ta\tb\n".repeat(99);
         assert_eq!(Config::parse(&many).snippets.len(), snippets::MAX);
     }
@@ -321,6 +331,8 @@ mod tests {
             clips: false,
             clip_days: 0,
             clip_key: (1, 0x56),
+            games: false,
+            games_key: (1, 0x47),
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);

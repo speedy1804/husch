@@ -1,6 +1,6 @@
 [package]
 name = "husch"
-version = "1.10.1"
+version = "1.11.0"
 edition = "2024"
 description = "Schlanker, nativer Launcher fuer Windows 11"
 publish = false
@@ -25,7 +25,9 @@ windows-numerics = "0.101"
 [dependencies.windows]
 version = "0.101"
 features = [
+    "Data_Json",
     "Devices_Geolocation",
+    "Foundation_Collections",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D_Common",

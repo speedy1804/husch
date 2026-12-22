@@ -33,7 +33,7 @@ const ROW: f32 = 56.0;
 const STEP: f32 = ROW + 6.0;
 /// Hoehe der Zeile mit den Vorschaubildern
 const MODE_H: f32 = 110.0;
-const TAB_W: f32 = 104.0;
+const TAB_W: f32 = 96.0;
 /// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
 const SHOWN: usize = 7;
 const T_TOP: f32 = 106.0;
@@ -52,15 +52,17 @@ pub enum Tab {
     Design,
     Texts,
     Clips,
+    Games,
 }
 
-const TABS: [(Tab, char, &str); 6] = [
+const TABS: [(Tab, char, &str); 7] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
     (Tab::Design, '\u{E793}', "Dark Mode"),
     (Tab::Texts, '\u{E8D2}', "Textbausteine"),
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
+    (Tab::Games, '\u{E7FC}', "Spiele"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -105,10 +107,16 @@ enum Ctl {
     ClipKey,
     ClipDays,
     Wipe,
+    /// Spiele von allein erkennen
+    GamesOn,
+    GamesKey,
+    AddGame,
+    /// Eigene Markierungen verwerfen
+    ResetGames,
 }
 
 impl Ctl {
-    const COUNT: usize = 62;
+    const COUNT: usize = 67;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -133,7 +141,11 @@ impl Ctl {
             Ctl::Text(r) => 34 + r as usize * 4,
             Ctl::Key(r) => 35 + r as usize * 4,
             Ctl::Drop(r) => 36 + r as usize * 4,
-            Ctl::New => 25,
+            Ctl::New => 62,
+            Ctl::GamesOn => 63,
+            Ctl::GamesKey => 64,
+            Ctl::AddGame => 65,
+            Ctl::ResetGames => 66,
             Ctl::ClipsOn => 27,
             Ctl::ClipKey => 28,
             Ctl::ClipDays => 29,
@@ -189,6 +201,9 @@ pub enum Reply {
     Transfer(bool),
     /// Zwischenablage-Verlauf loeschen
     Wipe,
+    /// Datei fuer ein Spiel aussuchen
+    AddGame,
+    ResetGames,
     Close,
 }
 
@@ -201,6 +216,8 @@ pub struct Settings {
     locating: bool,
     /// Stand des Datei-Index: laeuft gerade ein Neuaufbau, wann entstand der letzte (Unixzeit)?
     pub index: (bool, Option<i64>),
+    /// Selbst als Spiel hinzugefuegt und ausgeblendet
+    pub marks: (usize, usize),
     /// Einmalige Meldung unten, bis zur naechsten Eingabe
     pub message: &'static str,
     gfx: Gfx,
@@ -224,8 +241,8 @@ pub struct Settings {
     file_key: Edit,
     resume: Edit,
     days: Edit,
-    /// Seit wann "Verlauf löschen" auf die Bestaetigung wartet
-    sure: Option<Instant>,
+    /// Dieser Knopf wartet seit dann auf die Bestaetigung
+    sure: Option<(Ctl, Instant)>,
     a: Edit,
     b: Edit,
     /// Name und Text je Textbaustein, in der Reihenfolge von `cfg.snippets`
@@ -255,6 +272,7 @@ pub struct Settings {
     a_fav: Anim,
     a_now: Anim,
     a_clips: Anim,
+    a_games: Anim,
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
@@ -381,6 +399,7 @@ impl Settings {
                     a_mode: Anim::new(cfg.compact as i32 as f32),
                     a_fav: Anim::new(cfg.favorites as i32 as f32),
                     a_clips: Anim::new(cfg.clips as i32 as f32),
+                    a_games: Anim::new(cfg.games as i32 as f32),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
@@ -393,6 +412,7 @@ impl Settings {
                     note,
                     locating: false,
                     index: (false, None),
+                    marks: (0, 0),
                     message: "",
                     _target: target,
                     layer,
@@ -707,6 +727,12 @@ impl Settings {
                 wide(Ctl::ClipDays, row(2.0), 64.0, 0.0),
                 wide(Ctl::Wipe, row(3.0), 208.0, 0.0),
             ],
+            Tab::Games => vec![
+                switch(Ctl::GamesOn, row(0.0)),
+                wide(Ctl::GamesKey, row(1.0), 208.0, 0.0),
+                wide(Ctl::AddGame, row(2.0), 208.0, 0.0),
+                wide(Ctl::ResetGames, row(3.0), 208.0, 0.0),
+            ],
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0)), wide(Ctl::Reindex, row(2.0), 208.0, 0.0)],
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
@@ -736,6 +762,14 @@ impl Settings {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View => return String::new(),
             Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
+            Tab::Games => {
+                return match self.recording {
+                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
+                    None if self.busy.contains(&self.cfg.games_key) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
+                    None => "Im Suchfenster macht Strg+G aus jeder App oder Datei ein Spiel, oder wieder keins.",
+                }
+                .into();
+            }
             Tab::Clips => {
                 return match self.recording {
                     Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
@@ -768,7 +802,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -794,7 +828,14 @@ impl Settings {
         let (focus, ring, rec) = (self.focus, self.ring, self.recording);
         let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
-        let sure = self.sure.is_some();
+        let sure = self.sure.map(|s| s.0);
+        let games = self.a_games.get();
+        let marks_note = match self.marks {
+            (0, 0) => "Noch nichts selbst markiert".to_string(),
+            (on, 0) => format!("{on} hinzugefügt"),
+            (0, off) => format!("{off} ausgeblendet"),
+            (on, off) => format!("{on} hinzugefügt, {off} ausgeblendet"),
+        };
         let index_text = if self.index.0 { "Wird aufgebaut …" } else { "Neu aufbauen" };
         let index_note = match self.index.1 {
             Some(t) => format!("Zuletzt {}. Sonst einmal am Tag von allein", schedule::ago(schedule::now() - t)),
@@ -883,6 +924,12 @@ impl Settings {
                     row(nth(2.0), "Aufbewahren", "In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird");
                     row(nth(3.0), "Verlauf löschen", "Entfernt sofort alles, was Husch sich gemerkt hat");
                 }
+                Tab::Games => {
+                    row(nth(0.0), "Spiele automatisch erkennen", "Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox");
+                    row(nth(1.0), "Spiele direkt öffnen", "Eigene Tastenkombination, zum Beispiel Alt+G");
+                    row(nth(2.0), "Spiel hinzufügen", "Für alles, was Husch nicht von allein findet");
+                    row(nth(3.0), "Eigene Markierungen", &marks_note);
+                }
                 Tab::Texts if texts.is_empty() => {
                     row(TOP, "Noch keine Textbausteine", "Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt");
                 }
@@ -937,9 +984,10 @@ impl Settings {
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
                         c.text(&n, center, *r, ink);
                     }
-                    Ctl::Key(_) | Ctl::ClipKey => {
+                    Ctl::Key(_) | Ctl::ClipKey | Ctl::GamesKey => {
                         let hk = match k {
                             Ctl::Key(n) => cfg.snippets.get(from + *n as usize).map_or((0, 0), |s| s.hotkey),
+                            Ctl::GamesKey => cfg.games_key,
                             _ => cfg.clip_key,
                         };
                         let rec = rec == Some(*k);
@@ -1009,15 +1057,26 @@ impl Settings {
                         c.text(&format!("{} %", cfg.glass), center, rect(r.right - 48.0, r.top, r.right, r.bottom), t.text());
                     }
                     Ctl::Wipe => {
+                        let sure = sure == Some(*k);
                         button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
                         c.text(if sure { "Wirklich alles löschen?" } else { "Verlauf löschen" }, center, *r, ink);
                     }
-                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn => {
+                    Ctl::ResetGames => {
+                        let sure = sure == Some(*k);
+                        button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
+                        c.text(if sure { "Wirklich zurücksetzen?" } else { "Zurücksetzen" }, center, *r, ink);
+                    }
+                    Ctl::AddGame => {
+                        button(*r, border);
+                        c.text("Datei auswählen …", center, *r, ink);
+                    }
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn => {
                         let own = *k == Ctl::Favorites;
                         let switch = match k {
                             Ctl::Favorites => favorites,
                             Ctl::FileNow => now,
                             Ctl::ClipsOn => clips,
+                            Ctl::GamesOn => games,
                             _ => switch,
                         };
                         c.alpha.set(if own { 0.4 + 0.6 * mode } else { 1.0 });
@@ -1218,6 +1277,7 @@ impl Settings {
         self.a_fav.go(self.cfg.favorites as i32 as f32, n);
         self.a_now.go(self.cfg.file_now as i32 as f32, n);
         self.a_clips.go(self.cfg.clips as i32 as f32, n);
+        self.a_games.go(self.cfg.games as i32 as f32, n);
         if self.cfg.auto != was {
             self.show_auto(was);
         }
@@ -1270,7 +1330,7 @@ impl Settings {
                 self.recording = Some(c);
                 Reply::Record
             }
-            Ctl::Key(_) | Ctl::ClipKey => {
+            Ctl::Key(_) | Ctl::ClipKey | Ctl::GamesKey => {
                 self.commit();
                 self.recording = Some(c);
                 Reply::Record
@@ -1304,13 +1364,26 @@ impl Settings {
                 self.a_clips.go(self.cfg.clips as i32 as f32, n);
                 Reply::Changed
             }
-            Ctl::Wipe => {
+            Ctl::GamesOn => {
+                self.commit();
+                self.cfg.games ^= true;
+                let n = self.secs(NORMAL);
+                self.a_games.go(self.cfg.games as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::AddGame => Reply::AddGame,
+            Ctl::ResetGames if self.marks == (0, 0) => Reply::None,
+            Ctl::Wipe | Ctl::ResetGames => {
                 // Ein Doppelklick soll nicht schon als Bestaetigung zaehlen.
                 let wait = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
                 match self.sure {
-                    None => self.sure = Some(Instant::now()),
-                    Some(t) if t.elapsed() > wait => {
+                    None => self.sure = Some((c, Instant::now())),
+                    Some((_, t)) if t.elapsed() > wait => {
                         self.sure = None;
+                        if c == Ctl::ResetGames {
+                            self.message = "Es gilt wieder nur, was Husch von allein erkennt.";
+                            return Reply::ResetGames;
+                        }
                         self.message = "Verlauf gelöscht.";
                         return Reply::Wipe;
                     }
@@ -1476,7 +1549,7 @@ impl Settings {
         self.message = "";
         let was = self.recording.take().is_some();
         let hit = self.at(x, y).map(|h| h.0);
-        if hit != Some(Ctl::Wipe) {
+        if hit != self.sure.map(|s| s.0) {
             self.sure = None;
         }
         self.mouse(Some((x, y)));
@@ -1582,6 +1655,7 @@ impl Settings {
         self.cfg.free(hk);
         match to {
             Ctl::ClipKey => self.cfg.clip_key = hk,
+            Ctl::GamesKey => self.cfg.games_key = hk,
             Ctl::Key(r) => {
                 if let Some(s) = self.cfg.snippets.get_mut(self.first + r as usize) {
                     s.hotkey = hk;
@@ -1730,7 +1804,7 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips];
+        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games];
         let mut seen: Vec<usize> = all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).map(|c| c.0.index()).collect();
         let n = seen.len();
         seen.sort();
