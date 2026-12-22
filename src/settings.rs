@@ -705,6 +705,7 @@ impl Settings {
         self.locating = false;
         self.place_note = match r {
             Ok((lat, lon)) => {
+                self.set_auto(Auto::Sun);
                 (self.cfg.lat, self.cfg.lon) = (Some(lat), Some(lon));
                 self.fill_fields();
                 ""
@@ -721,7 +722,12 @@ impl Settings {
     fn set_auto(&mut self, a: Auto) -> Reply {
         self.commit();
         let was = std::mem::replace(&mut self.cfg.auto, a);
-        let n = self.secs(NORMAL);
+        self.show_auto(was);
+        Reply::Changed
+    }
+
+    fn show_auto(&mut self, was: Auto) {
+        let (a, n) = (self.cfg.auto, self.secs(NORMAL));
         self.a_seg.go(mode_index(a) as f32, n);
         self.a_expand.go((a != Auto::Off) as i32 as f32, n);
         if a != Auto::Off {
@@ -731,7 +737,17 @@ impl Settings {
             self.shown = a;
             self.fill_fields();
         }
-        Reply::Changed
+    }
+
+    /// Uebernimmt Aenderungen aus dem Suchfenster in das offene Einstellungsfenster.
+    pub fn sync(&mut self, cfg: &Config) {
+        let was = std::mem::replace(&mut self.cfg, cfg.clone()).auto;
+        self.locating = false;
+        self.place_note = "";
+        self.fill_fields();
+        if self.cfg.auto != was {
+            self.show_auto(was);
+        }
     }
 
     fn move_focus(&mut self, to: Option<Ctl>) -> Reply {

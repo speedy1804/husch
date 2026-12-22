@@ -235,7 +235,7 @@ impl App {
             set(Auto::Sun, "Sonnenauf- und -untergang", sun, '\u{E706}'),
             set(Auto::Times, "Feste Uhrzeiten", times, '\u{E823}'),
             set(Auto::Off, "Aus", String::new(), '\u{E711}'),
-            row("Zeitplan", "Aktuellen Standort verwenden", here.into(), "Standort", '\u{E81D}', Plan::Here),
+            row("Zeitplan", "Aktuellen Standort verwenden", here.into(), "Standort", '\u{E707}', Plan::Here),
             wall(false, "Hell"),
             wall(true, "Dunkel"),
             row("Mehr", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
@@ -252,15 +252,19 @@ impl App {
     }
 
     /// Aendert den Plan vom Untermenue aus. Ein offenes Einstellungsfenster hat eine
-    /// eigene Kopie und wird deshalb vorher gesichert und geschlossen.
+    /// eigene Kopie: erst dessen Eingaben sichern, danach zeigt es den neuen Stand.
     fn change(&mut self, f: impl FnOnce(&mut Config)) -> Result<()> {
-        self.close_settings();
+        self.save_settings();
         let mut new = self.cfg.clone();
         f(&mut new);
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
             self.tick(true)?;
+        }
+        if let Some(s) = &mut self.settings {
+            s.sync(&self.cfg);
+            self.reply(Reply::None);
         }
         self.ui.flash = Some("Gespeichert");
         self.search(true)
@@ -414,8 +418,9 @@ impl App {
                     }
                     let text = match r {
                         Ok((lat, lon)) => {
-                            self.change(|c| (c.lat, c.lon) = (Some(lat), Some(lon)))?;
-                            "Standort gespeichert"
+                            // Wer seinen Standort waehlt, will nach der Sonne wechseln.
+                            self.change(|c| (c.lat, c.lon, c.auto) = (Some(lat), Some(lon), Auto::Sun))?;
+                            "Standort gespeichert, Wechsel nach der Sonne ist an"
                         }
                         Err(true) => "Standort ist in den Windows-Einstellungen aus",
                         Err(false) => "Windows konnte den Standort nicht ermitteln",
@@ -837,13 +842,18 @@ impl App {
         self.close_menu();
     }
 
-    fn close_settings(&mut self) {
+    /// Sichert, was im Einstellungsfenster noch in den Feldern steht.
+    fn save_settings(&mut self) {
         if let Some(s) = &mut self.settings {
             s.commit();
             if (Config { applied: self.cfg.applied, ..s.cfg.clone() }) != self.cfg {
                 self.reply(Reply::Changed);
             }
         }
+    }
+
+    fn close_settings(&mut self) {
+        self.save_settings();
         if self.active.is_none() {
             self.hotkey();
         }
@@ -882,6 +892,10 @@ impl App {
                 }
                 if force {
                     let _ = self.tick(true);
+                }
+                // Steht das Suchfenster noch offen, soll es denselben Stand zeigen.
+                if self.ui.visible && !self.ui.files {
+                    let _ = self.search(true);
                 }
             }
         }
