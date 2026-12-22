@@ -289,7 +289,7 @@ pub struct Launcher {
     viewing: bool,
 }
 
-enum Icon {
+pub enum Icon {
     Raw(Pixels),
     Ready(ID2D1Bitmap),
     Missing,
@@ -1000,7 +1000,7 @@ impl Launcher {
                     c.fill(*r, 6.0, t.select());
                 }
                 let it = &items[*i];
-                if !draw_icon(icons, c, &it.action, rect(r.left + 7.0, r.top + 7.0, r.left + 31.0, r.top + 31.0)) {
+                if !draw_item(icons, c, &it.action, rect(r.left + 7.0, r.top + 7.0, r.left + 31.0, r.top + 31.0)) {
                     let mut b = [0u8; 4];
                     c.text(it.glyph.encode_utf8(&mut b), &f.icon, *r, t.text());
                 }
@@ -1019,7 +1019,7 @@ impl Launcher {
                         c.text(it.section, &f.head, rect(20.0, y - HEAD, W - 20.0, y), t.text2());
                     }
                     let y = y + shift(i);
-                    if !draw_icon(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
+                    if !draw_item(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
                         let mut b = [0u8; 4];
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
                     }
@@ -1448,8 +1448,13 @@ fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::bo
     }
 }
 
-fn draw_icon(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
+fn draw_item(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
     let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _)) = a else { return false };
+    draw_icon(icons, c, id, r)
+}
+
+/// Zeichnet ein geladenes Symbol. `false` = es ist noch keins da.
+pub fn draw_icon(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, id: &str, r: D2D_RECT_F) -> bool {
     let mut map = icons.borrow_mut();
     let Some(e) = map.get_mut(id) else { return false };
     if let Icon::Raw(p) = e {

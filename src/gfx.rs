@@ -231,9 +231,9 @@ impl Canvas<'_> {
         unsafe { self.brush.SetColor(&c) }
     }
     /// Alles Folgende um `dx` verschoben und mit eigener Deckkraft, fuer Seitenwechsel
-    pub fn page(&self, dx: f32, alpha: f32) {
+    pub fn page(&self, dy: f32, alpha: f32) {
         self.page.set(alpha);
-        unsafe { self.dc.SetTransform(&Matrix3x2::translation(dx, 0.0)) }
+        unsafe { self.dc.SetTransform(&Matrix3x2::translation(0.0, dy)) }
     }
     pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         unsafe {

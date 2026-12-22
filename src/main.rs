@@ -1217,10 +1217,15 @@ impl App {
 
     fn load_icons(&mut self) {
         // Vor dem ersten Oeffnen steht die Skalierung noch nicht fest.
-        if self.loading_icons || !self.ui.visible {
+        if self.loading_icons {
             return;
         }
-        let (ids, size) = self.ui.missing_icons();
+        let (mut ids, mut size) = if self.ui.visible { self.ui.missing_icons() } else { (Vec::new(), 0) };
+        if ids.is_empty()
+            && let Some(s) = &mut self.settings
+        {
+            (ids, size) = s.missing_icons();
+        }
         if !ids.is_empty() {
             self.loading_icons = true;
             apps::icons(self.out.clone(), ids, size);
@@ -1229,7 +1234,7 @@ impl App {
 
     /// Ergebnisse der Hintergrund-Threads einsammeln.
     fn work(&mut self) -> Result<()> {
-        let mut paint = false;
+        let (mut paint, mut paint_settings) = (false, false);
         while let Ok(e) = self.events.try_recv() {
             match e {
                 apps::Event::Apps(raw) if !raw.is_empty() => {
@@ -1241,9 +1246,13 @@ impl App {
                 }
                 apps::Event::Apps(_) => {}
                 apps::Event::Game(launcher, path) => self.add_game(launcher, &path)?,
-                apps::Event::Icon(id, size, px) => {
-                    self.ui.put_icon(id, size, px);
-                    paint = true;
+                apps::Event::Icon(id, size, mut px) => {
+                    if self.settings.as_mut().is_some_and(|s| s.put_icon(&id, size, &mut px)) {
+                        paint_settings = true;
+                    } else {
+                        self.ui.put_icon(id, size, px);
+                        paint = true;
+                    }
                 }
                 apps::Event::Picked(dark, path) => {
                     if self.ui.auto && !self.ui.visible {
@@ -1357,6 +1366,9 @@ impl App {
                     self.load_icons();
                 }
             }
+        }
+        if paint_settings {
+            self.reply(Reply::None);
         }
         self.look();
         if paint && self.ui.visible { self.ui.paint() } else { Ok(()) }
@@ -2048,6 +2060,7 @@ impl App {
             // Grafiktreiber neu gestartet: Fenster schliessen, es laesst sich neu oeffnen.
             self.close_settings();
         }
+        self.load_icons();
     }
 
     fn moving(&self) -> bool {

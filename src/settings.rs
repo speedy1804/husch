@@ -8,12 +8,19 @@ use crate::{
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
     schedule,
+    apps::Pixels,
+    launcher::{self, Icon},
     names::{self, Name},
     search,
     snippets::{self, Snippet},
     theme::{Theme, rgba},
 };
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -25,23 +32,30 @@ use windows::{
 };
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
-const W: f32 = 720.0;
-const H: f32 = 436.0;
-const M: f32 = 24.0;
-/// Leiste mit den Kategorien, darunter beginnen die Zeilen.
-const BAR: f32 = 74.0;
-const TOP: f32 = BAR + 16.0;
+/// Leiste mit den Kategorien links
+const SIDE: f32 = 180.0;
+/// Rand rechts und links vom Inhalt
+const EDGE: f32 = 24.0;
+const W: f32 = SIDE + 720.0;
+const H: f32 = 600.0;
+const M: f32 = SIDE + EDGE;
+/// Ueberschrift der Kategorie, darunter beginnen die Zeilen.
+const BAR: f32 = 56.0;
+const TOP: f32 = BAR + 4.0;
 const ROW: f32 = 56.0;
 const STEP: f32 = ROW + 6.0;
 /// Hoehe der Zeile mit den Vorschaubildern
 const MODE_H: f32 = 110.0;
-const TAB_W: f32 = 89.0;
+/// Abstand der Kategorien in der Leiste
+const TAB_H: f32 = 40.0;
 /// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
-const SHOWN: usize = 7;
-const T_TOP: f32 = 106.0;
+const SHOWN: usize = 12;
+const T_TOP: f32 = BAR + 28.0;
 const T_STEP: f32 = 38.0;
+/// Symbole der Programme
+const ICON: f32 = 22.0;
 /// Erste Zeile unter dem Suchfeld der Kuerzel
-const N_TOP: f32 = 128.0;
+const N_TOP: f32 = BAR + 48.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
 const T_BLINK: usize = 1;
@@ -124,7 +138,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 69;
+    const COUNT: usize = 89;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -144,24 +158,24 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
-            Ctl::Latest => 67,
-            Ctl::Filter => 68,
+            Ctl::Latest => 87,
+            Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
             Ctl::Text(r) => 34 + r as usize * 4,
             Ctl::Key(r) => 35 + r as usize * 4,
             Ctl::Drop(r) => 36 + r as usize * 4,
-            Ctl::New => 62,
-            Ctl::GamesOn => 63,
-            Ctl::GamesKey => 64,
-            Ctl::AddGame => 65,
-            Ctl::ResetGames => 66,
+            Ctl::New => 82,
+            Ctl::GamesOn => 83,
+            Ctl::GamesKey => 84,
+            Ctl::AddGame => 85,
+            Ctl::ResetGames => 86,
             Ctl::ClipsOn => 27,
             Ctl::ClipKey => 28,
             Ctl::ClipDays => 29,
             Ctl::Wipe => 30,
             Ctl::Reindex => 31,
             Ctl::Glass => 32,
-            Ctl::Reset => 61,
+            Ctl::Reset => 81,
         }
     }
 
@@ -241,7 +255,7 @@ pub struct Settings {
     body: IDWriteTextFormat,
     small: IDWriteTextFormat,
     center: IDWriteTextFormat,
-    label: IDWriteTextFormat,
+    head: IDWriteTextFormat,
     icon: IDWriteTextFormat,
     tab: Tab,
     theme: Theme,
@@ -265,6 +279,9 @@ pub struct Settings {
     /// Alle Programme und Befehle: Kennung und Name
     programs: Vec<(String, String)>,
     filter: Edit,
+    icons: RefCell<HashMap<Rc<str>, Icon>>,
+    /// Bestellte Symbole
+    asked: HashSet<String>,
     /// Davon gezeigte Zeilen und das Kuerzel dazu. Die Reihenfolge bleibt beim Eintippen, wie sie ist.
     rows: Vec<(String, String)>,
     names: Vec<Edit>,
@@ -297,7 +314,7 @@ pub struct Settings {
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
-    /// Markierung in der Leiste und Einblenden der Seite, `side` = von rechts (1) oder links (-1)
+    /// Markierung in der Leiste und Einblenden der Seite, `side` = von unten (1) oder oben (-1)
     a_tab: Anim,
     a_page: Anim,
     side: f32,
@@ -398,9 +415,9 @@ impl Settings {
                 target.SetRoot(&layer.visual)?;
                 let f = w!("Segoe UI Variable Text");
                 let center = gfx.format(f, 13.0, 400)?;
-                let label = gfx.format(f, 11.5, 400)?;
-                let icon = gfx.format(w!("Segoe Fluent Icons"), 20.0, 400)?;
-                for f in [&center, &label, &icon] {
+                let head = gfx.format(w!("Segoe UI Variable Display"), 22.0, 600)?;
+                let icon = gfx.format(w!("Segoe Fluent Icons"), 17.0, 400)?;
+                for f in [&center, &icon] {
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 }
                 let mut s = Self {
@@ -440,7 +457,9 @@ impl Settings {
                     body: gfx.format(f, 14.0, 400)?,
                     small: gfx.format(f, 12.0, 400)?,
                     center,
-                    label,
+                    head,
+                    icons: Default::default(),
+                    asked: Default::default(),
                     icon,
                     gfx,
                     theme,
@@ -517,6 +536,7 @@ impl Settings {
 
     pub fn dpi_changed(&mut self, dpi: u32, x: i32, y: i32) -> Result<()> {
         self.scale = dpi as f32 / 96.0;
+        self.icons.borrow_mut().clear();
         self.resize(Some((x, y)))?;
         self.paint()
     }
@@ -592,6 +612,34 @@ impl Settings {
         self.rows = all.into_iter().map(|x| x.1).collect();
         self.first = 0;
         self.fill_fields();
+    }
+
+    fn icon_size(&self) -> u32 {
+        self.px(ICON)
+    }
+
+    /// Symbole, die fuer die sichtbaren Zeilen noch fehlen, und ihre Groesse
+    pub fn missing_icons(&mut self) -> (Vec<String>, u32) {
+        let mut ids = Vec::new();
+        if self.tab == Tab::Names {
+            let have = self.icons.borrow();
+            let shown = self.rows.iter().skip(self.first).take(SHOWN).map(|r| &r.0);
+            ids.extend(shown.filter(|id| !have.contains_key(id.as_str()) && crate::commands::by_id(id).is_none()).cloned());
+        }
+        self.asked = ids.iter().cloned().collect();
+        (ids, self.icon_size())
+    }
+
+    /// Nimmt ein Symbol an, wenn es fuer dieses Fenster bestellt war.
+    pub fn put_icon(&mut self, id: &str, size: u32, px: &mut Option<Pixels>) -> bool {
+        if !self.asked.remove(id) {
+            return false;
+        }
+        // Inzwischen auf einem Monitor mit anderer Skalierung: verwerfen.
+        if size == self.icon_size() {
+            self.icons.borrow_mut().insert(id.into(), px.take().map_or(Icon::Missing, Icon::Raw));
+        }
+        true
     }
 
     /// Hat diese sichtbare Zeile ein Kuerzel?
@@ -783,14 +831,13 @@ impl Settings {
     }
 
     fn tabs() -> Vec<(Ctl, D2D_RECT_F)> {
-        let left = (W - TAB_W * TABS.len() as f32) / 2.0;
-        let at = |i: usize| left + TAB_W * i as f32;
-        TABS.iter().enumerate().map(|(i, t)| (Ctl::Tab(t.0), rect(at(i) + 2.0, 6.0, at(i + 1) - 2.0, BAR - 8.0))).collect()
+        let at = |i: usize| 10.0 + TAB_H * i as f32;
+        TABS.iter().enumerate().map(|(i, t)| (Ctl::Tab(t.0), rect(10.0, at(i), SIDE - 4.0, at(i) + TAB_H - 4.0))).collect()
     }
 
     /// `expand`: wie weit die Zeile mit den Feldern aufgeklappt ist (0 bis 1).
     fn places(tab: Tab, expand: f32) -> Vec<(Ctl, D2D_RECT_F)> {
-        let r = W - M - 14.0;
+        let r = W - EDGE - 14.0;
         // Alles steht mittig in seiner Zeile, `y` ist deren Oberkante.
         let wide = |c, y: f32, left: f32, right: f32| (c, rect(r - left, y + 12.0, r - right, y + 44.0));
         let switch = |c, y: f32| (c, rect(r - 40.0, y + 18.0, r, y + 38.0));
@@ -828,11 +875,11 @@ impl Settings {
                         v.push((c, rect(M + a, y, M + b, y + 32.0)));
                     }
                 }
-                v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
+                v.push((Ctl::New, rect(W - EDGE - 168.0, H - 40.0, W - EDGE, H - 10.0)));
                 v
             }
             Tab::Names => {
-                let mut v = vec![(Ctl::Filter, rect(M, BAR + 10.0, M + 632.0, BAR + 42.0))];
+                let mut v = vec![(Ctl::Filter, rect(M, BAR + 4.0, M + 632.0, BAR + 36.0))];
                 for n in 0..SHOWN as u8 {
                     let y = N_TOP + T_STEP * n as f32;
                     v.push((Ctl::Name(n), rect(M + 452.0, y, M + 632.0, y + 32.0)));
@@ -960,7 +1007,7 @@ impl Settings {
         };
         let index_text = if self.index.0 { "Wird aufgebaut …" } else { "Neu aufbauen" };
         let index_note = match self.index.1 {
-            Some(t) => format!("Zuletzt {}. Sonst einmal am Tag von allein", schedule::ago(schedule::now() - t)),
+            Some(t) => format!("Zuletzt {}. Sonst einmal am Tag von allein", schedule::ago(schedule::now() - t).trim_end_matches('.')),
             None => "Noch keiner vorhanden".into(),
         };
         let key = &self.cfg.file_key;
@@ -974,7 +1021,7 @@ impl Settings {
         let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
         let (body, small, center, note) = (&self.body, &self.small, &self.center, &self.note);
-        let (label, icon) = (&self.label, &self.icon);
+        let (head, icon, icons) = (&self.head, &self.icon, &self.icons);
         let (ep, ea, eb, ek, er, ed) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume, &self.days);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
@@ -987,31 +1034,32 @@ impl Settings {
             let bar = Self::tabs();
             // Die Markierung gleitet zur neuen Kategorie.
             let first = bar[0].1;
-            let x = first.left + TAB_W * at_tab;
-            c.fill(rect(x, first.top, x + first.right - first.left, first.bottom), 6.0, t.select());
+            let y = first.top + TAB_H * at_tab;
+            c.fill(rect(first.left, y, first.right, y + first.bottom - first.top), 5.0, t.select());
+            c.fill(rect(first.left, y + 10.0, first.left + 3.0, y + 26.0), 1.5, t.accent);
             for (n, ((k, r), (_, glyph, name))) in bar.iter().zip(TABS).enumerate() {
                 let i = k.index();
                 let near = (1.0 - (at_tab - n as f32).abs()).clamp(0.0, 1.0);
                 let hl = t.select();
-                c.fill(*r, 6.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
-                c.text(&glyph.to_string(), icon, rect(r.left, r.top + 5.0, r.right, r.top + 33.0), mix(t.text2(), t.accent, near));
-                c.text(name, label, rect(r.left - 4.0, r.top + 34.0, r.right + 4.0, r.top + 54.0), mix(t.text2(), t.text(), near));
+                c.fill(*r, 5.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
+                c.text(&glyph.to_string(), icon, rect(r.left + 8.0, r.top, r.left + 40.0, r.bottom), mix(t.text2(), t.accent, near));
+                c.text(name, body, rect(r.left + 46.0, r.top, r.right, r.bottom), mix(t.text2(), t.text(), near));
                 if ring && focus == Some(*k) {
                     c.stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 6.0, 2.0, t.text());
                 }
             }
-            c.fill(rect(0.0, BAR, W, BAR + 1.0), 0.0, t.line());
-            c.page(side * 20.0 * (1.0 - page), page);
+            c.page(side * 16.0 * (1.0 - page), page);
+            c.text(TABS[tab as usize].2, head, rect(M, 14.0, W - EDGE, BAR - 6.0), t.text());
             let row_h = |y: f32, h: f32, title: &str, sub: &str| {
-                let r = rect(M, y, W - M, y + h);
+                let r = rect(M, y, W - EDGE, y + h);
                 c.fill(r, 6.0, card);
                 c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
                 let (x, y) = (M + 14.0, y + (h - ROW) / 2.0);
                 if sub.is_empty() {
-                    c.text(title, body, rect(x, y, 440.0, y + ROW), t.text());
+                    c.text(title, body, rect(x, y, M + 416.0, y + ROW), t.text());
                 } else {
-                    c.text(title, body, rect(x, y + 7.0, 440.0, y + 29.0), t.text());
-                    c.text(sub, small, rect(x, y + 28.0, 440.0, y + 48.0), t.text2());
+                    c.text(title, body, rect(x, y + 7.0, M + 416.0, y + 29.0), t.text());
+                    c.text(sub, small, rect(x, y + 28.0, M + 416.0, y + 48.0), t.text2());
                 }
             };
             let row = |y: f32, title: &str, sub: &str| row_h(y, ROW, title, sub);
@@ -1061,12 +1109,19 @@ impl Settings {
                     }
                 }
                 Tab::Names => {
-                    let line = |i: usize| rect(M + 2.0, N_TOP + T_STEP * i as f32, M + 440.0, N_TOP + T_STEP * i as f32 + 32.0);
+                    let line = |i: usize| rect(M + 34.0, N_TOP + T_STEP * i as f32, M + 440.0, N_TOP + T_STEP * i as f32 + 32.0);
                     if rows.is_empty() {
                         let s = if self.programs.is_empty() { "Programme werden geladen …" } else { "Keine Treffer" };
-                        c.text(s, body, line(0), t.text2());
+                        c.text(s, body, rect(M + 2.0, line(0).top, W - EDGE, line(0).bottom), t.text2());
                     }
                     for (i, p) in rows.iter().skip(from).take(SHOWN).enumerate() {
+                        let y = line(i).top;
+                        let at = rect(M + 2.0, y + 5.0, M + 2.0 + ICON, y + 5.0 + ICON);
+                        // Befehle haben ihr eigenes Zeichen, Programme bis zum Laden einen Platzhalter.
+                        let glyph = crate::commands::by_id(&p.0).map(|c| c.glyph);
+                        if glyph.is_some() || !launcher::draw_icon(icons, c, &p.0, at) {
+                            c.text(&glyph.unwrap_or('\u{ECAA}').to_string(), icon, at, t.text2());
+                        }
                         c.clip(line(i), || c.text(&p.1, body, line(i), t.text()));
                     }
                 }
@@ -1096,9 +1151,9 @@ impl Settings {
                 c.fill(rect(W - 11.0, y, W - 8.0, y + bar), 1.5, t.text3());
             }
             let end = match tab {
-                Tab::General => W - M - 232.0,
-                Tab::Texts => W - M - 176.0,
-                _ => W - M,
+                Tab::General => W - EDGE - 232.0,
+                Tab::Texts => W - EDGE - 176.0,
+                _ => W - EDGE,
             };
             c.text(&status, small, rect(M + 2.0, H - 38.0, end, H - 12.0), t.text2());
 
@@ -1860,8 +1915,8 @@ impl Settings {
         let now = self.tab as usize;
         let jump = match vk {
             VK_TAB if cmd => Some((now + if shift { TABS.len() - 1 } else { 1 }) % TABS.len()),
-            VK_LEFT if matches!(self.focus, Some(Ctl::Tab(_))) => Some(now.saturating_sub(1)),
-            VK_RIGHT if matches!(self.focus, Some(Ctl::Tab(_))) => Some((now + 1).min(TABS.len() - 1)),
+            VK_UP if matches!(self.focus, Some(Ctl::Tab(_))) => Some(now.saturating_sub(1)),
+            VK_DOWN if matches!(self.focus, Some(Ctl::Tab(_))) => Some((now + 1).min(TABS.len() - 1)),
             _ if cmd && !shift => (vk.0 as usize).checked_sub(VK_1.0 as usize).filter(|n| *n < TABS.len()),
             _ => None,
         };
@@ -1914,6 +1969,7 @@ impl Settings {
             }
             VK_ESCAPE => return Reply::Close,
             VK_TAB => return self.move_focus(Some(step(if shift { list.len() - 1 } else { 1 }))),
+            VK_RIGHT if matches!(self.focus, Some(Ctl::Tab(_))) => return self.move_focus(Some(step(1))),
             VK_DOWN => return self.move_focus(Some(step(1))),
             VK_UP => return self.move_focus(Some(step(list.len() - 1))),
             VK_RETURN => return self.focus.map_or(Reply::None, |f| self.activate(f)),
