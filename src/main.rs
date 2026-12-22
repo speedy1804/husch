@@ -236,9 +236,9 @@ impl App {
             set(Auto::Times, "Feste Uhrzeiten", times, '\u{E823}'),
             set(Auto::Off, "Aus", String::new(), '\u{E711}'),
             row("Zeitplan", "Aktuellen Standort verwenden", here.into(), "Standort", '\u{E707}', Plan::Here),
+            row("Zeitplan", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
             wall(false, "Hell"),
             wall(true, "Dunkel"),
-            row("Mehr", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
         ]
     }
 

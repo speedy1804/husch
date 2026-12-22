@@ -519,10 +519,16 @@ impl Launcher {
         self.sync_mark()
     }
 
+    /// Rundet auf ganze Bildpunkte. Sonst springen Schrift und Symbole beim Scrollen zu
+    /// verschiedenen Zeitpunkten auf den naechsten Bildpunkt, und die Symbole zittern.
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
+    }
+
     /// Setzt den Balken an seine augenblickliche Stelle. Er folgt dabei der Liste.
     fn sync_mark(&mut self) -> Result<()> {
         self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active() || self.height.active();
-        let y = (SEARCH + self.mark_y.get() - self.scroll.get()) * self.scale;
+        let y = (SEARCH + self.mark_y.get() - self.snap(self.scroll.get())) * self.scale;
         unsafe { self.mark.visual.SetOffsetY2(y.round()) }
     }
 
@@ -743,7 +749,7 @@ impl Launcher {
         let (a, b) = query.selection();
 
         let empty = self.empty;
-        let (items, scroll, caret) = (&self.items, self.scroll.get(), self.caret_on);
+        let (items, scroll, caret) = (&self.items, self.snap(self.scroll.get()), self.caret_on);
         let left = match self.flash {
             Some(f) => f,
             None if self.hint.is_empty() => "Husch",
@@ -752,6 +758,7 @@ impl Launcher {
         // Beim Tauschen startet jede der beiden Zeilen dort, wo die andere jetzt steht.
         let (from, to) = self.swapped;
         let gap = (rows.get(from).map_or(0.0, |r| r.0) - rows.get(to).map_or(0.0, |r| r.0)) * self.swap.get();
+        let gap = self.snap(gap);
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
         let more = std::cell::Cell::new(self.more);
