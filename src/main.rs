@@ -687,7 +687,7 @@ impl App {
         if let Some(g) = config::parse_glass(q) {
             return vec![row("Eigener Wert", g)];
         }
-        let mut steps = vec![(0, "Undurchsichtig"), (25, "Wenig"), (50, "Standard"), (75, "Viel"), (100, "Maximal")];
+        let mut steps = vec![(0, "Undurchsichtig"), (25, "Wenig"), (config::GLASS, "Standard"), (75, "Viel"), (100, "Maximal")];
         if steps.iter().all(|s| s.0 != now) {
             steps.push((now, "Eigener Wert"));
             steps.sort();

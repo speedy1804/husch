@@ -2,6 +2,9 @@
 //! Unbekanntes oder Kaputtes wird durch den Standardwert ersetzt.
 use crate::{snippets::{self, Snippet}, store};
 
+/// Transparenz, mit der Husch ausgeliefert wird
+pub const GLASS: u32 = 50;
+
 const FILE: &str = "settings.ini";
 
 /// Erste Zeile einer exportierten Datei, daran wird sie beim Import erkannt.
@@ -63,7 +66,7 @@ impl Default for Config {
             percent: 90,
             compact: false,
             favorites: true,
-            glass: 50,
+            glass: GLASS,
             file_key: "'".into(),
             file_now: false,
             resume: 60,

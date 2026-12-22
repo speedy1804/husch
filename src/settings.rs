@@ -3,7 +3,7 @@
 use crate::{
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
+    config::{Auto, Config, GLASS, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -74,6 +74,8 @@ enum Ctl {
     Favorites,
     /// Regler fuer die Transparenz des Suchfensters
     Glass,
+    /// Transparenz zurueck auf den Standard
+    Reset,
     FileKey,
     /// Dateisuche sofort oder erst nach der Leertaste
     FileNow,
@@ -106,7 +108,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 61;
+    const COUNT: usize = 62;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -138,6 +140,7 @@ impl Ctl {
             Ctl::Wipe => 30,
             Ctl::Reindex => 31,
             Ctl::Glass => 32,
+            Ctl::Reset => 61,
         }
     }
 
@@ -644,6 +647,7 @@ impl Settings {
         v.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
+        v.retain(|c| self.cfg.glass != GLASS || c.0 != Ctl::Reset);
         v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
         v
     }
@@ -677,6 +681,7 @@ impl Settings {
                     (Ctl::Mode(false), rect(r - 98.0, TOP + 10.0, r, TOP + 100.0)),
                     switch(Ctl::Favorites, below),
                     wide(Ctl::Glass, below + STEP, 208.0, 0.0),
+                    wide(Ctl::Reset, below + STEP, 316.0, 216.0),
                     wide(Ctl::Resume, below + 2.0 * STEP, 64.0, 0.0),
                 ]
             }
@@ -986,6 +991,11 @@ impl Settings {
                         let hl = t.select();
                         c.fill(pill, 4.0, D2D1_COLOR_F { a: hl.a * on.max(0.4 * hov[i]), ..hl });
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
+                    }
+                    Ctl::Reset if cfg.glass == GLASS => {}
+                    Ctl::Reset => {
+                        button(*r, border);
+                        c.text("Zurücksetzen", center, *r, ink);
                     }
                     Ctl::Glass => {
                         let (left, len) = track(r);
@@ -1312,6 +1322,12 @@ impl Settings {
                 self.cfg.favorites ^= true;
                 let n = self.secs(NORMAL);
                 self.a_fav.go(self.cfg.favorites as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Reset => {
+                self.cfg.glass = GLASS;
+                // Der Knopf verschwindet, mit den Pfeilen geht es am Regler weiter.
+                self.move_focus(Some(Ctl::Glass));
                 Reply::Changed
             }
             Ctl::Here => {
