@@ -15,6 +15,7 @@ mod index;
 mod launcher;
 mod menu;
 mod pages;
+mod pictures;
 mod pins;
 mod schedule;
 mod search;
@@ -28,7 +29,7 @@ mod units;
 mod tray;
 mod window;
 
-use clips::Clips;
+use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
 use launcher::{Action, Item, Launcher, Log, Next, Plan, Texts, Yes};
@@ -127,6 +128,18 @@ fn simple(section: &'static str, title: &str, sub: &str, glyph: char, action: Ac
     Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false }
 }
 
+/// Schluessel fuer das Symbol einer Datei. Gleiche Arten teilen sich eins.
+fn file_key(path: &str, dir: bool) -> String {
+    let name = path.rsplit('\\').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map_or(String::new(), |e| index::lower(e.1));
+    match ext.as_str() {
+        _ if dir => "F|:".into(),
+        // Diese Dateien bringen ihr eigenes Symbol mit.
+        "exe" | "lnk" | "ico" | "url" => format!("F|{path}"),
+        e => format!("F|{e}"),
+    }
+}
+
 /// Stellt Ergebnisse von Rechner und Umrechner zu den Suchtreffern.
 fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
     let item = |section, kind, glyph, title: String, copy: String| Item {
@@ -192,7 +205,9 @@ impl App {
         }
         if self.ui.clips {
             let items = self.clip_page(&q);
-            return self.ui.set_items(items, keep);
+            self.ui.set_items(items, keep)?;
+            self.load_icons();
+            return Ok(());
         }
         if self.ui.auto {
             let mut items = self.plan();
@@ -277,9 +292,13 @@ impl App {
         let words: Vec<String> = index::lower(q).split_whitespace().map(String::from).collect();
         let now = schedule::now();
         let own = self.clips.iter().filter(|c| words.is_empty() || c.has(&words)).map(|c| {
-            let glyph = if c.is_link() { '\u{E71B}' } else { '\u{E8C8}' };
-            let row = simple("Zuletzt kopiert", &c.title(), &c.note(now), glyph, Action::Clip(c.id));
-            Item { kind: if c.is_link() { "Link" } else { "Text" }, ..row }
+            let (key, path) = match (c.image(), c.file()) {
+                (Some(name), _) => (format!("C|{name}"), ""),
+                (_, Some((path, dir))) if clips::local(path) => (file_key(path, dir), path),
+                _ => (String::new(), ""),
+            };
+            let a = Action::Clip(c.id, key.into(), path.into());
+            Item { kind: c.label(), ..simple("Zuletzt kopiert", &c.title(), &c.note(now), c.glyph(), a) }
         });
         let row = |title, sub, glyph, l| simple("Verwalten", title, sub, glyph, Action::Log(l));
         let mut more = vec![if self.cfg.clips {
@@ -317,9 +336,13 @@ impl App {
     }
 
     fn use_clip(&mut self, id: u64, paste: bool) -> Result<()> {
-        let Some(text) = self.clips.get(id) else { return Ok(()) };
+        let Some((kind, text)) = self.clips.get(id) else { return Ok(()) };
         let no = if paste && self.prev.is_none() {
-            Some("Es ist kein Fenster offen, in das der Text kann")
+            Some("Es ist kein Fenster offen, in das das kann")
+        } else if kind != Kind::Text {
+            // Weiter geht es, sobald alles bereitliegt, siehe `Event::ClipPut`.
+            apps::put_clip(self.out.clone(), kind, text.to_string(), paste);
+            return Ok(());
         } else {
             (!edit::copy_text(self.ui.hwnd, &text.encode_utf16().collect::<Vec<_>>()))
                 .then_some("Die Zwischenablage ist gerade belegt, bitte noch einmal")
@@ -328,6 +351,11 @@ impl App {
             self.ui.flash = no;
             return self.ui.paint();
         }
+        self.finish_clip(paste)
+    }
+
+    /// Der Eintrag liegt in der Zwischenablage: zurueck ins vorige Fenster und auf Wunsch einfuegen.
+    fn finish_clip(&mut self, paste: bool) -> Result<()> {
         if let Some(p) = self.prev {
             let _ = window::focus(p);
         }
@@ -337,6 +365,13 @@ impl App {
             snippets::insert(self.out.clone(), None, VK_RETURN.0 as u32, self.prev);
         }
         Ok(())
+    }
+
+    /// Bestellt die Vorschau zum ausgewaehlten Bild, falls sie noch fehlt.
+    fn look(&mut self) {
+        if let Some((name, w, h)) = self.ui.want_view() {
+            apps::view_picture(self.out.clone(), &name, w, h);
+        }
     }
 
     fn run_log(&mut self, l: Log) -> Result<()> {
@@ -712,7 +747,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(_) | Action::Log(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => return None,
         })
     }
 
@@ -878,8 +913,8 @@ impl App {
                     }
                 }
                 apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
-                apps::Event::Clip(text) if self.cfg.clips => {
-                    self.clips.add(&text, schedule::now());
+                apps::Event::Clip(kind, text) if self.cfg.clips => {
+                    self.clips.add(kind, &text, schedule::now());
                     unsafe {
                         SetTimer(Some(self.ui.hwnd), T_CLIP_SAVE, 2000, None);
                     }
@@ -887,7 +922,21 @@ impl App {
                         self.search(true)?;
                     }
                 }
-                apps::Event::Clip(_) => {}
+                apps::Event::Clip(kind, text) => self.clips.refuse(kind, &text),
+                // Wer inzwischen geschlossen hat, will nichts mehr eingefuegt haben.
+                apps::Event::ClipPut(..) if !self.ui.visible || !self.ui.clips => {}
+                apps::Event::ClipPut(Ok(()), paste) => self.finish_clip(paste)?,
+                apps::Event::ClipPut(Err(e), _) => {
+                    self.ui.flash = Some(match e {
+                        clips::Fail::Busy => "Die Zwischenablage ist gerade belegt, bitte noch einmal",
+                        clips::Fail::Missing => "Gibt es nicht mehr: verschoben oder gelöscht",
+                    });
+                    paint = true;
+                }
+                apps::Event::View(name, view) => {
+                    self.ui.put_view(name, view);
+                    paint = true;
+                }
                 apps::Event::FitFailed => {
                     tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
                 }
@@ -906,6 +955,7 @@ impl App {
                 }
             }
         }
+        self.look();
         if paint && self.ui.visible { self.ui.paint() } else { Ok(()) }
     }
 
@@ -944,7 +994,10 @@ impl App {
     fn leave_sub(&mut self) {
         self.ui.ask = None;
         self.ui.texts = false;
-        self.ui.clips = false;
+        if std::mem::take(&mut self.ui.clips) {
+            self.ui.drop_file_icons();
+            self.ui.drop_views();
+        }
         self.ui.form = None;
         self.ui.edit.lines = false;
         self.draft = None;
@@ -978,13 +1031,7 @@ impl App {
         let item = |f: index::Found| {
             let (dir, name) = f.path.rsplit_once('\\').unwrap_or(("", &f.path));
             let short = dir.strip_prefix(&home).filter(|r| r.is_empty() || r.starts_with('\\'));
-            let ext = name.rsplit_once('.').map_or(String::new(), |e| index::lower(e.1));
-            let key = match ext.as_str() {
-                _ if f.dir => "F|:".into(),
-                // Diese Dateien bringen ihr eigenes Symbol mit.
-                "exe" | "lnk" | "ico" | "url" => format!("F|{}", f.path),
-                e => format!("F|{e}"),
-            };
+            let key = file_key(&f.path, f.dir);
             Item {
                 section: "Dateien",
                 title: name.into(),
@@ -1062,6 +1109,7 @@ impl App {
         self.search(resume)?;
         self.ui.show()?;
         self.load_icons();
+        self.look();
         self.rescan();
         Ok(())
     }
@@ -1080,6 +1128,7 @@ impl App {
     fn next(&mut self, n: Next) -> Result<()> {
         let r = self.act(n);
         self.settle();
+        self.look();
         r
     }
 
@@ -1145,12 +1194,15 @@ impl App {
             }
             Next::Keys(hk) => self.take_keys(hk),
             Next::CopyClip => match self.ui.selected() {
-                Some(Action::Clip(id)) => self.use_clip(id, false),
+                Some(Action::Clip(id, ..)) => self.use_clip(id, false),
                 _ => Ok(()),
             },
             Next::Edit | Next::Remove => {
-                if let (Next::Remove, Some(Action::Clip(id))) = (n, self.ui.selected()) {
+                if let (Next::Remove, Some(Action::Clip(id, key, _))) = (n, self.ui.selected()) {
                     let at = self.ui.index();
+                    if let Some(name) = key.strip_prefix("C|") {
+                        self.ui.forget(Some(name));
+                    }
                     self.clips.remove(id);
                     self.clips.save();
                     self.ui.flash = Some("Gelöscht");
@@ -1190,7 +1242,7 @@ impl App {
                     self.usage.add("husch:clips");
                     return self.enter_clips(true);
                 }
-                if let Action::Clip(id) = a {
+                if let Action::Clip(id, ..) = a {
                     return self.use_clip(id, true);
                 }
                 if let Action::Log(l) = a {
@@ -1238,6 +1290,7 @@ impl App {
                         Some(Yes::Drop(text, id)) => return self.drop_text(&text, &id),
                         Some(Yes::Wipe) => {
                             self.clips.clear();
+                            self.ui.forget(None);
                             self.enter_clips(false)?;
                             self.ui.flash = Some("Gelöscht");
                             return self.ui.paint();
@@ -1466,6 +1519,7 @@ impl App {
             Reply::Locate => self.locate(),
             Reply::Wipe => {
                 self.clips.clear();
+                self.ui.forget(None);
                 if self.ui.visible && self.ui.clips {
                     let _ = self.search(true);
                 }
@@ -1606,7 +1660,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }
         // Verhindert das Systemmenue auf Alt+Leertaste im eigenen Fenster.
         WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize => return LRESULT(0),
-        WM_MOUSEMOVE => with(|a| a.ui.mouse_move(x, y)),
+        WM_MOUSEMOVE => with(|a| {
+            let r = a.ui.mouse_move(x, y);
+            a.look();
+            r
+        }),
         WM_MOUSELEAVE => with(|a| a.ui.mouse_leave()),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with(|a| a.ui.press(x, y, msg == WM_LBUTTONDBLCLK)),
         WM_LBUTTONUP => with(|a| a.ui.click(x, y).and_then(|n| a.next(n))),
@@ -1660,7 +1718,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             return LRESULT(0);
         }
         WM_DESTROY => {
-            with(|a| a.clips.save());
+            with(|a| a.clips.close());
             with(App::close_settings);
             tray::remove(hwnd);
             unsafe { PostQuitMessage(0) };

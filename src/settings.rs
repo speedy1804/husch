@@ -711,7 +711,7 @@ impl Settings {
                 return match self.recording {
                     Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
                     None if self.busy.contains(&self.cfg.clip_key) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
-                    None => "Nur Text, verschlüsselt auf diesem PC. Als geheim markierte Passwörter werden nicht gemerkt.",
+                    None => "Verschlüsselt auf diesem PC, von Dateien nur der Pfad. Als geheim Markiertes wird nicht gemerkt.",
                 }
                 .into();
             }

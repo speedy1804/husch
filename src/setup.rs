@@ -152,6 +152,14 @@ fn delete_data() {
             r => r,
         });
     }
+    // Gemerkte Bilder: nur Dateien, die so heissen wie unsere
+    let pics = dir.join(crate::pictures::DIR);
+    for p in fs::read_dir(&pics).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.file_stem().is_some_and(|s| crate::pictures::is_name(&s.to_string_lossy())) {
+            let _ = patient(|| fs::remove_file(&p));
+        }
+    }
+    let _ = fs::remove_dir(pics);
     let _ = fs::remove_dir(dir);
 }
 

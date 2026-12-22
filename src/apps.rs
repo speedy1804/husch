@@ -3,7 +3,7 @@
 //! Dafuer startet Husch kurz sich selbst als Hilfsprozess (`--worker`). Windows
 //! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
 //! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
-use crate::search::normalize;
+use crate::{clips::{self, Fail, Kind}, pictures, search::normalize};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -44,7 +44,11 @@ pub enum Event {
     /// Ein Textbaustein liess sich nicht einfuegen.
     InsertFailed,
     /// Etwas wurde kopiert.
-    Clip(String),
+    Clip(Kind, String),
+    /// Dateien oder Bild liegen in der Zwischenablage (oder nicht), danach einfuegen?
+    ClipPut(std::result::Result<(), Fail>, bool),
+    /// Ansicht eines gemerkten Bildes: Name, Breite, Hoehe, Bildpunkte
+    View(String, Option<(u32, u32, Vec<u8>)>),
     /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
@@ -103,6 +107,26 @@ pub fn worker(args: &[String]) {
                 if sent.and_then(|_| out.flush()).is_err() {
                     return;
                 }
+            }
+        }
+        [c] if c == "clip-read" => {
+            if let Some(info) = pictures::capture() {
+                let _ = out.write_all(info.as_bytes());
+            }
+        }
+        [c, name, w, h] if c == "clip-view" => {
+            let Some((w, h)) = w.parse().ok().zip(h.parse().ok()) else { return };
+            if let Some((w, h, px)) = pictures::view(name, w, h) {
+                let _ = out.write_all(&w.to_le_bytes()).and_then(|_| out.write_all(&h.to_le_bytes())).and_then(|_| out.write_all(&px));
+            }
+        }
+        [c, kind] if c == "clip-put" => {
+            let mut data = String::new();
+            let _ = std::io::stdin().read_to_string(&mut data);
+            match clips::put(if kind == "image" { Kind::Image } else { Kind::Files }, &data) {
+                Ok(()) => {}
+                Err(Fail::Busy) => std::process::exit(1),
+                Err(Fail::Missing) => std::process::exit(2),
             }
         }
         [c, id] if c == "launch" => open(&target(id), None),
@@ -222,6 +246,9 @@ fn target(id: &str) -> HSTRING {
 }
 
 fn icon(id: &str, size: u32) -> Result<Pixels> {
+    if let Some(name) = id.strip_prefix("C|") {
+        return pictures::thumb(name, size).ok_or_else(|| E_FAIL.into());
+    }
     // Symbole fuer Dateien: "F|Schluessel|Pfad"
     let name = match id.strip_prefix("F|").and_then(|f| f.split_once('|')) {
         Some((_, path)) => HSTRING::from(path),
@@ -285,6 +312,48 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32) {
             let _ = c.wait();
         }
         out.send(Event::IconsDone);
+    });
+}
+
+/// Laesst den Hilfsprozess das Bild aus der Zwischenablage speichern. Laeuft schon im Hintergrund.
+pub fn keep_picture(out: &Out) {
+    if let Ok(o) = helper(&["clip-read"]).and_then(|c| c.wait_with_output())
+        && !o.stdout.is_empty()
+    {
+        out.send(Event::Clip(Kind::Image, String::from_utf8_lossy(&o.stdout).into_owned()));
+    }
+}
+
+pub fn view_picture(out: Out, name: &str, w: u32, h: u32) {
+    let name = name.to_string();
+    thread::spawn(move || {
+        let o = helper(&["clip-view", &name, &w.to_string(), &h.to_string()]).and_then(|c| c.wait_with_output());
+        let px = o.ok().and_then(|o| {
+            let (w, rest) = o.stdout.split_first_chunk()?;
+            let (h, px) = rest.split_first_chunk()?;
+            let (w, h) = (u32::from_le_bytes(*w), u32::from_le_bytes(*h));
+            (px.len() as u64 == w as u64 * h as u64 * 4).then(|| (w, h, px.to_vec()))
+        });
+        out.send(Event::View(name, px));
+    });
+}
+
+/// Legt gemerkte Dateien oder ein Bild wieder in die Zwischenablage.
+pub fn put_clip(out: Out, kind: Kind, data: String, paste: bool) {
+    thread::spawn(move || {
+        let run = || {
+            let mut c = helper(&["clip-put", if kind == Kind::Image { "image" } else { "files" }])?;
+            if let Some(mut i) = c.stdin.take() {
+                i.write_all(data.as_bytes())?;
+            }
+            c.wait()
+        };
+        let r = match run().ok().and_then(|s| s.code()) {
+            Some(0) => Ok(()),
+            Some(2) => Err(Fail::Missing),
+            _ => Err(Fail::Busy),
+        };
+        out.send(Event::ClipPut(r, paste));
     });
 }
 

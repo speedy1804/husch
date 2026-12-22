@@ -39,6 +39,9 @@ const MOVE_S: f32 = 0.12;
 const SCROLL_S: f32 = 0.20;
 const PAGE_S: f32 = 0.20;
 const PAGE_X: f32 = 56.0;
+/// Groesste Vorschau eines gemerkten Bildes
+const VIEW_W: f32 = 300.0;
+const VIEW_H: f32 = 330.0;
 /// Liste der Aktionen (Strg+K)
 const P_W: f32 = 380.0;
 const P_ROW: f32 = 36.0;
@@ -62,7 +65,8 @@ pub enum Action {
     Sure(Option<Yes>),
     Texts(Texts),
     /// Eintrag im Zwischenablage-Verlauf
-    Clip(u64),
+    /// Nummer, Schluessel fuer das Symbol und bei Dateien der Pfad dazu
+    Clip(u64, Rc<str>, Rc<str>),
     Log(Log),
 }
 
@@ -242,6 +246,10 @@ pub struct Launcher {
     text_x: f32,
     mouse: (i32, i32),
     icons: RefCell<HashMap<Rc<str>, Icon>>,
+    /// Zuletzt gezeigte Vorschauen gemerkter Bilder: Name, Bild, Groesse in Pixeln
+    views: Vec<(String, Option<ID2D1Bitmap>, u32, u32)>,
+    /// Eine Vorschau ist bestellt.
+    viewing: bool,
 }
 
 enum Icon {
@@ -340,6 +348,8 @@ impl Launcher {
                 text_x: 0.0,
                 mouse: (0, 0),
                 icons: RefCell::default(),
+                views: Vec::new(),
+                viewing: false,
             };
             l.set_theme(theme)?;
             Ok(l)
@@ -533,6 +543,9 @@ impl Launcher {
         let ids = self.items.iter().filter_map(|i| match &i.action {
             Action::App(id) if !have.contains_key(id) => Some(id.to_string()),
             Action::File(p, k) if asked.insert(k.clone()) && !have.contains_key(k) => Some(format!("{k}|{p}")),
+            Action::Clip(_, k, p) if !k.is_empty() && asked.insert(k.clone()) && !have.contains_key(k) => {
+                Some(if p.is_empty() { k.to_string() } else { format!("{k}|{p}") })
+            }
             _ => None,
         });
         (ids.collect(), self.icon_size())
@@ -541,6 +554,44 @@ impl Launcher {
     /// Symbole einzelner Programme koennten viele werden, deshalb nach der Dateisuche vergessen.
     pub fn drop_file_icons(&mut self) {
         self.icons.borrow_mut().retain(|k, _| !k.starts_with("F|"));
+    }
+
+    /// Ausgewaehltes Bild im Zwischenablage-Verlauf
+    fn picture(&self) -> Option<&str> {
+        match &self.items.get(self.sel)?.action {
+            Action::Clip(_, k, _) => k.strip_prefix("C|"),
+            _ => None,
+        }
+    }
+
+    /// Bild, dessen Vorschau noch fehlt, mit der groessten passenden Breite und Hoehe
+    pub fn want_view(&mut self) -> Option<(String, u32, u32)> {
+        if self.viewing || !self.visible {
+            return None;
+        }
+        let name = self.picture().filter(|p| !self.views.iter().any(|v| v.0 == *p))?.to_string();
+        self.viewing = true;
+        Some((name, self.px(VIEW_W) as u32, self.px(VIEW_H) as u32))
+    }
+
+    pub fn put_view(&mut self, name: String, view: Option<(u32, u32, Vec<u8>)>) {
+        self.viewing = false;
+        let (w, h) = view.as_ref().map_or((0, 0), |v| (v.0, v.1));
+        let b = view.and_then(|(w, h, px)| self.gfx.bitmap(w, h, &px));
+        self.views.push((name, b, w, h));
+        if self.views.len() > 6 {
+            self.views.remove(0);
+        }
+    }
+
+    /// Vergisst Vorschau und Vorschaubild, `None` = alle.
+    pub fn forget(&mut self, name: Option<&str>) {
+        self.views.retain(|v| name.is_some_and(|n| n != v.0));
+        self.icons.borrow_mut().retain(|k, _| k.strip_prefix("C|").is_none_or(|k| name.is_some_and(|n| n != k)));
+    }
+
+    pub fn drop_views(&mut self) {
+        self.views.clear();
     }
 
     pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
@@ -645,7 +696,7 @@ impl Launcher {
     fn run_label(&self) -> &'static str {
         match self.selected() {
             Some(Action::Copy(_)) => "Kopieren",
-            Some(Action::Snippet(..) | Action::Clip(_)) => "Einfügen",
+            Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
             Some(Action::Log(Log::Switch | Log::Wipe)) => "Auswählen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
@@ -684,9 +735,9 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(_) | Action::Log(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) => {}
             }
-            if let Action::Clip(_) = i.action {
+            if let Action::Clip(..) = i.action {
                 add("Nur kopieren", "Strg+↵", Next::CopyClip);
                 add("Löschen", "Strg+D", Next::Remove);
             }
@@ -845,6 +896,11 @@ impl Launcher {
         let gap = self.snap(gap);
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
+        // Neben der Vorschau bleibt der Liste weniger Platz.
+        let picture = self.picture();
+        let view = picture.and_then(|p| self.views.iter().find(|v| v.0 == p));
+        let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
+        let px = self.scale;
         let more = std::cell::Cell::new(self.more);
         let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
         let icons = &self.icons;
@@ -893,7 +949,7 @@ impl Launcher {
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
                     }
                     let kw = g.width(it.kind, &f.small);
-                    let room = W - 50.0 - kw - 56.0;
+                    let room = right - 50.0 - kw - 56.0;
                     let title = shorten(g, &it.title, &f.body, room);
                     c.text(&title, &f.body, rect(56.0, y, 56.0 + room, y + ROW), t.text());
                     if !it.sub.is_empty() {
@@ -903,9 +959,21 @@ impl Launcher {
                             c.text(&shorten(g, &it.sub, &f.small, left), &f.small, rect(x, y, x + left, y + ROW), t.text2());
                         }
                     }
-                    c.text(it.kind, &f.small, rect(W - 22.0 - kw, y, W, y + ROW), t.text2());
+                    c.text(it.kind, &f.small, rect(right - 22.0 - kw, y, right, y + ROW), t.text2());
                     if it.pinned {
-                        c.text("\u{E718}", &f.pin, rect(W - 46.0 - kw, y, W - 28.0 - kw, y + ROW), t.text3());
+                        c.text("\u{E718}", &f.pin, rect(right - 46.0 - kw, y, right - 28.0 - kw, y + ROW), t.text3());
+                    }
+                }
+                if let Some((_, Some(b), w, h)) = view {
+                    let (w, h) = (*w as f32 / px, *h as f32 / px);
+                    let snap = |v: f32| (v * px).round() / px;
+                    let (x, y) = (snap(W - 18.0 - w), snap(SEARCH + 18.0));
+                    let card = rect(x - 6.0, y - 6.0, x + w + 6.0, y + h + 6.0);
+                    c.fill(card, 8.0, t.panel());
+                    c.stroke(card, 8.0, 1.0, t.line());
+                    unsafe {
+                        let dc: &ID2D1RenderTarget = c.dc;
+                        dc.DrawBitmap(b, Some(&rect(x, y, x + w, y + h)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                     }
                 }
                 if items.is_empty() {
@@ -960,6 +1028,7 @@ impl Launcher {
             if scale != self.scale {
                 self.scale = scale;
                 self.icons.borrow_mut().clear();
+                self.views.clear();
                 self.paint_static()?;
             }
             self.caret_on = true;
@@ -1303,7 +1372,7 @@ fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::bo
 }
 
 fn draw_icon(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
-    let (Action::App(id) | Action::File(_, id)) = a else { return false };
+    let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _)) = a else { return false };
     let mut map = icons.borrow_mut();
     let Some(e) = map.get_mut(id) else { return false };
     if let Icon::Raw(p) = e {

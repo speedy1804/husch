@@ -88,7 +88,7 @@ pub const ALL: &[Command] = &[
         id: "husch:clips",
         title: "Zwischenablage-Verlauf",
         names: &["Clipboard History", "Zwischenablage", "Verlauf der Zwischenablage"],
-        words: "kopiert kopieren einfügen copy paste clipboard",
+        words: "kopiert kopieren einfügen copy paste clipboard bilder screenshots dateien",
         glyph: '\u{F0E3}',
     },
     Command {

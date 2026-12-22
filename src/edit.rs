@@ -164,6 +164,7 @@ mod tests {
     /// Laeuft in einer eigenen Window Station, die echte Zwischenablage bleibt unberuehrt.
     #[test]
     fn clipboard() {
+        use crate::{clips::{self, Found, Kind}, pictures};
         use windows::{Win32::UI::WindowsAndMessaging::*, core::w};
         let job = std::thread::spawn(|| unsafe {
             let old = GetProcessWindowStation();
@@ -181,7 +182,7 @@ mod tests {
                 e.set("");
                 e.paste(h);
                 assert_eq!(e.string(), t);
-                assert_eq!(crate::clips::read(), Some(Some(t.into())));
+                assert_eq!(clips::read(), Some(Found::Text(t.into())));
             }
             // Windows meldet jede Aenderung, und Geheimes bleibt draussen.
             AddClipboardFormatListener(h).unwrap();
@@ -198,8 +199,29 @@ mod tests {
                 let zero = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4).unwrap();
                 SetClipboardData(RegisterClipboardFormatW(name), Some(HANDLE(zero.0))).unwrap();
                 CloseClipboard().unwrap();
-                assert_eq!(crate::clips::read(), Some((!secret).then(|| "A".to_string())));
+                assert_eq!(clips::read(), Some(if secret { Found::Nothing } else { Found::Text("A".into()) }));
             }
+            // Dateien und Bilder: hineinlegen und genauso wieder herausbekommen
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            clips::put(Kind::Files, "C:\\Windows\\\nC:\\gibt es nicht\nC:\\Windows\\win.ini").unwrap();
+            assert_eq!(clips::read(), Some(Found::Files("C:\\Windows\nC:\\Windows\\win.ini".into())));
+            assert_eq!(clips::put(Kind::Files, "C:\\gibt es nicht"), Err(clips::Fail::Missing));
+            // Nur Bildpunkte, wie von der Drucken-Taste
+            let dib = pictures::dib(&pictures::tests::sample(123, 45)).unwrap();
+            OpenClipboard(Some(h)).unwrap();
+            EmptyClipboard().unwrap();
+            let g = GlobalAlloc(GMEM_MOVEABLE, dib.len()).unwrap();
+            std::ptr::copy_nonoverlapping(dib.as_ptr(), GlobalLock(g) as *mut u8, dib.len());
+            let _ = GlobalUnlock(g);
+            SetClipboardData(8, Some(HANDLE(g.0))).unwrap();
+            CloseClipboard().unwrap();
+            assert_eq!(clips::read(), Some(Found::Image));
+            let info = pictures::capture().unwrap();
+            assert!(info.contains(" 123 45 "), "{info}");
+            // Wieder eingefuegt ist es dasselbe Bild, der Verlauf zeigt es also nicht doppelt.
+            clips::put(Kind::Image, &info).unwrap();
+            assert_eq!((clips::read(), pictures::capture()), (Some(Found::Image), Some(info.clone())));
+            pictures::remove(&info[..16]);
             let _ = DestroyWindow(h);
             assert!(SetProcessWindowStation(old) != 0);
             assert_eq!(GetClipboardSequenceNumber(), before);

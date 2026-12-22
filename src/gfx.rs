@@ -113,6 +113,20 @@ impl Gfx {
         Ok(Layer { visual: unsafe { self.dcomp.CreateVisual()? }, surface: None, buffer: None, size: (0, 0) })
     }
 
+    /// Bild aus BGRA-Punkten mit vormultipliziertem Alpha
+    pub fn bitmap(&self, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap> {
+        if px.len() as u64 != w as u64 * h as u64 * 4 {
+            return None;
+        }
+        let kind = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let dc: &ID2D1RenderTarget = &self.dc;
+        unsafe { dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &kind).ok() }
+    }
+
     pub fn commit(&self) -> Result<()> {
         unsafe { self.dcomp.Commit() }
     }

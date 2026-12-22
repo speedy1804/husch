@@ -2,7 +2,9 @@
 use std::{fs, path::PathBuf};
 
 pub fn path(name: &str) -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("Husch");
+    // Tests bekommen einen eigenen Ordner.
+    let base = if cfg!(test) { std::env::temp_dir().join("husch-test") } else { std::env::var_os("APPDATA")?.into() };
+    let dir = base.join("Husch");
     fs::create_dir_all(&dir).ok()?;
     Some(dir.join(name))
 }
