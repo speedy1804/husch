@@ -240,6 +240,11 @@ impl App {
         // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
         let sub = match c.cmd {
             commands::Cmd::Files => self.file_keys(),
+            Cmd::Reindex => match self.files.stamp {
+                _ if self.files.building() => "Läuft gerade".into(),
+                Some(t) => format!("Zuletzt {}", schedule::ago(schedule::now() - t)),
+                None => String::new(),
+            },
             commands::Cmd::AutoDark => match self.cfg.auto {
                 Auto::Off => "Aus",
                 Auto::Times => "Uhrzeiten",
@@ -714,6 +719,17 @@ impl App {
         }
     }
 
+    /// Zeigt den Stand des Datei-Index in den Einstellungen.
+    fn show_index(&mut self) {
+        let state = (self.files.building(), self.files.stamp);
+        if let Some(s) = &mut self.settings
+            && s.index != state
+        {
+            s.index = state;
+            self.reply(Reply::None);
+        }
+    }
+
     fn locate(&mut self) {
         if !std::mem::replace(&mut self.locating, true) {
             apps::find_place(self.out.clone());
@@ -908,8 +924,18 @@ impl App {
                 }
                 apps::Event::Indexed(ok) => {
                     self.files.finished(ok);
+                    self.show_index();
                     if self.ui.files {
                         self.search(true)?;
+                    }
+                    if std::mem::take(&mut self.files.asked) {
+                        let text = if ok { "Datei-Index ist fertig aufgebaut." } else { "Der Datei-Index ließ sich nicht aufbauen." };
+                        if self.ui.visible {
+                            self.ui.flash = Some(text);
+                            paint = true;
+                        } else {
+                            self.tell(text);
+                        }
                     }
                 }
                 apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
@@ -1238,6 +1264,14 @@ impl App {
                     self.usage.add("husch:files");
                     return self.enter_files("");
                 }
+                if a == Action::Cmd(Cmd::Reindex) {
+                    self.usage.add("husch:reindex");
+                    self.files.rebuild();
+                    self.show_index();
+                    // Bleibt offen und meldet sich, wenn der Index fertig ist.
+                    self.ui.flash = Some("Der Datei-Index wird neu aufgebaut …");
+                    return self.ui.paint();
+                }
                 if a == Action::Cmd(Cmd::Clips) {
                     self.usage.add("husch:clips");
                     return self.enter_clips(true);
@@ -1331,7 +1365,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::AutoDark | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
+            Cmd::Files | Cmd::Reindex | Cmd::AutoDark | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1433,6 +1467,7 @@ impl App {
         match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note(), tab) {
             Ok(s) => {
                 self.settings = Some(s);
+                self.show_index();
                 self.bind();
                 self.reply(Reply::None);
             }
@@ -1517,6 +1552,10 @@ impl App {
                 }
             }
             Reply::Locate => self.locate(),
+            Reply::Reindex => {
+                self.files.rebuild();
+                self.show_index();
+            }
             Reply::Wipe => {
                 self.clips.clear();
                 self.ui.forget(None);
@@ -1684,6 +1723,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 a.clips.prune(schedule::now());
                 a.clips.save();
                 a.files.refresh();
+                a.show_index();
                 Ok(())
             })
         }

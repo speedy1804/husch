@@ -9,6 +9,8 @@ pub enum Cmd {
     ToggleTheme,
     AutoDark,
     Files,
+    /// Datei-Index neu aufbauen
+    Reindex,
     /// Seite mit allen Textbausteinen
     Texts,
     NewText,
@@ -82,6 +84,14 @@ pub const ALL: &[Command] = &[
         names: &["Search Files", "File Search", "Dateisuche"],
         words: "ordner find explorer folder",
         glyph: '\u{EC50}',
+    },
+    Command {
+        cmd: Cmd::Reindex,
+        id: "husch:reindex",
+        title: "Datei-Index neu aufbauen",
+        names: &["Rebuild File Index", "Reindex Files", "Index neu aufbauen", "Dateiindex neu aufbauen"],
+        words: "dateisuche ordner aktualisieren erstellen refresh",
+        glyph: '\u{E72C}',
     },
     Command {
         cmd: Cmd::Clips,
@@ -261,6 +271,10 @@ mod tests {
             ("einstellungen imp", Cmd::Import),
             ("search files", Cmd::Files),
             ("datei", Cmd::Files),
+            ("index", Cmd::Reindex),
+            ("dateiindex", Cmd::Reindex),
+            ("datei-index", Cmd::Reindex),
+            ("reindex", Cmd::Reindex),
             ("textbausteine", Cmd::Texts),
             ("snippets", Cmd::Texts),
             ("neuer text", Cmd::NewText),

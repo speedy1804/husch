@@ -175,6 +175,18 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Wie lange etwas her ist, in Sekunden
+pub fn ago(s: i64) -> String {
+    const DAY: i64 = 86400;
+    match s {
+        ..60 => "gerade eben".into(),
+        60..3600 => format!("vor {} Min.", s / 60),
+        3600..DAY => format!("vor {} Std.", s / 3600),
+        _ if s < 2 * DAY => "vor 1 Tag".into(),
+        _ => format!("vor {} Tagen", s / DAY),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

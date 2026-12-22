@@ -180,6 +180,10 @@ pub struct Files {
     ask: Option<Sender<Ask>>,
     building: Option<Instant>,
     built: Option<Instant>,
+    /// Wann der vorhandene Index entstand, Unixzeit
+    pub stamp: Option<i64>,
+    /// Jemand hat den Neuaufbau selbst ausgeloest und wartet auf eine Meldung.
+    pub asked: bool,
     /// Nummer der letzten Anfrage und des letzten Ergebnisses
     want: u64,
     pub shown: u64,
@@ -192,7 +196,9 @@ impl Files {
             let f = fresh.clone();
             let _ = thread::Builder::new().stack_size(256 * 1024).spawn(move || watch(d, f));
         }
-        Self { out, fresh, ask: None, building: None, built: None, want: 0, shown: 0 }
+        let made = store::path(FILE).and_then(|p| fs::metadata(p).ok()?.modified().ok());
+        let stamp = made.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        Self { out, fresh, ask: None, building: None, built: None, stamp, asked: false, want: 0, shown: 0 }
     }
 
     pub fn ready(&self) -> bool {
@@ -203,7 +209,24 @@ impl Files {
     pub fn refresh(&mut self) {
         let missing = !self.ready();
         let old = self.built.is_none_or(|t| t.elapsed() > MAX_AGE) || self.fresh.stale.load(Ordering::Relaxed);
-        if self.building.is_some() || !(missing || old) {
+        if missing || old {
+            // Beim ersten Mal wartet jemand darauf, sonst laeuft es mit niedrigster Prioritaet.
+            self.start(missing);
+        }
+    }
+
+    pub fn building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    /// Baut den Index sofort neu. Laeuft das schon, bleibt es dabei.
+    pub fn rebuild(&mut self) {
+        self.asked = true;
+        self.start(true);
+    }
+
+    fn start(&mut self, fast: bool) {
+        if self.building() {
             return;
         }
         let Some(file) = store::path(NEW) else { return };
@@ -211,8 +234,7 @@ impl Files {
         self.fresh.stale.store(false, Ordering::Relaxed);
         let out = self.out.clone();
         thread::spawn(move || {
-            // Beim ersten Mal wartet jemand darauf, sonst laeuft es mit niedrigster Prioritaet.
-            let ok = index_helper(&file, missing);
+            let ok = index_helper(&file, fast);
             out.send(Event::Indexed(ok));
         });
     }
@@ -223,6 +245,7 @@ impl Files {
             return;
         }
         self.built = Some(Instant::now());
+        self.stamp = Some(crate::schedule::now());
         self.fresh.paths.lock().unwrap().retain(|_, v| v.0 >= start);
         match &self.ask {
             Some(a) => {

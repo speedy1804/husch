@@ -131,14 +131,7 @@ impl Clip {
     }
 
     pub fn note(&self, now: i64) -> String {
-        let s = (now - self.at).max(0);
-        let ago = match s {
-            0..60 => "gerade eben".into(),
-            60..3600 => format!("vor {} Min.", s / 60),
-            3600..DAY => format!("vor {} Std.", s / 3600),
-            _ if s < 2 * DAY => "vor 1 Tag".into(),
-            _ => format!("vor {} Tagen", s / DAY),
-        };
+        let ago = crate::schedule::ago(now - self.at);
         match self.kind {
             Kind::Text => match self.text.trim().lines().count() {
                 0 | 1 => ago,

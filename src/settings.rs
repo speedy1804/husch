@@ -75,6 +75,8 @@ enum Ctl {
     FileKey,
     /// Dateisuche sofort oder erst nach der Leertaste
     FileNow,
+    /// Datei-Index neu aufbauen
+    Reindex,
     /// Sekunden, in denen die Dateisuche offen bleibt
     Resume,
     Auto,
@@ -102,7 +104,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 55;
+    const COUNT: usize = 56;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -132,6 +134,7 @@ impl Ctl {
             Ctl::ClipKey => 52,
             Ctl::ClipDays => 53,
             Ctl::Wipe => 54,
+            Ctl::Reindex => 55,
         }
     }
 
@@ -173,6 +176,8 @@ pub enum Reply {
     /// Hotkey freigeben, damit er neu eingegeben werden kann
     Record,
     Pick(bool),
+    /// Datei-Index neu aufbauen
+    Reindex,
     Locate,
     /// Einstellungen in eine Datei schreiben (`true`) oder daraus lesen
     Transfer(bool),
@@ -188,6 +193,8 @@ pub struct Settings {
     pub note: String,
     /// Die Frage nach dem Standort laeuft
     locating: bool,
+    /// Stand des Datei-Index: laeuft gerade ein Neuaufbau, wann entstand der letzte (Unixzeit)?
+    pub index: (bool, Option<i64>),
     /// Einmalige Meldung unten, bis zur naechsten Eingabe
     pub message: &'static str,
     gfx: Gfx,
@@ -368,6 +375,7 @@ impl Settings {
                     cfg,
                     note,
                     locating: false,
+                    index: (false, None),
                     message: "",
                     _target: target,
                     layer,
@@ -679,7 +687,7 @@ impl Settings {
                 wide(Ctl::ClipDays, row(2.0), 64.0, 0.0),
                 wide(Ctl::Wipe, row(3.0), 208.0, 0.0),
             ],
-            Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0))],
+            Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0)), wide(Ctl::Reindex, row(2.0), 208.0, 0.0)],
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
                 let mut v = vec![
@@ -706,7 +714,8 @@ impl Settings {
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
-            Tab::View | Tab::Files => return String::new(),
+            Tab::View => return String::new(),
+            Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
             Tab::Clips => {
                 return match self.recording {
                     Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
@@ -766,6 +775,11 @@ impl Settings {
         let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.is_some();
+        let index_text = if self.index.0 { "Wird aufgebaut …" } else { "Neu aufbauen" };
+        let index_note = match self.index.1 {
+            Some(t) => format!("Zuletzt {}. Sonst einmal am Tag von allein", schedule::ago(schedule::now() - t)),
+            None => "Noch keiner vorhanden".into(),
+        };
         let key = &self.cfg.file_key;
         let now_note = if !self.cfg.file_now {
             format!("Aus: erst nach {key} und Leertaste")
@@ -839,6 +853,7 @@ impl Settings {
                 Tab::Files => {
                     row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
                     row(nth(1.0), "Dateisuche sofort öffnen", &now_note);
+                    row(nth(2.0), "Datei-Index", &index_note);
                 }
                 Tab::Clips => {
                     row(nth(0.0), "Kopiertes merken", "Öffnen: „Zwischenablage“ ins Suchfeld tippen");
@@ -1059,6 +1074,10 @@ impl Settings {
                         button(*r, border);
                         c.text(if *k == Ctl::Export { "Exportieren" } else { "Importieren" }, center, *r, ink);
                     }
+                    Ctl::Reindex => {
+                        button(*r, border);
+                        c.text(index_text, center, *r, ink);
+                    }
                     Ctl::Latest => {
                         button(*r, border);
                         c.text("Neueste Version ansehen", center, *r, ink);
@@ -1269,6 +1288,10 @@ impl Settings {
                 self.locating = true;
                 self.message = "";
                 Reply::Locate
+            }
+            Ctl::Reindex => {
+                self.message = "";
+                Reply::Reindex
             }
             Ctl::Latest => {
                 crate::apps::show_latest();
