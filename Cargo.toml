@@ -5,6 +5,17 @@ edition = "2024"
 description = "Schlanker, nativer Launcher fuer Windows 11"
 publish = false
 build = "build.rs"
+default-run = "husch"
+
+[[bin]]
+name = "husch"
+path = "src/main.rs"
+
+# Verschiebt Fenster von Programmen mit Adminrechten, siehe tools/helfer.ps1.
+[[bin]]
+name = "husch-fenster"
+path = "src/bin/husch-fenster.rs"
+test = false
 
 [dependencies]
 # Offizielle Windows-Anbindung von Microsoft; die zweite Crate liefert nur

@@ -18,16 +18,19 @@ fn main() {
     println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-changed=build.rs");
     let rc = find_rc().expect("rc.exe nicht gefunden: Windows SDK installieren");
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("husch.res");
-    let status = Command::new(rc)
-        .current_dir("assets")
-        .args(["/nologo", "/fo"])
-        .arg(&out)
-        .arg("husch.rc")
-        .status()
-        .expect("rc.exe konnte nicht gestartet werden");
-    assert!(status.success(), "rc.exe meldet einen Fehler");
-    println!("cargo:rustc-link-arg-bins={}", out.display());
+    // Der Helfer fuer Admin-Fenster braucht ein eigenes Manifest.
+    for (bin, name) in [("husch", "husch"), ("husch-fenster", "fenster")] {
+        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{name}.res"));
+        let status = Command::new(&rc)
+            .current_dir("assets")
+            .args(["/nologo", "/fo"])
+            .arg(&out)
+            .arg(format!("{name}.rc"))
+            .status()
+            .expect("rc.exe konnte nicht gestartet werden");
+        assert!(status.success(), "rc.exe meldet einen Fehler");
+        println!("cargo:rustc-link-arg-bin={bin}={}", out.display());
+    }
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     // Auch fest verknuepfte DLLs nur aus System32 laden (Schutz vor untergeschobenen DLLs).
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");

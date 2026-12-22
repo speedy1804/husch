@@ -34,9 +34,17 @@ Projektpfad sehr lang, hilft ein kurzer Zielordner über `CARGO_TARGET_DIR`.
 `tools/install.ps1 -Exe <Pfad>` kopiert sie nach `%LOCALAPPDATA%\Programs\Husch`.
 Beim ersten Start von dort schaltet Husch den Autostart ein.
 
+### Fenster-Helfer (freiwillig)
+
+Fenster von Programmen mit Adminrechten, etwa den Task-Manager, darf Husch nicht verschieben.
+Dafür gibt es `husch-fenster.exe` mit der Windows-Erlaubnis „UIAccess“. Er kann nur zentrieren und
+fast maximieren und endet danach. `tools/helfer.ps1` legt ihn mit einmaligen Adminrechten in den
+Programmordner und unterschreibt ihn mit einem Zertifikat, das nur auf diesem PC gilt und dessen
+geheimer Schlüssel sofort gelöscht wird. `-Entfernen` macht beides rückgängig.
+
 ## Sicherheit
 
-- läuft ohne Adminrechte
+- läuft ohne Adminrechte, auch mit dem Fenster-Helfer
 - enthält keinen eigenen Netzwerkcode, keine Telemetrie, keine Updates
 - kein Keyboard-Hook, Hotkeys nur über `RegisterHotKey`
 - direkte Abhängigkeiten nur von Microsoft: `windows` (Zugriff auf Windows) und

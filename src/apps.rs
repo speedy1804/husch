@@ -6,7 +6,7 @@
 use crate::search::normalize;
 use std::{
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     rc::Rc,
     sync::mpsc::Sender,
@@ -16,7 +16,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::Com::*,
+        System::{Com::*, Threading::{GetExitCodeProcess, WaitForSingleObject}},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -39,6 +39,8 @@ pub enum Event {
     Icon(String, u32, Option<Pixels>),
     IconsDone,
     ThemeFailed,
+    /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
+    FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
     Picked(bool, String),
     /// Neuer Datei-Index fertig (erfolgreich?)
@@ -94,6 +96,11 @@ pub fn worker(args: &[String]) {
         [c, id] if c == "launch" => open(&target(id), None),
         [c, id] if c == "admin" => admin(&target(id), None),
         [c, file] if c == "admin-file" => admin(&HSTRING::from(file), Path::new(file).parent()),
+        [c, h, fit] if c == "fit"
+            && !h.parse::<isize>().ok().zip(crate::window::Fit::parse(fit)).zip(fit_helper())
+                .is_some_and(|((h, fit), exe)| run_helper(&exe, &format!("{h} {}", fit.arg()))) => {
+                std::process::exit(1);
+            }
         [c, file] if c == "open" => open(&HSTRING::from(file), Path::new(file).parent()),
         [c, file] if c == "reveal" => {
             let _ = reveal(file);
@@ -303,6 +310,44 @@ pub fn launch_admin(id: &str) {
 
 pub fn launch_file_admin(path: &str) {
     hand_over(&["admin-file", path]);
+}
+
+/// Der installierte Helfer fuer Admin-Fenster. Gesucht wird nur im geschuetzten Programmordner.
+pub fn fit_helper() -> Option<PathBuf> {
+    let dir = unsafe { take(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?) };
+    Some(Path::new(&dir).join("Husch").join("husch-fenster.exe")).filter(|p| p.is_file())
+}
+
+/// Verschiebt ein Admin-Fenster ueber den Helfer.
+pub fn fit_admin(out: Out, h: HWND, fit: crate::window::Fit) {
+    let h = (h.0 as isize).to_string();
+    thread::spawn(move || {
+        if !helper(&["fit", &h, &fit.arg()]).and_then(|mut c| c.wait()).is_ok_and(|s| s.success()) {
+            out.send(Event::FitFailed);
+        }
+    });
+}
+
+/// UIAccess gibt es nur ueber die Shell, ein direkter Start wird abgelehnt.
+fn run_helper(exe: &Path, args: &str) -> bool {
+    let (exe, args) = (HSTRING::from(exe.as_os_str()), HSTRING::from(args));
+    unsafe {
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
+            return false;
+        }
+        let mut code = 1;
+        let done = WaitForSingleObject(i.hProcess, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(i.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(i.hProcess);
+        done && code == 0
+    }
 }
 
 /// Dateien, die Windows als Administrator starten kann

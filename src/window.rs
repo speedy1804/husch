@@ -15,7 +15,27 @@ pub enum Fit {
     Almost(i32),
 }
 
-fn suitable(h: HWND) -> bool {
+impl Fit {
+    /// Form fuer die Befehlszeile des Helfers
+    pub fn arg(self) -> String {
+        match self {
+            Fit::Center => "center".into(),
+            Fit::Almost(p) => p.to_string(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        if s == "center" {
+            return Some(Fit::Center);
+        }
+        s.parse().ok().filter(|p| (50..=100).contains(p)).map(Fit::Almost)
+    }
+}
+
+/// Meldung, wenn Windows das Verschieben wegen Adminrechten verbietet
+pub const ADMIN: &str = "Dieses Programm läuft mit Adminrechten. Dafür braucht Husch den Fenster-Helfer.";
+
+pub fn suitable(h: HWND) -> bool {
     unsafe {
         if h.is_invalid() || !IsWindowVisible(h).as_bool() {
             return false;
@@ -110,9 +130,7 @@ pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
         }
         match SetWindowPos(h, None, l, t, r - l, b - t, flags) {
             Ok(()) => Ok(()),
-            Err(e) if e.code() == E_ACCESSDENIED => {
-                Err("Dieses Programm läuft mit Adminrechten. Windows erlaubt Husch nicht, es zu verschieben.")
-            }
+            Err(e) if e.code() == E_ACCESSDENIED => Err(ADMIN),
             Err(_) => Err("Windows hat das Verschieben abgelehnt."),
         }
     }
@@ -142,6 +160,15 @@ mod tests {
     use super::*;
     fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         RECT { left, top, right, bottom }
+    }
+    #[test]
+    fn helper_arguments() {
+        for f in [Fit::Center, Fit::Almost(50), Fit::Almost(100)] {
+            assert!(Fit::parse(&f.arg()) == Some(f));
+        }
+        for bad in ["", "49", "101", "-90", "Center", "90 ", "9e1"] {
+            assert!(Fit::parse(bad).is_none(), "{bad}");
+        }
     }
     #[test]
     fn placement() {

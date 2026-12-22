@@ -395,6 +395,9 @@ impl App {
                     }
                 }
                 apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
+                apps::Event::FitFailed => {
+                    tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
+                }
                 apps::Event::ThemeFailed => {
                     tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
                 }
@@ -859,6 +862,13 @@ impl App {
 
     fn fit(&self, f: window::Fit) {
         let r = self.prev.ok_or("Es ist kein passendes Fenster offen.").and_then(|h| window::apply(h, f));
+        // Admin-Fenster darf nur der Helfer anfassen, falls er installiert ist.
+        if r == Err(window::ADMIN)
+            && let Some(h) = self.prev
+            && apps::fit_helper().is_some()
+        {
+            return apps::fit_admin(self.out.clone(), h, f);
+        }
         if let Err(text) = r {
             tray::notify(self.ui.hwnd, "Fenster nicht verschoben", text);
         }
