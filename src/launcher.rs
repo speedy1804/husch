@@ -294,7 +294,8 @@ impl Launcher {
     fn paint_static(&mut self) -> Result<()> {
         let (t, s) = (self.theme, self.scale);
         self.back.draw(&self.gfx, 8, 8, 1.0, |c| {
-            unsafe { c.dc.Clear(Some(&premul(t.back()))) };
+            // Clear rechnet die Deckkraft selbst ein, die Farbe darf es nicht schon sein.
+            unsafe { c.dc.Clear(Some(&t.back())) };
             Ok(())
         })?;
         let (w, h) = (self.px(W), self.px(H));
@@ -1120,13 +1121,6 @@ impl Launcher {
         self.sync_mark()?;
         self.paint()
     }
-}
-
-fn premul(mut c: D2D1_COLOR_F) -> D2D1_COLOR_F {
-    c.r *= c.a;
-    c.g *= c.a;
-    c.b *= c.a;
-    c
 }
 
 /// Zeichnet das Symbol, falls es schon geladen ist.
