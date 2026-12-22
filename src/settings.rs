@@ -8,6 +8,7 @@ use crate::{
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
     schedule,
+    snippets::{self, Snippet},
     theme::{Theme, rgba},
 };
 use windows::{
@@ -32,6 +33,10 @@ const STEP: f32 = ROW + 6.0;
 /// Hoehe der Zeile mit den Vorschaubildern
 const MODE_H: f32 = 110.0;
 const TAB_W: f32 = 104.0;
+/// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
+const SHOWN: usize = 6;
+const T_TOP: f32 = 106.0;
+const T_STEP: f32 = 38.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
 const T_BLINK: usize = 1;
@@ -44,13 +49,15 @@ pub enum Tab {
     View,
     Files,
     Design,
+    Texts,
 }
 
-const TABS: [(Tab, char, &str); 4] = [
+const TABS: [(Tab, char, &str); 5] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
     (Tab::Design, '\u{E793}', "Dark Mode"),
+    (Tab::Texts, '\u{E8D2}', "Textbausteine"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -78,10 +85,16 @@ enum Ctl {
     Latest,
     Wall(bool),
     Clear(bool),
+    /// Textbaustein in der n-ten sichtbaren Zeile
+    Name(u8),
+    Text(u8),
+    Key(u8),
+    Drop(u8),
+    New,
 }
 
 impl Ctl {
-    const COUNT: usize = 24;
+    const COUNT: usize = 50;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -101,7 +114,35 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
-            Ctl::Latest => 23,
+            Ctl::Latest => 24,
+            Ctl::Name(r) => 25 + r as usize * 4,
+            Ctl::Text(r) => 26 + r as usize * 4,
+            Ctl::Key(r) => 27 + r as usize * 4,
+            Ctl::Drop(r) => 28 + r as usize * 4,
+            Ctl::New => 49,
+        }
+    }
+
+    fn is_field(self) -> bool {
+        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_))
+    }
+
+    /// Zeile der Textbausteine
+    fn line(self) -> Option<usize> {
+        match self {
+            Ctl::Name(r) | Ctl::Text(r) | Ctl::Key(r) | Ctl::Drop(r) => Some(r as usize),
+            _ => None,
+        }
+    }
+
+    fn in_line(self, r: usize) -> Self {
+        let r = r as u8;
+        match self {
+            Ctl::Name(_) => Ctl::Name(r),
+            Ctl::Text(_) => Ctl::Text(r),
+            Ctl::Key(_) => Ctl::Key(r),
+            Ctl::Drop(_) => Ctl::Drop(r),
+            c => c,
         }
     }
 }
@@ -149,13 +190,22 @@ pub struct Settings {
     focus: Option<Ctl>,
     /// Fokusrahmen erst zeigen, wenn die Tastatur benutzt wird.
     ring: bool,
-    recording: bool,
+    /// Hier wird gerade eine Tastenkombination aufgenommen.
+    recording: Option<Ctl>,
     autostart: bool,
     percent: Edit,
     file_key: Edit,
     resume: Edit,
     a: Edit,
     b: Edit,
+    /// Name und Text je Textbaustein, in der Reihenfolge von `cfg.snippets`
+    texts: Vec<(Edit, Edit)>,
+    /// Erste sichtbare Zeile davon
+    first: usize,
+    /// Hotkeys, die schon ein anderes Programm hat
+    pub busy: Vec<(u32, u32)>,
+    /// Zuletzt geloeschter Textbaustein und sein Platz
+    gone: Option<(usize, Snippet)>,
     /// Zuletzt gezeigte Art der Felder; bleibt beim Ausblenden stehen.
     shown: Auto,
     hover: Option<Ctl>,
@@ -198,6 +248,31 @@ pub fn hotkey_name((m, vk): (u32, u32)) -> String {
         GetKeyNameTextW(((MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16) | ext << 24) as i32, &mut buf)
     };
     if n > 0 { s + &String::from_utf16_lossy(&buf[..n as usize]) } else { s + &format!("Taste {vk}") }
+}
+
+/// Zeichen, das AltGr (fuer Windows dasselbe wie Strg+Alt) mit dieser Taste schreibt, etwa das Euro-Zeichen.
+fn altgr(shift: bool, vk: u32) -> Option<char> {
+    let mut keys = [0u8; 256];
+    for k in [VK_CONTROL, VK_MENU, VK_SHIFT] {
+        keys[k.0 as usize] = if k != VK_SHIFT || shift { 0x80 } else { 0 };
+    }
+    let mut out = [0u16; 8];
+    // 4 = den Zustand der Tastatur nicht veraendern
+    let n = unsafe { ToUnicode(vk, MapVirtualKeyW(vk, MAPVK_VK_TO_VSC), Some(&keys), &mut out, 4) };
+    char::from_u32(out[0] as u32).filter(|c| n != 0 && *c > ' ')
+}
+
+/// Warum sich eine Kombination nicht als Hotkey fuer einen Textbaustein eignet
+fn unfit((m, vk): (u32, u32)) -> Option<&'static str> {
+    let function = (0x70..=0x87).contains(&vk);
+    if m == 2 && !function {
+        return Some("Das brauchen andere Programme, etwa zum Kopieren. Nimm Umschalt dazu.");
+    }
+    if m == 1 && vk == 0x73 {
+        return Some("Alt+F4 schließt in Windows das Fenster. Bitte andere Tasten.");
+    }
+    let sign = m & 0b1011 == 3 && altgr(m & 4 != 0, vk).is_some();
+    sign.then_some("Damit schreibt deine Tastatur ein Zeichen wie € oder @. Bitte andere Tasten.")
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -277,7 +352,11 @@ impl Settings {
                     scale: 1.0,
                     focus: None,
                     ring: false,
-                    recording: false,
+                    recording: None,
+                    texts: Vec::new(),
+                    first: 0,
+                    busy: Vec::new(),
+                    gone: None,
                     autostart: on,
                     percent: Edit::default(),
                     file_key: Edit::default(),
@@ -363,6 +442,14 @@ impl Settings {
         };
         self.a.set(&a);
         self.b.set(&b);
+        let edit = |s: &str, lines| {
+            let mut e = Edit { lines, ..Default::default() };
+            e.set(s);
+            e
+        };
+        let both = |s: &Snippet| (edit(&s.name, false), edit(&s.text.replace('\n', &snippets::BREAK.to_string()), true));
+        self.texts = self.cfg.snippets.iter().map(both).collect();
+        self.first = self.first.min(self.texts.len().saturating_sub(SHOWN));
     }
 
     fn field(&mut self, c: Ctl) -> Option<&mut Edit> {
@@ -372,6 +459,8 @@ impl Settings {
             Ctl::Resume => Some(&mut self.resume),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
+            Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
+            Ctl::Text(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.1),
             _ => None,
         }
     }
@@ -411,7 +500,82 @@ impl Settings {
                 self.cfg.lon = parse_coord(&b, 180.0);
             }
         }
+        for (s, (n, t)) in self.cfg.snippets.iter_mut().zip(&self.texts) {
+            s.name = n.string().trim().into();
+            s.text = t.string().replace(snippets::BREAK, "\n");
+        }
         self.cfg != old
+    }
+
+    /// Sichtbare Zeilen der Textbausteine
+    fn lines(&self) -> usize {
+        self.texts.len().saturating_sub(self.first).min(SHOWN)
+    }
+
+    /// Zeigt die Textbausteine ab `first`. Der Fokus haengt an der Zeile und wird deshalb vorher geloest.
+    fn scroll(&mut self, first: usize) -> Reply {
+        let r = self.move_focus(None);
+        self.first = first.min(self.texts.len().saturating_sub(SHOWN));
+        r
+    }
+
+    /// Scrollt so, dass Textbaustein `i` zu sehen ist, und setzt den Fokus auf die Spalte von `c`.
+    fn go_to(&mut self, i: usize, c: Ctl) -> Reply {
+        let first = self.first.min(i).max((i + 1).saturating_sub(SHOWN));
+        let a = self.scroll(first);
+        let b = self.move_focus(Some(c.in_line(i - self.first)));
+        if let Reply::None = a { b } else { a }
+    }
+
+    pub fn wheel(&mut self, delta: i16) -> Reply {
+        let max = self.texts.len().saturating_sub(SHOWN);
+        let to = if delta > 0 { self.first.saturating_sub(1) } else { (self.first + 1).min(max) };
+        if self.tab != Tab::Texts || to == self.first || self.recording.is_some() {
+            return Reply::None;
+        }
+        self.pressed = None;
+        self.scroll(to)
+    }
+
+    fn add(&mut self) -> Reply {
+        if self.cfg.snippets.len() >= snippets::MAX {
+            self.message = "Mehr als 50 Textbausteine gehen nicht.";
+            return Reply::None;
+        }
+        self.commit();
+        // Ein noch leerer Baustein genuegt.
+        let i = self.cfg.snippets.iter().position(Snippet::is_empty).unwrap_or_else(|| {
+            self.cfg.snippets.push(Snippet::default());
+            self.cfg.snippets.len() - 1
+        });
+        self.fill_fields();
+        self.go_to(i, Ctl::Name(0));
+        Reply::Changed
+    }
+
+    fn remove(&mut self, line: usize) -> Reply {
+        self.commit();
+        let i = self.first + line;
+        if i < self.cfg.snippets.len() {
+            let s = self.cfg.snippets.remove(i);
+            if !s.is_empty() {
+                self.gone = Some((i, s));
+                self.message = "Gelöscht. Strg+Z holt den Textbaustein zurück.";
+            }
+            self.fill_fields();
+            self.move_focus(None);
+        }
+        Reply::Changed
+    }
+
+    fn undo(&mut self) -> Reply {
+        let Some((i, s)) = self.gone.take() else { return Reply::None };
+        self.commit();
+        let i = i.min(self.cfg.snippets.len());
+        self.cfg.snippets.insert(i, s);
+        self.fill_fields();
+        self.go_to(i, Ctl::Name(0));
+        Reply::Changed
     }
 
     /// Bedienelemente von oben nach unten; die Reihenfolge gilt auch fuer Tab.
@@ -420,6 +584,7 @@ impl Settings {
         let mut v = Self::tabs();
         v.extend(Self::places(self.tab, if open { 1.0 } else { 0.0 }));
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
+        v.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
         v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
@@ -457,6 +622,22 @@ impl Settings {
                     wide(Ctl::Resume, below + STEP, 64.0, 0.0),
                 ]
             }
+            Tab::Texts => {
+                let mut v = Vec::new();
+                for n in 0..SHOWN as u8 {
+                    let y = T_TOP + T_STEP * n as f32;
+                    for (c, a, b) in [
+                        (Ctl::Name(n), 0.0, 140.0),
+                        (Ctl::Text(n), 148.0, 456.0),
+                        (Ctl::Key(n), 464.0, 632.0),
+                        (Ctl::Drop(n), 640.0, 672.0),
+                    ] {
+                        v.push((c, rect(M + a, y, M + b, y + 32.0)));
+                    }
+                }
+                v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
+                v
+            }
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0))],
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
@@ -485,6 +666,14 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View | Tab::Files => return String::new(),
+            Tab::Texts => {
+                return match self.recording {
+                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
+                    None if !self.busy.is_empty() => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
+                    None => "Umschalt+Enter macht eine neue Zeile. Bitte keine Passwörter speichern.",
+                }
+                .into();
+            }
             Tab::Design => {}
         }
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
@@ -510,7 +699,9 @@ impl Settings {
         self.moving = self.animating();
         let (w, h) = (self.px(W), self.px(H));
         let expand = self.a_expand.get();
-        let ctl = Self::places(self.tab, expand);
+        let mut ctl = Self::places(self.tab, expand);
+        ctl.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
+        let (texts, from, busy) = (&self.texts, self.first, &self.busy);
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let status = self.status();
         let ok = |c| self.valid(c);
@@ -599,6 +790,19 @@ impl Settings {
                     row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
                     row(nth(1.0), "Dateisuche sofort öffnen", &now_note);
                 }
+                Tab::Texts if texts.is_empty() => {
+                    row(TOP, "Noch keine Textbausteine", "Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt");
+                }
+                Tab::Texts => {
+                    for (x, s) in [(0.0, "Name"), (148.0, "Text"), (464.0, "Tasten")] {
+                        c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 140.0, T_TOP - 4.0), t.text2());
+                    }
+                    if texts.len() > SHOWN {
+                        let (all, room) = (texts.len() as f32, T_STEP * SHOWN as f32 - 6.0);
+                        let y = T_TOP + room * from as f32 / all;
+                        c.fill(rect(W - 11.0, y, W - 8.0, y + room * SHOWN as f32 / all), 1.5, t.text3());
+                    }
+                }
                 Tab::Design => {
                     row(nth(0.0), "Automatischer Wechsel", "Zwischen Dark und Light Mode");
                     if expand > 0.0 {
@@ -617,7 +821,11 @@ impl Settings {
                     row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
                 }
             }
-            let end = if tab == Tab::General { W - M - 232.0 } else { W - M };
+            let end = match tab {
+                Tab::General => W - M - 232.0,
+                Tab::Texts => W - M - 176.0,
+                _ => W - M,
+            };
             c.text(&status, small, rect(M + 2.0, H - 38.0, end, H - 12.0), t.text2());
 
             for (k, r) in &ctl {
@@ -631,9 +839,32 @@ impl Settings {
                 match k {
                     Ctl::Tab(_) => {}
                     Ctl::Hotkey => {
+                        let rec = rec == Some(Ctl::Hotkey);
                         button(*r, if rec { t.accent } else { border });
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
                         c.text(&n, center, *r, ink);
+                    }
+                    Ctl::Key(n) => {
+                        let hk = cfg.snippets.get(from + *n as usize).map_or((0, 0), |s| s.hotkey);
+                        let rec = rec == Some(*k);
+                        button(*r, if rec { t.accent } else if busy.contains(&hk) { rgba(0xE5484D, 1.0) } else { border });
+                        let s = if rec {
+                            "Tasten drücken …".into()
+                        } else if hk == (0, 0) {
+                            "Tasten festlegen".into()
+                        } else {
+                            hotkey_name(hk)
+                        };
+                        c.text(&s, center, *r, if hk == (0, 0) && !rec { t.text2() } else { ink });
+                    }
+                    Ctl::Drop(_) => {
+                        let hl = t.select();
+                        c.fill(*r, 4.0, D2D1_COLOR_F { a: hl.a * hov[i] * (1.0 - 0.4 * prs[i]), ..hl });
+                        c.text("✕", center, *r, mix(t.text2(), t.text(), hov[i]));
+                    }
+                    Ctl::New => {
+                        button(*r, border);
+                        c.text("Neuer Textbaustein", center, *r, ink);
                     }
                     Ctl::Mode(compact) => {
                         let on = if *compact { mode } else { 1.0 - mode };
@@ -709,12 +940,14 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB => {
+                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::Resume => (er, valid[4]),
+                            Ctl::Name(n) => (&texts[from + *n as usize].0, true),
+                            Ctl::Text(n) => (&texts[from + *n as usize].1, true),
                             Ctl::FieldA => (ea, valid[1]),
                             _ => (eb, valid[2]),
                         };
@@ -908,9 +1141,16 @@ impl Settings {
         match c {
             Ctl::Tab(t) => self.show_tab(t),
             Ctl::Hotkey => {
-                self.recording = true;
+                self.recording = Some(c);
                 Reply::Record
             }
+            Ctl::Key(_) => {
+                self.commit();
+                self.recording = Some(c);
+                Reply::Record
+            }
+            Ctl::Drop(r) => self.remove(r as usize),
+            Ctl::New => self.add(),
             Ctl::Autostart => {
                 autostart::set(!self.autostart);
                 self.autostart = autostart::enabled();
@@ -1009,7 +1249,7 @@ impl Settings {
 
     /// Textcursor ueber Eingabefeldern
     pub fn text_cursor(&self, hit: u32) -> bool {
-        let field = matches!(self.hover, Some(Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB));
+        let field = self.hover.is_some_and(Ctl::is_field);
         if !field || hit != HTCLIENT {
             return false;
         }
@@ -1029,6 +1269,8 @@ impl Settings {
             Ctl::Resume => &self.resume,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
+            Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
+            Ctl::Text(r) => &self.texts.get(self.first + r as usize)?.1,
             _ => return None,
         };
         let r = self.controls().into_iter().find(|k| k.0 == c)?.1;
@@ -1041,7 +1283,7 @@ impl Settings {
     pub fn press(&mut self, x: i32, y: i32) -> Reply {
         self.ring = false;
         self.message = "";
-        let was = std::mem::take(&mut self.recording);
+        let was = self.recording.take().is_some();
         let hit = self.at(x, y).map(|h| h.0);
         self.mouse(Some((x, y)));
         let caret = hit.and_then(|c| self.caret_at(c, x));
@@ -1098,7 +1340,7 @@ impl Settings {
     /// Cursor sofort zeigen und neu blinken lassen; ohne Feld oder Fokus ruht der Timer.
     fn blink(&mut self) {
         self.caret_on = true;
-        let field = matches!(self.focus, Some(Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB));
+        let field = self.focus.is_some_and(Ctl::is_field);
         unsafe {
             let ms = GetCaretBlinkTime();
             if field && self.active && ms != 0 && ms != u32::MAX {
@@ -1114,7 +1356,8 @@ impl Settings {
     }
 
     pub fn char(&mut self, c: u16) {
-        if c > 32
+        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_)));
+        if (c > 32 || c == 32 && free)
             && let Some(e) = self.focus.and_then(|f| self.field(f))
         {
             e.insert(&[c]);
@@ -1122,19 +1365,49 @@ impl Settings {
         }
     }
 
+    /// Beendet die Aufnahme. `text`: Nummer des Textbausteins, sonst gilt sie fuer das Suchfenster.
+    fn set_keys(&mut self, text: Option<usize>, hk: (u32, u32)) {
+        self.recording = None;
+        self.message = "";
+        match text {
+            None => self.cfg.hotkey = hk,
+            Some(i) => {
+                // Zweimal dieselben Tasten gehen nicht, die neue Zuordnung gewinnt.
+                for s in self.cfg.snippets.iter_mut().filter(|s| hk != (0, 0) && s.hotkey == hk) {
+                    s.hotkey = (0, 0);
+                }
+                if let Some(s) = self.cfg.snippets.get_mut(i) {
+                    s.hotkey = hk;
+                }
+            }
+        }
+    }
+
     pub fn key(&mut self, vk: VIRTUAL_KEY) -> Reply {
         let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
         let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
-        if self.recording {
+        if let Some(to) = self.recording {
+            let text = match to {
+                Ctl::Key(r) => Some(self.first + r as usize),
+                _ => None,
+            };
             if vk == VK_ESCAPE {
-                self.recording = false;
+                self.message = "";
+                self.recording = None;
                 return Reply::Changed;
             }
             let win = down(VK_LWIN) || down(VK_RWIN);
             let hk = (alt as u32 | (ctrl as u32) << 1 | (shift as u32) << 2 | (win as u32) << 3, vk.0 as u32);
             if valid_hotkey(hk) {
-                self.recording = false;
-                self.cfg.hotkey = hk;
+                if let Some(m) = text.and_then(|_| unfit(hk)) {
+                    self.message = m;
+                    return Reply::None;
+                }
+                self.set_keys(text, hk);
+                return Reply::Changed;
+            }
+            if let (VK_DELETE | VK_BACK, Some(_)) = (vk, text) {
+                self.set_keys(text, (0, 0));
                 return Reply::Changed;
             }
             return Reply::None;
@@ -1154,6 +1427,31 @@ impl Settings {
         };
         if let Some(n) = jump {
             return self.show_tab(TABS[n].0);
+        }
+        if self.tab == Tab::Texts {
+            if vk == VK_Z && cmd && self.gone.is_some() {
+                return self.undo();
+            }
+            if vk == VK_RETURN && shift && matches!(self.focus, Some(Ctl::Text(_))) {
+                if let Some(e) = self.focus.and_then(|f| self.field(f)) {
+                    e.insert(&[snippets::BREAK as u16]);
+                }
+                return Reply::None;
+            }
+            // In der Tabelle fuehren die Pfeile zur selben Spalte der naechsten Zeile, Tab der Reihe nach.
+            if let Some((f, line)) = self.focus.and_then(|f| Some((f, self.first + f.line()?))) {
+                let last = self.texts.len() - 1;
+                let to = match vk {
+                    VK_DOWN if line < last => Some((line + 1, f)),
+                    VK_UP if line > 0 => Some((line - 1, f)),
+                    VK_TAB if !shift && matches!(f, Ctl::Drop(_)) && line < last => Some((line + 1, Ctl::Name(0))),
+                    VK_TAB if shift && matches!(f, Ctl::Name(_)) && line > 0 => Some((line - 1, Ctl::Drop(0))),
+                    _ => None,
+                };
+                if let Some((i, c)) = to {
+                    return self.go_to(i, c);
+                }
+            }
         }
         // Die Leiste ist fuer Tab ein einziger Halt, darin geht es mit den Pfeilen weiter.
         let mut list: Vec<Ctl> = self.controls().into_iter().map(|c| c.0).collect();
@@ -1203,7 +1501,30 @@ fn text_x(l: &IDWriteTextLayout, i: usize) -> f32 {
 
 /// Textzeile eines Felds samt linker Kante; langer Text wird zum Cursor hin verschoben.
 fn text_line(g: &Gfx, f: &IDWriteTextFormat, e: &Edit, r: &D2D_RECT_F) -> Result<(IDWriteTextLayout, f32)> {
-    let l = g.layout(&e.text, f, 2000.0, 32.0)?;
+    let l = g.layout(&e.text, f, 30000.0, 32.0)?;
     let shift = (text_x(&l, e.caret) - (r.right - r.left - 22.0)).max(0.0);
     Ok((l, r.left + 10.0 - shift))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn controls_have_own_slots() {
+        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts];
+        let mut seen: Vec<usize> = all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).map(|c| c.0.index()).collect();
+        let n = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!((seen.len(), seen.last()), (n, Some(&(Ctl::COUNT - 1))));
+    }
+    #[test]
+    fn unfit_hotkeys() {
+        assert!(unfit((2, 0x43)).is_some() && unfit((1, 0x73)).is_some());
+        assert!(unfit((2, 0x75)).is_none() && unfit((6, 0x45)).is_none() && unfit((1, 0x45)).is_none());
+        // Gilt fuer die deutsche Tastatur: AltGr+E ist das Euro-Zeichen, AltGr+J nichts.
+        if altgr(false, 0x51) == Some('@') {
+            assert!(unfit((3, 0x45)).is_some() && unfit((3, 0x4A)).is_none());
+        }
+    }
 }

@@ -56,6 +56,8 @@ pub enum Action {
     /// Pfad und Schluessel fuer das Symbol; gleiche Dateiarten teilen sich eins
     File(Rc<str>, Rc<str>),
     Plan(Plan),
+    /// Textbaustein: Text und Kennung
+    Snippet(Rc<str>, Rc<str>),
     /// Antwort auf eine Rueckfrage; `None` = abbrechen
     Sure(Option<Sys>),
 }
@@ -582,6 +584,7 @@ impl Launcher {
     fn run_label(&self) -> &'static str {
         match self.selected() {
             Some(Action::Copy(_)) => "Kopieren",
+            Some(Action::Snippet(..)) => "Einfügen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
             Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
@@ -612,7 +615,7 @@ impl Launcher {
             }
             match i.action {
                 Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
-                Action::App(_) | Action::Cmd(_) => {
+                Action::App(_) | Action::Cmd(_) | Action::Snippet(..) => {
                     add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),

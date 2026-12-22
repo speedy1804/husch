@@ -1,6 +1,6 @@
 //! Einstellungen als einfache Textdatei (`name = wert`) in %APPDATA%\Husch.
 //! Unbekanntes oder Kaputtes wird durch den Standardwert ersetzt.
-use crate::store;
+use crate::{snippets::{self, Snippet}, store};
 
 const FILE: &str = "settings.ini";
 
@@ -45,6 +45,7 @@ pub struct Config {
     pub wall_dark: String,
     /// Zeitpunkt des letzten ausgefuehrten Wechsels (Unix-Sekunden)
     pub applied: i64,
+    pub snippets: Vec<Snippet>,
 }
 
 impl Default for Config {
@@ -65,6 +66,7 @@ impl Default for Config {
             wall_light: String::new(),
             wall_dark: String::new(),
             applied: 0,
+            snippets: Vec::new(),
         }
     }
 }
@@ -144,6 +146,7 @@ impl Config {
                 "lon" => c.lon = parse_coord(v, 180.0),
                 "wall_light" => c.wall_light = v.into(),
                 "wall_dark" => c.wall_dark = v.into(),
+                "snippet" if c.snippets.len() < snippets::MAX => c.snippets.extend(Snippet::parse(v)),
                 "applied" => c.applied = v.parse().unwrap_or(0),
                 _ => {}
             }
@@ -159,8 +162,10 @@ impl Config {
         };
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
+        let snippets: String =
+            self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n",
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n{snippets}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied
         )
@@ -185,8 +190,12 @@ impl Config {
         if lines.next()?.trim() != HEADER {
             return None;
         }
-        let (mut all, mut pins) = (self.text(), Vec::new());
-        for l in lines.filter(|l| shared(l)) {
+        let lines: Vec<&str> = lines.filter(|l| shared(l)).collect();
+        // Bringt die Datei Textbausteine mit, ersetzen sie die eigenen.
+        let brings = lines.iter().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "snippet"));
+        let own = Self { snippets: if brings { Vec::new() } else { self.snippets.clone() }, ..self.clone() };
+        let (mut all, mut pins) = (own.text(), Vec::new());
+        for l in lines {
             match l.split_once('=') {
                 Some((k, v)) if k.trim() == "pin" => pins.push(v.trim().into()),
                 _ => {
@@ -230,6 +239,18 @@ mod tests {
         assert!(here.import("").is_none() && here.import("percent = 80").is_none());
         let (same, pins) = here.import(&format!("{HEADER}\npercent = 900\nhotkey = 0,65\nlat = 3\nwall_light = x\nMuell")).unwrap();
         assert!(same == here && pins.is_empty());
+    }
+    #[test]
+    fn snippets_travel() {
+        let s = |t: &str| Snippet { hotkey: (6, 69), name: "N".into(), text: t.into() };
+        let there = Config { snippets: vec![s("a = b\nc "), Snippet::default(), s("2")], ..Default::default() };
+        assert_eq!(Config::parse(&there.text()).snippets, [s("a = b\nc "), s("2")]);
+        let here = Config { snippets: vec![s("alt")], ..Default::default() };
+        let get = |t: String| here.import(&t).unwrap().0.snippets;
+        assert_eq!(get(there.export([].into_iter())), [s("a = b\nc "), s("2")]);
+        assert_eq!(get(Config::default().export([].into_iter())), [s("alt")]);
+        let many = "snippet = 0,0\ta\tb\n".repeat(99);
+        assert_eq!(Config::parse(&many).snippets.len(), snippets::MAX);
     }
     #[test]
     fn file_shortcut() {

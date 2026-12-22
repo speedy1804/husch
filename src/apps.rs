@@ -41,6 +41,8 @@ pub enum Event {
     ThemeFailed,
     /// Windows hat einen Systembefehl abgelehnt.
     SystemFailed,
+    /// Ein Textbaustein liess sich nicht einfuegen.
+    InsertFailed,
     /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)

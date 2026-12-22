@@ -19,6 +19,7 @@ mod schedule;
 mod search;
 mod settings;
 mod setup;
+mod snippets;
 mod store;
 mod system;
 mod theme;
@@ -63,6 +64,8 @@ const M_MENU_CLOSE: u32 = WM_APP + 9;
 const T_SCHEDULE: usize = 10;
 const T_INDEX: usize = 11;
 const HK_OPEN: i32 = 1;
+/// Ab hier die Hotkeys der Textbausteine, in deren Reihenfolge
+const HK_TEXT: i32 = 100;
 
 struct App {
     ui: Launcher,
@@ -79,6 +82,10 @@ struct App {
     cfg: Config,
     /// Gerade registrierter Hotkey; weicht ab, wenn der gewuenschte belegt ist.
     active: Option<(u32, u32)>,
+    /// Angemeldete Hotkeys der Textbausteine, `None` = gerade freigegeben
+    bound: Option<Vec<(u32, u32)>>,
+    /// Davon die, die ein anderes Programm schon hat
+    busy: Vec<(u32, u32)>,
     settings: Option<Settings>,
     menu: Option<Menu>,
     files: Files,
@@ -198,12 +205,68 @@ impl App {
         Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
     }
 
+    fn text_item(&self, s: &snippets::Snippet) -> Item {
+        let keys = if s.hotkey == (0, 0) { String::new() } else { hotkey_name(s.hotkey) };
+        let sub = match (s.name.is_empty(), keys.is_empty()) {
+            (true, _) => keys,
+            (false, true) => s.preview(),
+            (false, false) => format!("{keys}  ·  {}", s.preview()),
+        };
+        Item {
+            section: "Textbausteine",
+            title: s.title().into(),
+            sub: sub.into(),
+            kind: "Text",
+            glyph: '\u{E8D2}',
+            pinned: self.pins.has(&s.id()),
+            action: Action::Snippet(s.text.as_str().into(), s.id()),
+        }
+    }
+
+    /// Bausteine, die auch einen Text haben
+    fn texts(&self) -> impl Iterator<Item = &snippets::Snippet> {
+        self.cfg.snippets.iter().filter(|s| !s.text.is_empty())
+    }
+
+    /// Meldet die Hotkeys der Textbausteine an, wenn sich daran etwas geaendert hat.
+    fn bind(&mut self) {
+        let key = |s: &snippets::Snippet| if s.text.is_empty() { (0, 0) } else { s.hotkey };
+        let want: Vec<_> = self.cfg.snippets.iter().map(key).collect();
+        if self.bound.as_ref() != Some(&want) {
+            self.unbind();
+            let reg = |(i, h): (usize, &(u32, u32))| unsafe {
+                let mods = HOT_KEY_MODIFIERS(h.0) | MOD_NOREPEAT;
+                (*h != (0, 0) && RegisterHotKey(Some(self.ui.hwnd), HK_TEXT + i as i32, mods, h.1).is_err()).then_some(*h)
+            };
+            self.busy = want.iter().enumerate().filter_map(reg).collect();
+            self.bound = Some(want);
+        }
+        if let Some(s) = &mut self.settings {
+            s.busy = self.busy.clone();
+        }
+    }
+
+    fn unbind(&mut self) {
+        for i in 0..self.bound.take().map_or(0, |b| b.len()) {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.ui.hwnd), HK_TEXT + i as i32);
+            }
+        }
+    }
+
+    fn insert_by_hotkey(&mut self, i: i32) {
+        if let Some(s) = usize::try_from(i).ok().and_then(|i| self.cfg.snippets.get(i)) {
+            snippets::insert(self.out.clone(), s.text.clone(), s.hotkey.1, None);
+        }
+    }
+
     /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.
     fn home(&self) -> Vec<Item> {
         const PINNED: &str = "Angepinnt";
         let pinned = self.pins.ids().filter_map(|id| {
             let cmd = commands::by_id(id).map(|c| self.cmd_item(c, PINNED));
-            cmd.or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
+            let text = || self.texts().find(|s| *s.id() == *id).map(|s| Item { section: PINNED, ..self.text_item(s) });
+            cmd.or_else(text).or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
         });
         let free = |a: &&apps::App| !self.pins.has(&a.id);
         let mut top: Vec<_> =
@@ -217,6 +280,7 @@ impl App {
         pinned
             .chain(top.iter().map(|t| self.app_item(t.1, "Häufig genutzt")))
             .chain(cmds.map(|c| self.cmd_item(c, "Befehle")))
+            .chain(self.texts().map(|s| self.text_item(s)).filter(|i| !i.pinned))
             .chain(system.map(|c| self.cmd_item(c, "System")))
             .chain(rest.map(|a| self.app_item(a, "Apps")))
             .collect()
@@ -278,6 +342,7 @@ impl App {
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
+            self.bind();
             self.tick(true)?;
         }
         if let Some(s) = &mut self.settings {
@@ -350,6 +415,7 @@ impl App {
     fn selected_id(&self) -> Option<String> {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
+            Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
             Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) => return None,
         })
@@ -359,8 +425,8 @@ impl App {
     fn shift(&mut self, up: bool) -> Result<()> {
         let Some(id) = self.selected_id() else { return Ok(()) };
         let from = self.ui.index();
-        let apps = &self.apps;
-        let exists = |x: &str| apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
+        let (apps, cfg) = (&self.apps, &self.cfg);
+        let exists = |x: &str| cfg.snippets.iter().any(|s| *s.id() == *x) || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
         if !self.pins.shift(&id, up, exists) {
             return Ok(());
         }
@@ -370,9 +436,9 @@ impl App {
 
     fn pin(&mut self) -> Result<()> {
         let Some(id) = self.selected_id() else { return Ok(()) };
-        let apps = &self.apps;
+        let (apps, cfg) = (&self.apps, &self.cfg);
         // Solange die App-Liste noch laedt, gilt alles als vorhanden.
-        let exists = |x: &str| apps.is_empty() || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
+        let exists = |x: &str| apps.is_empty() || cfg.snippets.iter().any(|s| *s.id() == *x) || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
         self.ui.flash = Some(match self.pins.toggle(&id, exists) {
             Change::Added => "Angepinnt",
             Change::Removed => "Nicht mehr angepinnt",
@@ -408,7 +474,17 @@ impl App {
         pages.truncate(6);
         // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
         let best = |s: Option<f32>| s.unwrap_or(f32::MIN);
-        let mut all: [(f32, Vec<Item>); 3] = [
+        let mut texts: Vec<(f32, &snippets::Snippet)> = self
+            .texts()
+            .filter_map(|s| {
+                let name = search::score(q, &search::normalize(&s.title()));
+                let text = search::score(q, &search::normalize(&s.preview())).filter(|v| *v > 50.0).map(|v| v - 10.0);
+                Some((name.into_iter().chain(text).max_by(f32::total_cmp)? + self.usage.boost(&s.id()), s))
+            })
+            .collect();
+        texts.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut all: [(f32, Vec<Item>); 4] = [
+            (best(texts.first().map(|x| x.0)), texts.iter().map(|x| self.text_item(x.1)).collect()),
             (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, "Befehle")).collect()),
             (best(apps.first().map(|x| x.0)), apps.iter().map(|x| self.app_item(x.1, "Apps")).collect()),
             (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, "Windows-Einstellungen")).collect()),
@@ -509,6 +585,9 @@ impl App {
                 apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
                 apps::Event::FitFailed => {
                     tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
+                }
+                apps::Event::InsertFailed => {
+                    tray::notify(self.ui.hwnd, "Text nicht eingefügt", "Das Fenster war nicht bereit. Bitte ins Textfeld klicken und noch einmal versuchen.");
                 }
                 apps::Event::SystemFailed => {
                     tray::notify(self.ui.hwnd, "Husch", "Windows hat den Befehl abgelehnt oder er ist auf diesem PC ausgeschaltet.");
@@ -774,6 +853,17 @@ impl App {
                         return Ok(());
                     }
                 }
+                if let Action::Snippet(text, id) = &a {
+                    self.usage.add(id);
+                    let Some(p) = self.prev else {
+                        self.ui.flash = Some("Es ist kein Fenster offen, in das der Text kann");
+                        return self.ui.paint();
+                    };
+                    let _ = window::focus(p);
+                    self.ui.hide(true)?;
+                    snippets::insert(self.out.clone(), text.to_string(), VK_RETURN.0 as u32, Some(p));
+                    return Ok(());
+                }
                 if let Action::Sure(s) = a {
                     let Some(s) = s else { return self.act(Next::Leave) };
                     self.ui.hide(true)?;
@@ -866,6 +956,7 @@ impl App {
         let reg = |(m, vk): (u32, u32)| unsafe {
             RegisterHotKey(Some(hwnd), HK_OPEN, HOT_KEY_MODIFIERS(m) | MOD_NOREPEAT, vk).is_ok()
         };
+        // Der Hotkey fuer das Fenster hat Vorrang vor denen der Textbausteine.
         self.release_hotkey();
         // Ersatz: Strg+Alt+Leertaste
         self.active = [self.cfg.hotkey, (3, 0x20)].into_iter().find(|h| reg(*h));
@@ -877,9 +968,11 @@ impl App {
         if let Some(s) = &mut self.settings {
             s.note = note;
         }
+        self.bind();
     }
 
     fn release_hotkey(&mut self) {
+        self.unbind();
         if self.active.take().is_some() {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.ui.hwnd), HK_OPEN);
@@ -907,7 +1000,11 @@ impl App {
         }
         let tab = tab.unwrap_or(Tab::General);
         match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note(), tab) {
-            Ok(s) => self.settings = Some(s),
+            Ok(s) => {
+                self.settings = Some(s);
+                self.bind();
+                self.reply(Reply::None);
+            }
             Err(e) => tray::notify(self.ui.hwnd, "Einstellungen lassen sich nicht öffnen", &e.message()),
         }
     }
@@ -1006,6 +1103,7 @@ impl App {
                 if self.active != Some(self.cfg.hotkey) {
                     self.hotkey();
                 }
+                self.bind();
                 if force {
                     let _ = self.tick(true);
                 }
@@ -1080,6 +1178,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }),
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
+        WM_HOTKEY => with(|a| {
+            a.insert_by_hotkey(wp.0 as i32 - HK_TEXT);
+            Ok(())
+        }),
         M_SETTINGS => with(|a| {
             a.open_settings(None);
             Ok(())
@@ -1177,13 +1279,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, locating, hold, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1246,6 +1348,7 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             WM_LBUTTONDOWN => s.press(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
             WM_LBUTTONUP => s.release(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
             WM_CAPTURECHANGED => s.cancel(),
+            WM_MOUSEWHEEL => s.wheel((wp.0 >> 16) as i16),
             WM_SETCURSOR if s.text_cursor(lp.0 as u32 & 0xFFFF) => return true,
             WM_ACTIVATE => {
                 s.set_active(wp.0 & 0xFFFF != 0);
@@ -1359,6 +1462,8 @@ fn run() -> Result<()> {
             prev: None,
             cfg: Config::load(),
             active: None,
+            bound: None,
+            busy: Vec::new(),
             settings: None,
             menu: None,
             files: Files::new(out.clone()),

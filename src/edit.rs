@@ -9,16 +9,22 @@ pub struct Edit {
     pub text: Vec<u16>,
     pub caret: usize,
     pub anchor: usize,
+    /// Laengerer Text, Zeilenumbrueche stehen als sichtbares Zeichen darin
+    pub lines: bool,
 }
 
 const MAX: usize = 256;
+const MAX_LINES: usize = 1000;
 
 impl Edit {
+    fn max(&self) -> usize {
+        if self.lines { MAX_LINES } else { MAX }
+    }
     pub fn string(&self) -> String {
         String::from_utf16_lossy(&self.text)
     }
     pub fn set(&mut self, s: &str) {
-        self.text = s.encode_utf16().take(MAX).collect();
+        self.text = s.encode_utf16().take(self.max()).collect();
         self.caret = self.text.len();
         self.anchor = self.caret;
     }
@@ -27,7 +33,7 @@ impl Edit {
     }
     pub fn insert(&mut self, s: &[u16]) {
         let (a, b) = self.selection();
-        let room = MAX.saturating_sub(self.text.len() - (b - a));
+        let room = self.max().saturating_sub(self.text.len() - (b - a));
         let new: Vec<u16> = s.iter().copied().filter(|c| *c >= 32 && *c != 127).take(room).collect();
         self.caret = a + new.len();
         self.anchor = self.caret;
@@ -94,10 +100,15 @@ impl Edit {
                 let p = GlobalLock(g) as *const u16;
                 if !p.is_null() {
                     // Hoechstens MAX Zeichen und nie ueber den Speicherblock hinaus lesen.
-                    let max = (GlobalSize(g) / 2).min(MAX);
+                    let max = (GlobalSize(g) / 2).min(self.max());
                     for i in 0..max {
                         let c = *p.add(i);
                         if c == 0 { break }
+                        if self.lines && c == 13 { continue }
+                        if self.lines && c == 10 {
+                            got.push(crate::snippets::BREAK as u16);
+                            continue;
+                        }
                         got.push(if c == 10 || c == 13 || c == 9 { 32 } else { c });
                     }
                     let _ = GlobalUnlock(g);
