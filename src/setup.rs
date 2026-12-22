@@ -38,6 +38,10 @@ pub fn handled(args: &[String]) -> bool {
     let name = exe.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     if args.first().is_some_and(|a| a == "--uninstall") {
         uninstall();
+    } else if args.first().is_some_and(|a| a == "--register") {
+        // Fuer tools/install.ps1: nur eintragen, die Exe liegt schon im Programmordner.
+        let ok = home().is_some_and(|h| exe == h.join("husch.exe") && register(&h, &exe).is_ok());
+        std::process::exit(!ok as i32);
     } else if let [a, what] = args
         && a == "--helper"
     {
