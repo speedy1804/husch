@@ -24,8 +24,8 @@ mod tray;
 mod window;
 
 use commands::Cmd;
-use config::Config;
-use launcher::{Action, Item, Launcher, Next};
+use config::{Auto, Config};
+use launcher::{Action, Item, Launcher, Next, Plan};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -81,6 +81,8 @@ struct App {
     files: Files,
     /// Seit wann das Fenster mit offener Dateisuche zu ist
     closed: Option<Instant>,
+    /// Nach der Bildauswahl zurueck ins Untermenue, egal wie lange sie dauerte
+    back: bool,
     /// Die naechsten Treffer behalten die Auswahl
     hold: bool,
     /// Taste kam, bevor die Treffer zum Text da waren
@@ -142,6 +144,13 @@ impl App {
             self.files.find(&q);
             return self.ui.typed();
         }
+        if self.ui.auto {
+            let mut items = self.plan();
+            if !q.trim().is_empty() {
+                items.retain(|i| search::score(&q, &search::normalize(&format!("{} {}", i.title, i.section))).is_some());
+            }
+            return self.ui.set_items(items, keep);
+        }
         if let Some(rest) = self.cfg.file_search(&q) {
             return self.enter_files(rest);
         }
@@ -161,6 +170,12 @@ impl App {
         // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
         let sub = match c.cmd {
             commands::Cmd::Files => self.file_keys(),
+            commands::Cmd::AutoDark => match self.cfg.auto {
+                Auto::Off => "Aus",
+                Auto::Times => "Uhrzeiten",
+                Auto::Sun => "Sonnenauf- und -untergang",
+            }
+            .into(),
             _ => String::new(),
         };
         Item { section, title, sub: sub.into(), kind: "Befehl", glyph: c.glyph, action, pinned }
@@ -187,12 +202,88 @@ impl App {
             .collect()
     }
 
+    /// Zeilen im Untermenue "Auto Dark Mode"
+    fn plan(&self) -> Vec<Item> {
+        let c = &self.cfg;
+        let row = |section, title: &str, sub: String, kind, glyph, p| Item {
+            section,
+            title: title.into(),
+            sub: sub.into(),
+            kind,
+            glyph,
+            action: Action::Plan(p),
+            pinned: false,
+        };
+        let set = |a: Auto, title, sub, glyph| {
+            row("Zeitplan", title, sub, if c.auto == a { "✓  Aktiv" } else { "" }, glyph, Plan::Set(a))
+        };
+        let times = format!("hell ab {}, dunkel ab {}", config::format_time(c.light_at), config::format_time(c.dark_at));
+        let sun = match schedule::sun_today(c) {
+            Some((rise, down)) if c.lat.is_some() && c.lon.is_some() => format!("heute {rise} und {down}"),
+            Some((rise, down)) => format!("heute etwa {rise} und {down}, nach deiner Region"),
+            None => "Standort fehlt oder heute kein Wechsel".into(),
+        };
+        let wall = |dark: bool, title| {
+            let p = std::path::Path::new(if dark { &c.wall_dark } else { &c.wall_light });
+            let name = p.file_name().map_or("keins, das Bild bleibt wie es ist".into(), |n| n.to_string_lossy().into_owned());
+            row("Hintergrundbilder", title, name, "Bild", '\u{E8B9}', Plan::Wall(dark))
+        };
+        vec![
+            set(Auto::Sun, "Sonnenauf- und -untergang", sun, '\u{E706}'),
+            set(Auto::Times, "Feste Uhrzeiten", times, '\u{E823}'),
+            set(Auto::Off, "Aus", String::new(), '\u{E711}'),
+            wall(false, "Hell"),
+            wall(true, "Dunkel"),
+            row("Mehr", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
+        ]
+    }
+
+    fn enter_auto(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.auto = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.choose(&Action::Plan(Plan::Set(self.cfg.auto)))?;
+        self.ui.slide_page(true)
+    }
+
+    /// Aendert den Plan vom Untermenue aus. Ein offenes Einstellungsfenster hat eine
+    /// eigene Kopie und wird deshalb vorher gesichert und geschlossen.
+    fn change(&mut self, f: impl FnOnce(&mut Config)) -> Result<()> {
+        self.close_settings();
+        let mut new = self.cfg.clone();
+        f(&mut new);
+        if new != self.cfg {
+            self.cfg = new;
+            self.cfg.save();
+            self.tick(true)?;
+        }
+        self.ui.flash = Some("Gespeichert");
+        self.search(true)
+    }
+
+    fn run_plan(&mut self, p: Plan) -> Result<()> {
+        match p {
+            Plan::Set(a) => self.change(|c| c.auto = a),
+            Plan::Wall(dark) => {
+                self.ui.hide(true)?;
+                apps::pick_wallpaper(self.out.clone(), HWND::default(), dark);
+                Ok(())
+            }
+            Plan::Edit => {
+                self.ui.hide(true)?;
+                self.open_settings();
+                Ok(())
+            }
+        }
+    }
+
     /// Feste Kennung der Auswahl, wie sie in pins.txt steht
     fn selected_id(&self) -> Option<String> {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
             Action::Cmd(c) => commands::ALL.iter().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) => return None,
         })
     }
 
@@ -282,7 +373,17 @@ impl App {
                     paint = true;
                 }
                 apps::Event::Picked(dark, path) => {
-                    if let Some(s) = &mut self.settings {
+                    if self.ui.auto && !self.ui.visible {
+                        // Vom Untermenue aus gewaehlt: dorthin geht es auch zurueck.
+                        if !path.is_empty() {
+                            self.change(|c| *(if dark { &mut c.wall_dark } else { &mut c.wall_light }) = path)?;
+                        }
+                        self.closed = Some(Instant::now());
+                        self.back = true;
+                        self.open()?;
+                    } else if !path.is_empty()
+                        && let Some(s) = &mut self.settings
+                    {
                         s.picked(dark, path);
                         self.reply(Reply::Changed);
                     }
@@ -313,6 +414,7 @@ impl App {
     }
 
     fn enter_files(&mut self, text: &str) -> Result<()> {
+        self.ui.auto = false;
         self.ui.files = true;
         self.ui.edit.set(text);
         self.files.open();
@@ -327,7 +429,8 @@ impl App {
         self.ui.slide_page(true)
     }
 
-    fn leave_files(&mut self) {
+    fn leave_sub(&mut self) {
+        self.ui.auto = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
             self.later = None;
@@ -406,9 +509,10 @@ impl App {
         }
         self.prev = window::previous();
         let limit = Duration::from_secs(self.cfg.resume as u64);
-        let resume = self.closed.take().is_some_and(|t| self.ui.files && t.elapsed() < limit);
+        let resume = std::mem::take(&mut self.back)
+            | self.closed.take().is_some_and(|t| self.ui.sub() && t.elapsed() < limit);
         if !resume {
-            self.leave_files();
+            self.leave_sub();
         }
         self.refresh_theme()?;
         // Ist der Wunsch-Hotkey inzwischen frei, z. B. weil Raycast beendet wurde?
@@ -418,8 +522,10 @@ impl App {
         if resume {
             // Der alte Text ist markiert: weitertippen ersetzt ihn, die Treffer stehen noch da.
             self.ui.edit.select_all();
-            self.files.open();
-            self.files.refresh();
+            if self.ui.files {
+                self.files.open();
+                self.files.refresh();
+            }
         } else {
             self.ui.edit.set("");
         }
@@ -435,7 +541,7 @@ impl App {
 
     /// Ist das Fenster zu, braucht die Dateisuche keinen Speicher mehr.
     fn settle(&mut self) {
-        if self.ui.files && !self.ui.visible {
+        if self.ui.sub() && !self.ui.visible {
             self.files.close();
             self.closed.get_or_insert_with(Instant::now);
         }
@@ -455,7 +561,7 @@ impl App {
         }
         match n {
             Next::Leave => {
-                self.leave_files();
+                self.leave_sub();
                 self.search(false)?;
                 self.ui.slide_page(false)
             }
@@ -484,6 +590,10 @@ impl App {
                 }
                 self.ui.hide(true)
             }
+            Next::Clear => {
+                let Some(Action::Plan(Plan::Wall(dark))) = self.ui.selected() else { return Ok(()) };
+                self.change(|c| if dark { &mut c.wall_dark } else { &mut c.wall_light }.clear())
+            }
             Next::Files => {
                 self.usage.add("husch:files");
                 self.enter_files("")
@@ -509,6 +619,13 @@ impl App {
                 if a == Action::Cmd(commands::Cmd::Files) {
                     self.usage.add("husch:files");
                     return self.enter_files("");
+                }
+                if a == Action::Cmd(Cmd::AutoDark) {
+                    self.usage.add("husch:auto-dark");
+                    return self.enter_auto();
+                }
+                if let Action::Plan(p) = a {
+                    return self.run_plan(p);
                 }
                 if let Action::File(path, _) = &a {
                     apps::launch_file(path, false);
@@ -536,8 +653,8 @@ impl App {
             Cmd::Center => self.fit(window::Fit::Center),
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
-            // Wird schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files => {}
+            // Werden schon vor dem Schliessen des Fensters abgefangen.
+            Cmd::Files | Cmd::AutoDark => {}
             Cmd::Settings => self.open_settings(),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
         }
@@ -875,13 +992,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, hold, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, hold, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1058,6 +1175,7 @@ fn run() -> Result<()> {
             menu: None,
             files: Files::new(out.clone()),
             closed: None,
+            back: false,
             hold: false,
             later: None,
         };

@@ -394,12 +394,16 @@ impl Settings {
     }
 
     fn status(&self) -> String {
-        if self.cfg.auto == Auto::Sun && (self.cfg.lat.is_none() || self.cfg.lon.is_none()) {
+        let sun = self.cfg.auto == Auto::Sun;
+        let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
+        if sun && !place && schedule::sun_today(&self.cfg).is_none() {
             return "Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.".into();
         }
+        let about = if sun && !place { " Geschätzt nach deiner Region, genauer mit Koordinaten." } else { "" };
         match schedule::around(&self.cfg, schedule::now()).1 {
             Some((t, dark)) => {
-                format!("Nächster Wechsel: {} um {} Uhr", if dark { "dunkel" } else { "hell" }, schedule::clock(t))
+                let kind = if dark { "dunkel" } else { "hell" };
+                format!("Nächster Wechsel: {kind} um {} Uhr.{about}", schedule::clock(t))
             }
             None => "Kein automatischer Wechsel. Die Bilder gelten auch beim Umschalten per Befehl.".into(),
         }
@@ -471,7 +475,7 @@ impl Settings {
             c.alpha.set(1.0);
             row(372.0, "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
             row(426.0, "Dateisuche sofort öffnen", &now_note);
-            row(480.0, "Nach dem Schließen in der Dateisuche bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
+            row(480.0, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
             row(584.0, "Automatischer Wechsel", "");
             let mut end = 638.0;
             // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.

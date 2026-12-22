@@ -258,7 +258,7 @@ fn pick(owner: HWND) -> Result<String> {
             pszName: w!("Bilder"),
             pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl"),
         }])?;
-        d.Show(Some(owner))?;
+        d.Show(Some(if owner.is_invalid() { front() } else { owner }))?;
         Ok(take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
     }
 }
@@ -270,8 +270,8 @@ pub fn pick_wallpaper(out: Out, owner: HWND, dark: bool) {
     }
     thread::spawn(move || {
         if let Ok(o) = helper(&["pick", &owner]).and_then(|c| c.wait_with_output())
-            && !o.stdout.is_empty()
         {
+            // Leer heisst abgebrochen, auch das will die App wissen.
             out.send(Event::Picked(dark, String::from_utf8_lossy(&o.stdout).into_owned()));
         }
     });
@@ -336,13 +336,21 @@ fn reveal(path: &str) -> Result<()> {
     }
 }
 
+/// Unsichtbares eigenes Fenster im Vordergrund. Ohne das blinken Abfragen und
+/// Dialoge des Hilfsprozesses nur in der Taskleiste.
+fn front() -> HWND {
+    unsafe {
+        let style = WS_POPUP | WS_VISIBLE;
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!("Husch"), style, 0, 0, 0, 0, None, None, None, None)
+            .unwrap_or_default();
+        crate::window::focus_own(h);
+        h
+    }
+}
+
 fn admin(file: &HSTRING, dir: Option<&Path>) {
     unsafe {
-        // Ohne eigenes Fenster im Vordergrund blinkt die Windows-Abfrage nur in der Taskleiste.
-        let style = WS_POPUP | WS_VISIBLE;
-        let owner = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!("Husch"), style, 0, 0, 0, 0, None, None, None, None)
-            .unwrap_or_default();
-        crate::window::focus_own(owner);
+        let owner = front();
         let Err(e) = execute(file, dir, Some(owner)) else { return };
         // Wer die Abfrage ablehnt, braucht keine Meldung.
         if e.code() != ERROR_CANCELLED.to_hresult() {

@@ -6,6 +6,7 @@
 use crate::config::{Auto, Config};
 use windows::Win32::{
     Foundation::SYSTEMTIME,
+    Globalization::{GEO_LATITUDE, GEO_LONGITUDE, GEOCLASS_NATION, GetGeoInfoW, GetUserGeoID},
     System::Time::{SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime},
 };
 
@@ -107,6 +108,30 @@ fn sun(day: i64, lat: f64, lon: f64) -> Result<(i64, i64), bool> {
     Ok((event(true)?, event(false)?))
 }
 
+/// Eigene Koordinaten, sonst die Mitte des Landes, das in Windows als Region steht.
+/// Die Liste der Laender liegt in Windows selbst, dafuer braucht es kein Internet.
+fn place(c: &Config) -> Option<(f64, f64)> {
+    c.lat.zip(c.lon).or_else(region)
+}
+
+fn region() -> Option<(f64, f64)> {
+    let get = |kind| unsafe {
+        let mut b = [0u16; 32];
+        let n = GetGeoInfoW(GetUserGeoID(GEOCLASS_NATION), kind, Some(&mut b), 0);
+        let s = String::from_utf16_lossy(b.get(..(n as usize).checked_sub(1)?)?);
+        s.replace(',', ".").parse::<f64>().ok()
+    };
+    let (lat, lon) = (get(GEO_LATITUDE)?, get(GEO_LONGITUDE)?);
+    (lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat, lon) != (0.0, 0.0)).then_some((lat, lon))
+}
+
+/// Heutiger Sonnenauf- und -untergang in Ortszeit, zum Anzeigen.
+pub fn sun_today(c: &Config) -> Option<(String, String)> {
+    let (lat, lon) = place(c)?;
+    let (rise, set) = sun(utc_to_local(now()).div_euclid(DAY), lat, lon).ok()?;
+    Some((clock(rise), clock(set)))
+}
+
 fn changes(c: &Config, now: i64) -> Vec<Change> {
     let mut v = Vec::new();
     match c.auto {
@@ -120,7 +145,7 @@ fn changes(c: &Config, now: i64) -> Vec<Change> {
             }
         }
         Auto::Sun => {
-            if let (Some(lat), Some(lon)) = (c.lat, c.lon) {
+            if let Some((lat, lon)) = place(c) {
                 let today = now.div_euclid(DAY);
                 for d in today - 2..=today + 2 {
                     match sun(d, lat, lon) {
@@ -153,6 +178,16 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn country_replaces_missing_coordinates() {
+        let mut c = Config { auto: Auto::Sun, ..Config::default() };
+        // Auf Rechnern ohne eingestellte Region gibt es keinen Ersatz.
+        if region().is_some() {
+            assert!(around(&c, now()).1.is_some());
+        }
+        (c.lat, c.lon) = (Some(52.5), Some(13.4));
+        assert_eq!(place(&c), Some((52.5, 13.4)));
+    }
     fn at(y: i64, m: i64, d: i64, h: i64, min: i64) -> i64 {
         days(y, m, d) * DAY + h * 3600 + min * 60
     }
@@ -192,7 +227,7 @@ mod tests {
         // Sommerzeit: der Wechsel bleibt in Ortszeit bei 7 Uhr
         let summer = local_to_utc(days(2026, 7, 15) * DAY + 12 * 3600);
         assert_eq!(utc_to_local(around(&c, summer).0.unwrap().0).rem_euclid(DAY), 7 * 3600);
-        assert_eq!(around(&Config { auto: Auto::Sun, ..Default::default() }, base), (None, None));
+        assert_eq!(around(&Config::default(), base), (None, None));
         for lat in [-90.0, 90.0] {
             let c = Config { auto: Auto::Sun, lat: Some(lat), lon: Some(180.0), ..Default::default() };
             assert!(around(&c, base).0.is_some());

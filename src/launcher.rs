@@ -3,6 +3,7 @@ use crate::{
     anim::Anim,
     apps::Pixels,
     commands::Cmd,
+    config::Auto,
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     theme::Theme,
@@ -53,6 +54,17 @@ pub enum Action {
     Copy(Rc<str>),
     /// Pfad und Schluessel fuer das Symbol; gleiche Dateiarten teilen sich eins
     File(Rc<str>, Rc<str>),
+    Plan(Plan),
+}
+
+/// Zeile im Untermenue "Auto Dark Mode"
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Plan {
+    Set(Auto),
+    /// Hintergrundbild aussuchen, `true` = fuer dunkel
+    Wall(bool),
+    /// Uhrzeiten und Standort in den Einstellungen
+    Edit,
 }
 
 pub struct Item {
@@ -85,7 +97,9 @@ pub enum Next {
     Admin,
     /// Dateisuche oeffnen
     Files,
-    /// Dateisuche verlassen
+    /// Hintergrundbild entfernen
+    Clear,
+    /// Untermenue verlassen
     Leave,
 }
 
@@ -148,6 +162,8 @@ pub struct Launcher {
     list: IDCompositionVisual2,
     /// Dateisuche statt Apps und Befehle
     pub files: bool,
+    /// Untermenue "Auto Dark Mode"
+    pub auto: bool,
     /// Text der leeren Liste
     pub empty: &'static str,
     /// Kompakt-Modus: Fenster startet nur als Suchfeld
@@ -246,6 +262,7 @@ impl Launcher {
                 flash: None,
                 list,
                 files: false,
+                auto: false,
                 empty: "Keine Treffer",
                 compact: false,
                 favorites: false,
@@ -319,9 +336,21 @@ impl Launcher {
         })
     }
 
+    /// In einem Untermenue statt auf der Startseite?
+    pub fn sub(&self) -> bool {
+        self.files || self.auto
+    }
+
+    pub fn choose(&mut self, a: &Action) -> Result<()> {
+        match self.items.iter().position(|i| i.action == *a) {
+            Some(i) => self.select(i, false),
+            None => Ok(()),
+        }
+    }
+
     /// Ist (oder wird) die Liste sichtbar?
     fn full(&self) -> bool {
-        !self.compact || self.files || self.browse || !self.edit.text.is_empty()
+        !self.compact || self.sub() || self.browse || !self.edit.text.is_empty()
     }
 
     /// Klappt das Fenster passend zum Suchtext auf oder zu.
@@ -539,7 +568,9 @@ impl Launcher {
     fn run_label(&self) -> &'static str {
         match self.selected() {
             Some(Action::Copy(_)) => "Kopieren",
-            _ if self.files => "Öffnen",
+            Some(Action::Plan(Plan::Set(_))) => "Auswählen",
+            Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
+            _ if self.sub() => "Öffnen",
             _ => "Ausführen",
         }
     }
@@ -567,7 +598,8 @@ impl Launcher {
                 Action::App(_) | Action::Cmd(_) => {
                     add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
                 }
-                Action::Copy(_) => {}
+                Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
+                Action::Copy(_) | Action::Plan(_) => {}
             }
             if self.sortable() {
                 let pins = self.items.iter().filter(|i| i.pinned).count();
@@ -579,10 +611,10 @@ impl Launcher {
                 }
             }
         }
-        if !self.files && item.is_none_or(|i| i.action != Action::Cmd(Cmd::Files)) {
+        if !self.sub() && item.is_none_or(|i| i.action != Action::Cmd(Cmd::Files)) {
             add("Dateien suchen", &self.file_keys, Next::Files);
         }
-        let esc = match (self.edit.text.is_empty(), self.files) {
+        let esc = match (self.edit.text.is_empty(), self.sub()) {
             (false, _) => "Eingabe löschen",
             (true, true) => "Zurück zur Startseite",
             (true, false) => "Husch schließen",
@@ -688,7 +720,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if self.files { "Dateien und Ordner suchen …" } else { "Apps und Befehle suchen …" };
+        let hello = if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -719,7 +751,7 @@ impl Launcher {
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.files { "\u{EC50}" } else { "\u{E721}" };
+        let lens = if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -965,7 +997,8 @@ impl Launcher {
             }
         }
         match vk {
-            VK_ESCAPE | VK_BACK if self.files && self.edit.text.is_empty() => return Ok(Next::Leave),
+            VK_DELETE if self.auto && self.edit.text.is_empty() => return Ok(Next::Clear),
+            VK_ESCAPE | VK_BACK if self.sub() && self.edit.text.is_empty() => return Ok(Next::Leave),
             VK_RETURN if cmd && shift => return Ok(Next::Admin),
             VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
             VK_C if cmd && shift && self.files => return Ok(Next::CopyPath),
