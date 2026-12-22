@@ -1,6 +1,6 @@
 //! Alle Befehle an einer Stelle. Die feste `id` steht in Nutzungsdaten und kann
 //! spaeter auch in den Einstellungen einem Hotkey zugeordnet werden.
-use crate::search;
+use crate::{search, system::Sys};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
@@ -13,6 +13,9 @@ pub enum Cmd {
     Export,
     Import,
     Quit,
+    Sys(Sys),
+    /// Seite der Windows-Einstellungen
+    Page(&'static str),
 }
 
 pub struct Command {
@@ -109,6 +112,99 @@ pub const ALL: &[Command] = &[
     },
 ];
 
+/// Sperren, Ausschalten, Lautstaerke und Aehnliches
+pub const SYSTEM: &[Command] = &[
+    Command {
+        cmd: Cmd::Sys(Sys::Lock),
+        id: "system:lock",
+        title: "Sperren",
+        names: &["Lock Screen", "PC sperren"],
+        words: "bildschirm abschliessen",
+        glyph: '\u{E72E}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Sleep),
+        id: "system:sleep",
+        title: "Energie sparen",
+        names: &["Sleep", "Standby"],
+        words: "schlafen schlafmodus pc",
+        glyph: '\u{E708}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Hibernate),
+        id: "system:hibernate",
+        title: "Ruhezustand",
+        names: &["Hibernate"],
+        words: "schlafen pc",
+        glyph: '\u{E708}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Restart),
+        id: "system:restart",
+        title: "Neu starten",
+        names: &["Restart", "Neustart", "Reboot"],
+        words: "pc computer windows",
+        glyph: '\u{E777}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Shutdown),
+        id: "system:shutdown",
+        title: "Herunterfahren",
+        names: &["Shut Down", "Shutdown", "Ausschalten"],
+        words: "pc computer windows power off",
+        glyph: '\u{E7E8}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::LogOff),
+        id: "system:logoff",
+        title: "Abmelden",
+        names: &["Log Out", "Sign Out", "Logoff"],
+        words: "benutzer konto windows",
+        glyph: '\u{F3B1}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::EmptyBin),
+        id: "system:empty-bin",
+        title: "Papierkorb leeren",
+        names: &["Empty Recycle Bin", "Empty Trash"],
+        words: "müll löschen",
+        glyph: '\u{E74D}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Mute),
+        id: "system:mute",
+        title: "Ton an/aus",
+        names: &["Mute", "Stummschalten"],
+        words: "lautstärke lautlos sound unmute",
+        glyph: '\u{E74F}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Louder),
+        id: "system:louder",
+        title: "Lauter",
+        names: &["Volume Up"],
+        words: "lautstärke ton sound",
+        glyph: '\u{E995}',
+    },
+    Command {
+        cmd: Cmd::Sys(Sys::Quieter),
+        id: "system:quieter",
+        title: "Leiser",
+        names: &["Volume Down"],
+        words: "lautstärke ton sound",
+        glyph: '\u{E993}',
+    },
+];
+
+/// Husch, System und die Seiten der Windows-Einstellungen
+pub fn all() -> impl Iterator<Item = &'static Command> {
+    ALL.iter().chain(SYSTEM).chain(crate::pages::ALL)
+}
+
+pub fn by_id(id: &str) -> Option<&'static Command> {
+    all().find(|c| c.id == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,10 +232,27 @@ mod tests {
             ("einstellungen imp", Cmd::Import),
             ("search files", Cmd::Files),
             ("datei", Cmd::Files),
+            ("sperren", Cmd::Sys(Sys::Lock)),
+            ("lock", Cmd::Sys(Sys::Lock)),
+            ("sleep", Cmd::Sys(Sys::Sleep)),
+            ("ruhe", Cmd::Sys(Sys::Hibernate)),
+            ("neustart", Cmd::Sys(Sys::Restart)),
+            ("restart", Cmd::Sys(Sys::Restart)),
+            ("herunter", Cmd::Sys(Sys::Shutdown)),
+            ("shutdown", Cmd::Sys(Sys::Shutdown)),
+            ("abmelden", Cmd::Sys(Sys::LogOff)),
+            ("papierkorb", Cmd::Sys(Sys::EmptyBin)),
+            ("mute", Cmd::Sys(Sys::Mute)),
+            ("lauter", Cmd::Sys(Sys::Louder)),
+            ("leiser", Cmd::Sys(Sys::Quieter)),
         ] {
-            let best = ALL.iter().filter_map(|c| c.score(q).map(|s| (s, c.cmd))).max_by(|a, b| a.0.total_cmp(&b.0));
+            let best = ALL.iter().chain(SYSTEM).filter_map(|c| c.score(q).map(|s| (s, c.cmd))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");
         }
+        let mut ids: Vec<_> = all().map(|c| c.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all().count());
         // Gegen Apps, die das Wort nur weiter hinten im Namen haben
         // Gleichauf mit gleichnamigen Apps (Windows-Einstellungen) und vor "WSL Settings"
         let settings = ALL.iter().find(|c| c.cmd == Cmd::Settings).unwrap();

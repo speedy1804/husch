@@ -6,6 +6,7 @@ use crate::{
     config::Auto,
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
+    system::Sys,
     theme::Theme,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -55,6 +56,8 @@ pub enum Action {
     /// Pfad und Schluessel fuer das Symbol; gleiche Dateiarten teilen sich eins
     File(Rc<str>, Rc<str>),
     Plan(Plan),
+    /// Antwort auf eine Rueckfrage; `None` = abbrechen
+    Sure(Option<Sys>),
 }
 
 /// Zeile im Untermenue "Auto Dark Mode"
@@ -166,6 +169,8 @@ pub struct Launcher {
     pub files: bool,
     /// Untermenue "Auto Dark Mode"
     pub auto: bool,
+    /// Rueckfrage zu einem Systembefehl
+    pub ask: Option<&'static str>,
     /// Text der leeren Liste
     pub empty: &'static str,
     /// Kompakt-Modus: Fenster startet nur als Suchfeld
@@ -265,6 +270,7 @@ impl Launcher {
                 list,
                 files: false,
                 auto: false,
+                ask: None,
                 empty: "Keine Treffer",
                 compact: false,
                 favorites: false,
@@ -340,7 +346,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto
+        self.files || self.auto || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -579,6 +585,8 @@ impl Launcher {
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
             Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
+            Some(Action::Sure(_)) => "Auswählen",
+            Some(Action::Cmd(Cmd::Page(_))) => "Öffnen",
             _ if self.sub() => "Öffnen",
             _ => "Ausführen",
         }
@@ -609,7 +617,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) => {}
             }
             if self.sortable() {
                 let pins = self.items.iter().filter(|i| i.pinned).count();
@@ -730,7 +738,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask { q } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -762,7 +770,7 @@ impl Launcher {
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());

@@ -13,12 +13,14 @@ mod files;
 mod index;
 mod launcher;
 mod menu;
+mod pages;
 mod pins;
 mod schedule;
 mod search;
 mod settings;
 mod setup;
 mod store;
+mod system;
 mod theme;
 mod units;
 mod tray;
@@ -147,6 +149,13 @@ impl App {
             self.files.find(&q);
             return self.ui.typed();
         }
+        if self.ui.ask.is_some() {
+            if q.is_empty() {
+                return Ok(());
+            }
+            // Wer weitertippt, will etwas anderes suchen.
+            self.leave_sub();
+        }
         if self.ui.auto {
             let mut items = self.plan();
             if !q.trim().is_empty() {
@@ -170,6 +179,11 @@ impl App {
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
         let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
+        let kind = match c.cmd {
+            Cmd::Sys(_) => "System",
+            Cmd::Page(_) => "Einstellung",
+            _ => "Befehl",
+        };
         // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
         let sub = match c.cmd {
             commands::Cmd::Files => self.file_keys(),
@@ -181,14 +195,14 @@ impl App {
             .into(),
             _ => String::new(),
         };
-        Item { section, title, sub: sub.into(), kind: "Befehl", glyph: c.glyph, action, pinned }
+        Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
     }
 
     /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.
     fn home(&self) -> Vec<Item> {
         const PINNED: &str = "Angepinnt";
         let pinned = self.pins.ids().filter_map(|id| {
-            let cmd = commands::ALL.iter().find(|c| c.id == id).map(|c| self.cmd_item(c, PINNED));
+            let cmd = commands::by_id(id).map(|c| self.cmd_item(c, PINNED));
             cmd.or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
         });
         let free = |a: &&apps::App| !self.pins.has(&a.id);
@@ -196,11 +210,14 @@ impl App {
             self.apps.iter().filter(free).map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
         top.truncate(6);
+        // Die vielen Seiten der Windows-Einstellungen gibt es nur ueber die Suche.
         let cmds = commands::ALL.iter().filter(|c| !self.pins.has(c.id));
+        let system = commands::SYSTEM.iter().filter(|c| !self.pins.has(c.id));
         let rest = self.apps.iter().filter(free).filter(|a| !top.iter().any(|t| t.1.id == a.id));
         pinned
             .chain(top.iter().map(|t| self.app_item(t.1, "Häufig genutzt")))
             .chain(cmds.map(|c| self.cmd_item(c, "Befehle")))
+            .chain(system.map(|c| self.cmd_item(c, "System")))
             .chain(rest.map(|a| self.app_item(a, "Apps")))
             .collect()
     }
@@ -333,8 +350,8 @@ impl App {
     fn selected_id(&self) -> Option<String> {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
-            Action::Cmd(c) => commands::ALL.iter().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) => return None,
+            Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) => return None,
         })
     }
 
@@ -343,7 +360,7 @@ impl App {
         let Some(id) = self.selected_id() else { return Ok(()) };
         let from = self.ui.index();
         let apps = &self.apps;
-        let exists = |x: &str| apps.iter().any(|a| *a.id == *x) || commands::ALL.iter().any(|c| c.id == x);
+        let exists = |x: &str| apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
         if !self.pins.shift(&id, up, exists) {
             return Ok(());
         }
@@ -353,9 +370,9 @@ impl App {
 
     fn pin(&mut self) -> Result<()> {
         let Some(id) = self.selected_id() else { return Ok(()) };
-        let (apps, cmds) = (&self.apps, commands::ALL);
+        let apps = &self.apps;
         // Solange die App-Liste noch laedt, gilt alles als vorhanden.
-        let exists = |x: &str| apps.is_empty() || apps.iter().any(|a| *a.id == *x) || cmds.iter().any(|c| c.id == x);
+        let exists = |x: &str| apps.is_empty() || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
         self.ui.flash = Some(match self.pins.toggle(&id, exists) {
             Change::Added => "Angepinnt",
             Change::Removed => "Nicht mehr angepinnt",
@@ -379,19 +396,25 @@ impl App {
             .collect();
         let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
             .iter()
-            .filter_map(|c| {
-                let s = c.score(q)?;
-                Some((s + self.usage.boost(c.id), c))
-            })
+            .chain(commands::SYSTEM)
+            .filter_map(|c| Some((c.score(q)? + self.usage.boost(c.id), c)))
             .collect();
+        let mut pages: Vec<(f32, &commands::Command)> =
+            pages::ALL.iter().filter_map(|c| Some((pages::score(c, q)? + self.usage.boost(c.id), c))).collect();
         apps.sort_by(|a, b| b.0.total_cmp(&a.0));
         cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
+        pages.sort_by(|a, b| b.0.total_cmp(&a.0));
         apps.truncate(30);
+        pages.truncate(6);
         // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
-        let first = cmds.first().map_or(f32::MIN, |c| c.0) >= apps.first().map_or(f32::MIN, |a| a.0);
-        let a = apps.iter().map(|x| self.app_item(x.1, "Apps"));
-        let c = cmds.iter().map(|x| self.cmd_item(x.1, "Befehle"));
-        if first { c.chain(a).collect() } else { a.chain(c).collect() }
+        let best = |s: Option<f32>| s.unwrap_or(f32::MIN);
+        let mut all: [(f32, Vec<Item>); 3] = [
+            (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, "Befehle")).collect()),
+            (best(apps.first().map(|x| x.0)), apps.iter().map(|x| self.app_item(x.1, "Apps")).collect()),
+            (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, "Windows-Einstellungen")).collect()),
+        ];
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        all.into_iter().flat_map(|x| x.1).collect()
     }
 
     fn load_icons(&mut self) {
@@ -487,6 +510,9 @@ impl App {
                 apps::Event::FitFailed => {
                     tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
                 }
+                apps::Event::SystemFailed => {
+                    tray::notify(self.ui.hwnd, "Husch", "Windows hat den Befehl abgelehnt oder er ist auf diesem PC ausgeschaltet.");
+                }
                 apps::Event::ThemeFailed => {
                     tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
                 }
@@ -521,7 +547,25 @@ impl App {
         self.ui.slide_page(true)
     }
 
+    /// Fragt nach, bevor etwas passiert. "Abbrechen" ist ausgewaehlt, ein doppeltes Enter schadet also nicht.
+    fn ask(&mut self, s: system::Sys, (question, yes): (&'static str, &'static str)) -> Result<()> {
+        let row = |title: &str, glyph, a| Item {
+            section: "Sicher?",
+            title: title.into(),
+            sub: "".into(),
+            kind: "",
+            glyph,
+            action: Action::Sure(a),
+            pinned: false,
+        };
+        self.ui.ask = Some(question);
+        self.ui.edit.set("");
+        self.ui.set_items(vec![row("Abbrechen", '\u{E711}', None), row(yes, '\u{E73E}', Some(s))], false)?;
+        self.ui.slide_page(true)
+    }
+
     fn leave_sub(&mut self) {
+        self.ui.ask = None;
         self.ui.auto = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
@@ -602,7 +646,7 @@ impl App {
         self.prev = window::previous();
         let limit = Duration::from_secs(self.cfg.resume as u64);
         let resume = std::mem::take(&mut self.back)
-            | self.closed.take().is_some_and(|t| self.ui.sub() && t.elapsed() < limit);
+            | self.closed.take().is_some_and(|t| self.ui.sub() && self.ui.ask.is_none() && t.elapsed() < limit);
         if !resume {
             self.leave_sub();
         }
@@ -721,6 +765,21 @@ impl App {
                     self.usage.add("husch:auto-dark");
                     return self.enter_auto();
                 }
+                if let Action::Cmd(Cmd::Sys(s)) = a {
+                    if let Some(q) = s.question() {
+                        return self.ask(s, q);
+                    }
+                    if s.stays() {
+                        apps::system(self.out.clone(), s);
+                        return Ok(());
+                    }
+                }
+                if let Action::Sure(s) = a {
+                    let Some(s) = s else { return self.act(Next::Leave) };
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    return self.run(Cmd::Sys(s));
+                }
                 if let Action::Plan(p) = a {
                     return self.run_plan(p);
                 }
@@ -732,7 +791,7 @@ impl App {
                     self.usage.add(id);
                 }
                 let Action::Cmd(c) = a else { return self.ui.hide(true) };
-                if let Some(c) = commands::ALL.iter().find(|x| x.cmd == c) {
+                if let Some(c) = commands::all().find(|x| x.cmd == c) {
                     self.usage.add(c.id);
                 }
                 // Fokus zurueckgeben, solange Husch noch vorne ist und das darf.
@@ -753,6 +812,8 @@ impl App {
             // Werden schon vor dem Schliessen des Fensters abgefangen.
             Cmd::Files | Cmd::AutoDark => {}
             Cmd::Settings => self.open_settings(None),
+            Cmd::Sys(s) => apps::system(self.out.clone(), s),
+            Cmd::Page(uri) => apps::show_settings(uri),
             Cmd::Export => self.transfer(true, HWND::default()),
             Cmd::Import => self.transfer(false, HWND::default()),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },

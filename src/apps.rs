@@ -39,6 +39,8 @@ pub enum Event {
     Icon(String, u32, Option<Pixels>),
     IconsDone,
     ThemeFailed,
+    /// Windows hat einen Systembefehl abgelehnt.
+    SystemFailed,
     /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
@@ -112,6 +114,13 @@ pub fn worker(args: &[String]) {
             let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, LATEST));
         }
         [c] if c == "page" => open(&HSTRING::from(LATEST), None),
+        [c, name] if c == "system" && !crate::system::Sys::parse(name).is_some_and(|s| s.run().is_ok()) => {
+            std::process::exit(1);
+        }
+        [c, uri] if c == "settings" && cfg!(feature = "dry") => {
+            let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, uri));
+        }
+        [c, uri] if c == "settings" && uri.starts_with("ms-settings:") => open(&HSTRING::from(uri), None),
         [c, file] if c == "open" => open(&HSTRING::from(file), Path::new(file).parent()),
         [c, file] if c == "reveal" => {
             let _ = reveal(file);
@@ -391,6 +400,19 @@ pub fn show_latest() {
     hand_over(&["page"]);
 }
 
+/// Oeffnet eine Seite der Windows-Einstellungen.
+pub fn show_settings(uri: &str) {
+    hand_over(&["settings", uri]);
+}
+
+pub fn system(out: Out, s: crate::system::Sys) {
+    thread::spawn(move || {
+        if !helper(&["system", s.arg()]).and_then(|mut c| c.wait()).is_ok_and(|r| r.success()) {
+            out.send(Event::SystemFailed);
+        }
+    });
+}
+
 /// Oeffnet eine Datei mit ihrem Standardprogramm oder zeigt sie im Explorer.
 pub fn launch_file(path: &str, reveal: bool) {
     hand_over(&[if reveal { "reveal" } else { "open" }, path]);
@@ -483,7 +505,7 @@ fn reveal(path: &str) -> Result<()> {
 
 /// Unsichtbares eigenes Fenster im Vordergrund. Ohne das blinken Abfragen und
 /// Dialoge des Hilfsprozesses nur in der Taskleiste.
-fn front() -> HWND {
+pub fn front() -> HWND {
     unsafe {
         let style = WS_POPUP | WS_VISIBLE;
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Static"), w!("Husch"), style, 0, 0, 0, 0, None, None, None, None)

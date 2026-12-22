@@ -17,6 +17,9 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
+- Seiten der Windows-Einstellungen direkt öffnen, etwa „Bluetooth“, „Bildschirm“ oder „Standardbrowser“
+- Systembefehle: Sperren, Energie sparen, Ruhezustand, Neu starten, Herunterfahren, Abmelden, Papierkorb leeren,
+  Lautstärke. Was sich nicht zurücknehmen lässt, fragt vorher nach
 - Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
 - Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
 - Dateisuche mit `'` und Leertaste (Kürzel änderbar): findet Dateien und Ordner aller festen Laufwerke in Millisekunden
