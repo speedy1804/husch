@@ -160,11 +160,12 @@ impl Layer {
             let mut off = POINT::default();
             let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut off)?;
             dc.SetDpi(96.0 * scale, 96.0 * scale);
-            dc.SetTransform(&Matrix3x2::translation(off.x as f32 / scale, off.y as f32 / scale));
+            let origin = (off.x as f32 / scale, off.y as f32 / scale);
+            dc.SetTransform(&Matrix3x2::translation(origin.0, origin.1));
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.Clear(Some(&D2D1_COLOR_F::default()));
             let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            let r = f(&Canvas { dc: &dc, brush, alpha: Cell::new(1.0) });
+            let r = f(&Canvas { dc: &dc, brush, alpha: Cell::new(1.0), origin, page: Cell::new(1.0) });
             surface.EndDraw()?;
             r
         }
@@ -176,12 +177,20 @@ pub struct Canvas<'a> {
     pub brush: ID2D1SolidColorBrush,
     /// Deckkraft fuer alles Folgende, zum Ein- und Ausblenden einzelner Teile
     pub alpha: Cell<f32>,
+    origin: (f32, f32),
+    /// Deckkraft einer ganzen Seite, wirkt zusaetzlich zu `alpha`
+    page: Cell<f32>,
 }
 
 impl Canvas<'_> {
     fn color(&self, mut c: D2D1_COLOR_F) {
-        c.a *= self.alpha.get();
+        c.a *= self.alpha.get() * self.page.get();
         unsafe { self.brush.SetColor(&c) }
+    }
+    /// Alles Folgende um `dx` verschoben und mit eigener Deckkraft, fuer Seitenwechsel
+    pub fn page(&self, dx: f32, alpha: f32) {
+        self.page.set(alpha);
+        unsafe { self.dc.SetTransform(&Matrix3x2::translation(self.origin.0 + dx, self.origin.1)) }
     }
     pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         unsafe {
@@ -192,7 +201,8 @@ impl Canvas<'_> {
     }
     /// Verlauf von links oben nach rechts unten
     pub fn gradient(&self, r: D2D_RECT_F, radius: f32, stops: &[(f32, D2D1_COLOR_F)]) {
-        let stops: Vec<_> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
+        let fade = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * self.page.get(), ..c };
+        let stops: Vec<_> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color: fade(color) }).collect();
         let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: Vector2 { x: r.left, y: r.top },
             endPoint: Vector2 { x: r.right, y: r.bottom },

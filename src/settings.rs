@@ -21,18 +21,41 @@ use windows::{
 };
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
-const W: f32 = 600.0;
-const H: f32 = 872.0;
+const W: f32 = 720.0;
+const H: f32 = 380.0;
+const M: f32 = 24.0;
+/// Leiste mit den Kategorien, darunter beginnen die Zeilen.
+const BAR: f32 = 74.0;
+const TOP: f32 = BAR + 16.0;
+const ROW: f32 = 56.0;
+const STEP: f32 = ROW + 6.0;
 /// Hoehe der Zeile mit den Vorschaubildern
-const MODE_H: f32 = 104.0;
-const M: f32 = 20.0;
+const MODE_H: f32 = 110.0;
+const TAB_W: f32 = 104.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
 const T_BLINK: usize = 1;
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 
+/// Kategorien von links nach rechts
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tab {
+    General,
+    View,
+    Files,
+    Design,
+}
+
+const TABS: [(Tab, char, &str); 4] = [
+    (Tab::General, '\u{E713}', "Allgemein"),
+    (Tab::View, '\u{E8A9}', "Ansicht"),
+    (Tab::Files, '\u{E8B7}', "Dateisuche"),
+    (Tab::Design, '\u{E793}', "Dark Mode"),
+];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Ctl {
+    Tab(Tab),
     Hotkey,
     Autostart,
     Percent,
@@ -56,7 +79,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 19;
+    const COUNT: usize = 23;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -75,6 +98,7 @@ impl Ctl {
             Ctl::Here => 16,
             Ctl::Export => 17,
             Ctl::Import => 18,
+            Ctl::Tab(t) => 19 + t as usize,
         }
     }
 }
@@ -113,8 +137,10 @@ pub struct Settings {
     layer: Layer,
     body: IDWriteTextFormat,
     small: IDWriteTextFormat,
-    head: IDWriteTextFormat,
     center: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    icon: IDWriteTextFormat,
+    tab: Tab,
     theme: Theme,
     scale: f32,
     focus: Option<Ctl>,
@@ -146,6 +172,10 @@ pub struct Settings {
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
+    /// Markierung in der Leiste und Einblenden der Seite, `side` = von rechts (1) oder links (-1)
+    a_tab: Anim,
+    a_page: Anim,
+    side: f32,
 }
 
 pub fn hotkey_name((m, vk): (u32, u32)) -> String {
@@ -172,7 +202,7 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 impl Settings {
-    pub fn open(gfx: Gfx, cfg: Config, theme: Theme, note: String) -> Result<Self> {
+    pub fn open(gfx: Gfx, cfg: Config, theme: Theme, note: String, tab: Tab) -> Result<Self> {
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let hwnd = CreateWindowExW(
@@ -200,7 +230,11 @@ impl Settings {
                 target.SetRoot(&layer.visual)?;
                 let f = w!("Segoe UI Variable Text");
                 let center = gfx.format(f, 13.0, 400)?;
-                center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                let label = gfx.format(f, 12.0, 400)?;
+                let icon = gfx.format(w!("Segoe Fluent Icons"), 20.0, 400)?;
+                for f in [&center, &label, &icon] {
+                    f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                }
                 let mut s = Self {
                     hwnd,
                     shown,
@@ -220,6 +254,10 @@ impl Settings {
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
                     a_swap: Anim::new(1.0),
+                    a_tab: Anim::new(tab as i32 as f32),
+                    a_page: Anim::new(1.0),
+                    side: 1.0,
+                    tab,
                     cfg,
                     note,
                     locating: false,
@@ -228,8 +266,9 @@ impl Settings {
                     layer,
                     body: gfx.format(f, 14.0, 400)?,
                     small: gfx.format(f, 12.0, 400)?,
-                    head: gfx.format(f, 14.0, 600)?,
                     center,
+                    label,
+                    icon,
                     gfx,
                     theme,
                     scale: 1.0,
@@ -279,8 +318,9 @@ impl Settings {
             AdjustWindowRectExForDpi(&mut r, STYLE, false, WINDOW_EX_STYLE(0), (self.scale * 96.0) as u32)?;
             // Auf kleinen Bildschirmen etwas verkleinern, damit alles erreichbar bleibt.
             let room = (a.bottom - a.top - (r.bottom - r.top)) as f32;
-            if room > 0.0 {
-                self.scale = self.scale.min(room / H);
+            let wide = (a.right - a.left - (r.right - r.left)) as f32;
+            if room > 0.0 && wide > 0.0 {
+                self.scale = self.scale.min(room / H).min(wide / W);
             }
             r.right += self.px(W) as i32;
             r.bottom += self.px(H) as i32;
@@ -374,7 +414,8 @@ impl Settings {
     /// Bedienelemente von oben nach unten; die Reihenfolge gilt auch fuer Tab.
     fn controls(&self) -> Vec<(Ctl, D2D_RECT_F)> {
         let open = self.cfg.auto != Auto::Off;
-        let mut v = Self::places(if open { 1.0 } else { 0.0 });
+        let mut v = Self::tabs();
+        v.extend(Self::places(self.tab, if open { 1.0 } else { 0.0 }));
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
@@ -382,35 +423,53 @@ impl Settings {
         v
     }
 
+    fn tabs() -> Vec<(Ctl, D2D_RECT_F)> {
+        let left = (W - TAB_W * TABS.len() as f32) / 2.0;
+        let at = |i: usize| left + TAB_W * i as f32;
+        TABS.iter().enumerate().map(|(i, t)| (Ctl::Tab(t.0), rect(at(i) + 2.0, 6.0, at(i + 1) - 2.0, BAR - 8.0))).collect()
+    }
+
     /// `expand`: wie weit die Zeile mit den Feldern aufgeklappt ist (0 bis 1).
-    fn places(expand: f32) -> Vec<(Ctl, D2D_RECT_F)> {
+    fn places(tab: Tab, expand: f32) -> Vec<(Ctl, D2D_RECT_F)> {
         let r = W - M - 14.0;
-        let mut v = vec![
-            (Ctl::Export, rect(W - M - 208.0, 11.0, W - M - 108.0, 41.0)),
-            (Ctl::Import, rect(W - M - 100.0, 11.0, W - M, 41.0)),
-            (Ctl::Hotkey, rect(r - 200.0, 57.0, r, 89.0)),
-            (Ctl::Autostart, rect(r - 40.0, 117.0, r, 137.0)),
-            (Ctl::Percent, rect(r - 64.0, 165.0, r, 197.0)),
-            (Ctl::Mode(true), rect(r - 210.0, 217.0, r - 112.0, 307.0)),
-            (Ctl::Mode(false), rect(r - 98.0, 217.0, r, 307.0)),
-            (Ctl::Favorites, rect(r - 40.0, 333.0, r, 353.0)),
-            (Ctl::FileKey, rect(r - 64.0, 381.0, r, 413.0)),
-            (Ctl::FileNow, rect(r - 40.0, 441.0, r, 461.0)),
-            (Ctl::Resume, rect(r - 64.0, 489.0, r, 521.0)),
-            (Ctl::Auto, rect(r - 270.0, 593.0, r, 625.0)),
-        ];
-        let mut y = 647.0;
-        let fy = y - 12.0 * (1.0 - expand);
-        v.push((Ctl::FieldA, rect(M + 90.0, fy, M + 200.0, fy + 32.0)));
-        v.push((Ctl::FieldB, rect(M + 310.0, fy, M + 420.0, fy + 32.0)));
-        v.push((Ctl::Here, rect(r - 112.0, fy, r, fy + 32.0)));
-        y += 54.0 * expand;
-        for dark in [false, true] {
-            v.push((Ctl::Wall(dark), rect(r - 270.0, y, r - 40.0, y + 32.0)));
-            v.push((Ctl::Clear(dark), rect(r - 32.0, y, r, y + 32.0)));
-            y += 54.0;
+        // Alles steht mittig in seiner Zeile, `y` ist deren Oberkante.
+        let wide = |c, y: f32, left: f32, right: f32| (c, rect(r - left, y + 12.0, r - right, y + 44.0));
+        let switch = |c, y: f32| (c, rect(r - 40.0, y + 18.0, r, y + 38.0));
+        let row = |n: f32| TOP + STEP * n;
+        match tab {
+            Tab::General => vec![
+                wide(Ctl::Hotkey, row(0.0), 208.0, 0.0),
+                switch(Ctl::Autostart, row(1.0)),
+                wide(Ctl::Percent, row(2.0), 64.0, 0.0),
+                wide(Ctl::Export, row(3.0), 208.0, 108.0),
+                wide(Ctl::Import, row(3.0), 100.0, 0.0),
+            ],
+            Tab::View => {
+                let below = TOP + MODE_H + STEP - ROW;
+                vec![
+                    (Ctl::Mode(true), rect(r - 210.0, TOP + 10.0, r - 112.0, TOP + 100.0)),
+                    (Ctl::Mode(false), rect(r - 98.0, TOP + 10.0, r, TOP + 100.0)),
+                    switch(Ctl::Favorites, below),
+                    wide(Ctl::Resume, below + STEP, 64.0, 0.0),
+                ]
+            }
+            Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0))],
+            Tab::Design => {
+                let y = row(1.0) - 12.0 * (1.0 - expand);
+                let mut v = vec![
+                    wide(Ctl::Auto, row(0.0), 270.0, 0.0),
+                    (Ctl::FieldA, rect(M + 96.0, y + 12.0, M + 206.0, y + 44.0)),
+                    (Ctl::FieldB, rect(M + 326.0, y + 12.0, M + 436.0, y + 44.0)),
+                    wide(Ctl::Here, y, 120.0, 0.0),
+                ];
+                for dark in [false, true] {
+                    let y = row(1.0 + expand + dark as i32 as f32);
+                    v.push(wide(Ctl::Wall(dark), y, 270.0, 40.0));
+                    v.push(wide(Ctl::Clear(dark), y, 32.0, 0.0));
+                }
+                v
+            }
         }
-        v
     }
 
     fn status(&self) -> String {
@@ -419,6 +478,11 @@ impl Settings {
             return self.message.into();
         }
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
+        match self.tab {
+            Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
+            Tab::View | Tab::Files => return String::new(),
+            Tab::Design => {}
+        }
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
             return "Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.".into();
         }
@@ -433,7 +497,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_seg, self.a_expand, self.a_swap];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -442,7 +506,8 @@ impl Settings {
         self.moving = self.animating();
         let (w, h) = (self.px(W), self.px(H));
         let expand = self.a_expand.get();
-        let ctl = Self::places(expand);
+        let ctl = Self::places(self.tab, expand);
+        let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let status = self.status();
         let ok = |c| self.valid(c);
         let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume)];
@@ -466,7 +531,8 @@ impl Settings {
         };
         let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
-        let (body, small, head, center, note) = (&self.body, &self.small, &self.head, &self.center, &self.note);
+        let (body, small, center, note) = (&self.body, &self.small, &self.center, &self.note);
+        let (label, icon) = (&self.label, &self.icon);
         let (ep, ea, eb, ek, er) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
@@ -476,56 +542,78 @@ impl Settings {
             if !t.transparency {
                 c.fill(rect(0.0, 0.0, W, H), 0.0, if t.dark { rgba(0x202020, 1.0) } else { rgba(0xF3F3F3, 1.0) });
             }
-            c.text("Allgemein", head, rect(M, 14.0, W, 42.0), t.text());
-            c.text("Dark und Light Mode", head, rect(M, 550.0, W, 578.0), t.text());
+            let bar = Self::tabs();
+            // Die Markierung gleitet zur neuen Kategorie.
+            let first = bar[0].1;
+            let x = first.left + TAB_W * at_tab;
+            c.fill(rect(x, first.top, x + first.right - first.left, first.bottom), 6.0, t.select());
+            for (n, ((k, r), (_, glyph, name))) in bar.iter().zip(TABS).enumerate() {
+                let i = k.index();
+                let near = (1.0 - (at_tab - n as f32).abs()).clamp(0.0, 1.0);
+                let hl = t.select();
+                c.fill(*r, 6.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
+                c.text(&glyph.to_string(), icon, rect(r.left, r.top + 5.0, r.right, r.top + 33.0), mix(t.text2(), t.accent, near));
+                c.text(name, label, rect(r.left, r.top + 34.0, r.right, r.top + 54.0), mix(t.text2(), t.text(), near));
+                if ring && focus == Some(*k) {
+                    c.stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 6.0, 2.0, t.text());
+                }
+            }
+            c.fill(rect(0.0, BAR, W, BAR + 1.0), 0.0, t.line());
+            c.page(side * 20.0 * (1.0 - page), page);
             let row_h = |y: f32, h: f32, title: &str, sub: &str| {
                 let r = rect(M, y, W - M, y + h);
                 c.fill(r, 6.0, card);
                 c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
+                let (x, y) = (M + 14.0, y + (h - ROW) / 2.0);
                 if sub.is_empty() {
-                    c.text(title, body, rect(M + 14.0, y, 300.0, y + 50.0), t.text());
+                    c.text(title, body, rect(x, y, 440.0, y + ROW), t.text());
                 } else {
-                    c.text(title, body, rect(M + 14.0, y + 5.0, 330.0, y + 27.0), t.text());
-                    c.text(sub, small, rect(M + 14.0, y + 25.0, 330.0, y + 45.0), t.text2());
+                    c.text(title, body, rect(x, y + 7.0, 440.0, y + 29.0), t.text());
+                    c.text(sub, small, rect(x, y + 28.0, 440.0, y + 48.0), t.text2());
                 }
             };
-            let row = |y: f32, title: &str, sub: &str| row_h(y, 50.0, title, sub);
-            row(48.0, "Husch öffnen", note);
-            row(102.0, "Mit Windows starten", "");
-            row(156.0, "Größe bei „Fast maximieren“ in Prozent", "50 bis 100");
-            row_h(210.0, MODE_H, "Fenstermodus", "Ansicht beim Öffnen von Husch");
-            c.alpha.set(0.4 + 0.6 * mode);
-            row(318.0, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
-            c.alpha.set(1.0);
-            row(372.0, "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
-            row(426.0, "Dateisuche sofort öffnen", &now_note);
-            row(480.0, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
-            row(584.0, "Automatischer Wechsel", "");
-            let mut end = 638.0;
+            let row = |y: f32, title: &str, sub: &str| row_h(y, ROW, title, sub);
+            let nth = |n: f32| TOP + STEP * n;
             // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.
-            let gap = rect(0.0, 635.0, W, 635.0 + 56.0 * expand);
-            for (k, r) in &ctl {
-                let y = r.top - 9.0;
-                match k {
-                    Ctl::FieldA if expand > 0.0 => {
+            let gap = rect(0.0, nth(1.0) - 3.0, W, nth(1.0) - 3.0 + STEP * expand);
+            match tab {
+                Tab::General => {
+                    row(nth(0.0), "Husch öffnen", if note.is_empty() { "Tastenkombination, gilt überall in Windows" } else { note });
+                    row(nth(1.0), "Mit Windows starten", "Wartet dann unsichtbar neben der Uhr");
+                    row(nth(2.0), "Größe bei „Fast maximieren“", "In Prozent des Bildschirms, 50 bis 100");
+                    row(nth(3.0), "Einstellungen übertragen", "Als Datei, zum Beispiel für ein zweites Gerät");
+                }
+                Tab::View => {
+                    row_h(TOP, MODE_H, "Fenstermodus", "Ansicht beim Öffnen von Husch");
+                    let y = TOP + MODE_H + STEP - ROW;
+                    c.alpha.set(0.4 + 0.6 * mode);
+                    row(y, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
+                    c.alpha.set(1.0);
+                    row(y + STEP, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
+                }
+                Tab::Files => {
+                    row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
+                    row(nth(1.0), "Dateisuche sofort öffnen", &now_note);
+                }
+                Tab::Design => {
+                    row(nth(0.0), "Automatischer Wechsel", "Zwischen Dark und Light Mode");
+                    if expand > 0.0 {
+                        let y = nth(1.0) - 12.0 * (1.0 - expand);
                         c.push_clip(gap);
                         c.alpha.set(expand);
                         row(y, "", "");
                         c.alpha.set(expand * swap);
                         let (l, m) = if sun { ("Breite", "Länge") } else { ("Hell ab", "Dunkel ab") };
-                        c.text(l, body, rect(M + 14.0, y, M + 88.0, y + 50.0), t.text());
-                        c.text(m, body, rect(M + 230.0, y, M + 308.0, y + 50.0), t.text());
+                        c.text(l, body, rect(M + 14.0, y, M + 94.0, y + ROW), t.text());
+                        c.text(m, body, rect(M + 240.0, y, M + 324.0, y + ROW), t.text());
                         c.alpha.set(1.0);
                         c.pop_clip();
                     }
-                    Ctl::Wall(d) => {
-                        row(y, if *d { "Hintergrundbild dunkel" } else { "Hintergrundbild hell" }, "");
-                        end = y + 54.0;
-                    }
-                    _ => {}
+                    row(nth(1.0 + expand), "Hintergrundbild hell", "");
+                    row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
                 }
             }
-            c.text(&status, small, rect(M + 2.0, end + 2.0, W - M, end + 28.0), t.text2());
+            c.text(&status, small, rect(M + 2.0, H - 38.0, W - M, H - 12.0), t.text2());
 
             for (k, r) in &ctl {
                 let i = k.index();
@@ -536,6 +624,7 @@ impl Settings {
                     c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 1.0, edge);
                 };
                 match k {
+                    Ctl::Tab(_) => {}
                     Ctl::Hotkey => {
                         button(*r, if rec { t.accent } else { border });
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
@@ -697,6 +786,7 @@ impl Settings {
                     c.stroke(rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0), 6.0, 2.0, t.text());
                 }
             }
+            c.page(0.0, 1.0);
             Ok(())
         })?;
         self.gfx.commit()
@@ -787,8 +877,27 @@ impl Settings {
         if changed { Reply::Changed } else { Reply::None }
     }
 
+    /// Wechselt die Kategorie. Gueltige Eingaben gelten, ungueltige verfallen.
+    pub fn show_tab(&mut self, t: Tab) -> Reply {
+        if t == self.tab {
+            return Reply::None;
+        }
+        let r = self.move_focus(Some(Ctl::Tab(t)));
+        self.fill_fields();
+        if let Some(o) = self.hover.take_if(|h| !matches!(h, Ctl::Tab(_))) {
+            self.a_hover[o.index()] = Anim::new(0.0);
+        }
+        self.side = if t as i32 > self.tab as i32 { 1.0 } else { -1.0 };
+        self.tab = t;
+        let n = self.secs(NORMAL);
+        self.a_tab.go(t as i32 as f32, n);
+        self.a_page.restart(0.0, 1.0, n);
+        r
+    }
+
     fn activate(&mut self, c: Ctl) -> Reply {
         match c {
+            Ctl::Tab(t) => self.show_tab(t),
             Ctl::Hotkey => {
                 self.recording = true;
                 Reply::Record
@@ -1021,7 +1130,21 @@ impl Settings {
         self.message = "";
         self.blink();
         let hwnd = self.hwnd;
-        let list: Vec<Ctl> = self.controls().into_iter().map(|c| c.0).collect();
+        let cmd = ctrl && !alt;
+        let now = self.tab as usize;
+        let jump = match vk {
+            VK_TAB if cmd => Some((now + if shift { TABS.len() - 1 } else { 1 }) % TABS.len()),
+            VK_LEFT if matches!(self.focus, Some(Ctl::Tab(_))) => Some(now.saturating_sub(1)),
+            VK_RIGHT if matches!(self.focus, Some(Ctl::Tab(_))) => Some((now + 1).min(TABS.len() - 1)),
+            _ if cmd && !shift => (vk.0 as usize).checked_sub(VK_1.0 as usize).filter(|n| *n < TABS.len()),
+            _ => None,
+        };
+        if let Some(n) = jump {
+            return self.show_tab(TABS[n].0);
+        }
+        // Die Leiste ist fuer Tab ein einziger Halt, darin geht es mit den Pfeilen weiter.
+        let mut list: Vec<Ctl> = self.controls().into_iter().map(|c| c.0).collect();
+        list.retain(|c| !matches!(c, Ctl::Tab(t) if *t != self.tab));
         let pos = self.focus.and_then(|f| list.iter().position(|c| *c == f));
         let step = |d: usize| list[pos.map_or(if d == 1 { 0 } else { list.len() - 1 }, |p| (p + d) % list.len())];
         match vk {
@@ -1042,7 +1165,6 @@ impl Settings {
         let Some(e) = self.field(f) else {
             return if vk == VK_SPACE { self.activate(f) } else { Reply::None };
         };
-        let cmd = ctrl && !alt;
         match vk {
             VK_LEFT => e.arrow(true, ctrl, shift),
             VK_RIGHT => e.arrow(false, ctrl, shift),

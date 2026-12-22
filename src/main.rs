@@ -31,7 +31,7 @@ use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
 use search::Usage;
-use settings::{Reply, Settings, hotkey_name};
+use settings::{Reply, Settings, Tab, hotkey_name};
 use std::{
     cell::RefCell,
     sync::mpsc::{Receiver, channel},
@@ -323,7 +323,7 @@ impl App {
             }
             Plan::Edit => {
                 self.ui.hide(true)?;
-                self.open_settings();
+                self.open_settings(Some(Tab::Design));
                 Ok(())
             }
         }
@@ -752,7 +752,7 @@ impl App {
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
             Cmd::Files | Cmd::AutoDark => {}
-            Cmd::Settings => self.open_settings(),
+            Cmd::Settings => self.open_settings(None),
             Cmd::Export => self.transfer(true, HWND::default()),
             Cmd::Import => self.transfer(false, HWND::default()),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
@@ -834,15 +834,18 @@ impl App {
         }
     }
 
-    fn open_settings(&mut self) {
-        if let Some(s) = &self.settings {
+    /// `tab`: gleich diese Kategorie zeigen, sonst die erste oder die gerade offene.
+    fn open_settings(&mut self, tab: Option<Tab>) {
+        if let Some(s) = &mut self.settings {
+            let r = tab.map_or(Reply::None, |t| s.show_tab(t));
             unsafe {
                 let _ = ShowWindow(s.hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(s.hwnd);
             }
-            return;
+            return self.reply(r);
         }
-        match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note()) {
+        let tab = tab.unwrap_or(Tab::General);
+        match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note(), tab) {
             Ok(s) => self.settings = Some(s),
             Err(e) => tray::notify(self.ui.hwnd, "Einstellungen lassen sich nicht öffnen", &e.message()),
         }
@@ -880,7 +883,7 @@ impl App {
                 let _ = self.open();
             }
             Entry::Theme => self.switch(!Theme::read().dark),
-            Entry::Settings => self.open_settings(),
+            Entry::Settings => self.open_settings(None),
             Entry::Quit => unsafe {
                 let _ = PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -1017,7 +1020,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
         M_SETTINGS => with(|a| {
-            a.open_settings();
+            a.open_settings(None);
             Ok(())
         }),
         M_MENU => with(|a| {
