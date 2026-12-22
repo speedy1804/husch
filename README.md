@@ -24,8 +24,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Seite „Spiele“: alles aus Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox und Google Play Games an einem
   Ort, auf Wunsch mit eigenem Hotkey. Strg+G behandelt jede App oder Datei als Spiel oder nimmt sie wieder heraus.
   Husch liest dafür nur, was die Launcher auf dem PC ablegen
-- Eigene Namen für Programme und Befehle: „DC“ findet dann Discord. Vergeben mit Strg+N, auf der Seite „Eigene Namen“
-  oder in den Einstellungen
+- Kürzel für Programme und Befehle: „DC“ findet dann Discord. In den Einstellungen stehen alle Programme mit einem Feld
+  dahinter, im Suchfenster geht es mit Strg+N oder auf der Seite „Kürzel“
 - Textbausteine (anlegen, ändern und löschen im Suchfenster oder in den Einstellungen): eigene Texte wie die E-Mail-Adresse, je mit frei wählbarem Hotkey oder über die Suche eintippen.
   Sie stehen unverschlüsselt in den Einstellungen und im Export, sind also nichts für Passwörter
 - Zwischenablage-Verlauf: kopierte Texte, Bilder (mit Vorschau) und Dateien wiederfinden und einfügen, auf Wunsch

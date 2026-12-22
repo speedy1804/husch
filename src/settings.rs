@@ -8,7 +8,8 @@ use crate::{
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
     schedule,
-    names::Name,
+    names::{self, Name},
+    search,
     snippets::{self, Snippet},
     theme::{Theme, rgba},
 };
@@ -39,6 +40,8 @@ const TAB_W: f32 = 89.0;
 const SHOWN: usize = 7;
 const T_TOP: f32 = 106.0;
 const T_STEP: f32 = 38.0;
+/// Erste Zeile unter dem Suchfeld der Kuerzel
+const N_TOP: f32 = 128.0;
 const FAST: f32 = 0.12;
 const NORMAL: f32 = 0.22;
 const T_BLINK: usize = 1;
@@ -65,7 +68,7 @@ const TABS: [(Tab, char, &str); 8] = [
     (Tab::Texts, '\u{E8D2}', "Textbausteine"),
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
     (Tab::Games, '\u{E7FC}', "Spiele"),
-    (Tab::Names, '\u{E8EC}', "Namen"),
+    (Tab::Names, '\u{E8EC}', "Kürzel"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,10 +119,12 @@ enum Ctl {
     AddGame,
     /// Eigene Markierungen verwerfen
     ResetGames,
+    /// Suchfeld ueber den Kuerzeln
+    Filter,
 }
 
 impl Ctl {
-    const COUNT: usize = 68;
+    const COUNT: usize = 69;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -140,6 +145,7 @@ impl Ctl {
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
             Ctl::Latest => 67,
+            Ctl::Filter => 68,
             Ctl::Name(r) => 33 + r as usize * 4,
             Ctl::Text(r) => 34 + r as usize * 4,
             Ctl::Key(r) => 35 + r as usize * 4,
@@ -160,7 +166,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_))
+        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter)
     }
 
     /// Zeile der Textbausteine
@@ -213,8 +219,6 @@ pub enum Reply {
     /// Datei fuer ein Spiel aussuchen
     AddGame,
     ResetGames,
-    /// Im Suchfenster ein Programm fuer einen eigenen Namen aussuchen
-    NewName,
     Close,
 }
 
@@ -258,7 +262,11 @@ pub struct Settings {
     b: Edit,
     /// Name und Text je Textbaustein, in der Reihenfolge von `cfg.snippets`
     texts: Vec<(Edit, Edit)>,
-    /// Eigene Namen, in der Reihenfolge von `cfg.names`
+    /// Alle Programme und Befehle: Kennung und Name
+    programs: Vec<(String, String)>,
+    filter: Edit,
+    /// Davon gezeigte Zeilen und das Kuerzel dazu. Die Reihenfolge bleibt beim Eintippen, wie sie ist.
+    rows: Vec<(String, String)>,
     names: Vec<Edit>,
     /// Erste sichtbare Zeile der Tabelle
     first: usize,
@@ -441,6 +449,9 @@ impl Settings {
                     ring: false,
                     recording: None,
                     texts: Vec::new(),
+                    programs: Vec::new(),
+                    filter: Edit::default(),
+                    rows: Vec::new(),
                     names: Vec::new(),
                     first: 0,
                     busy: Vec::new(),
@@ -540,8 +551,52 @@ impl Settings {
         };
         let both = |s: &Snippet| (edit(&s.name, false), edit(&s.text.replace('\n', &snippets::BREAK.to_string()), true));
         self.texts = self.cfg.snippets.iter().map(both).collect();
-        self.names = self.cfg.names.iter().map(|n| edit(&n.own, false)).collect();
+        self.names = self.rows.iter().map(|(id, title)| edit(self.short(id, title).map_or("", |n| &n.own), false)).collect();
         self.first = self.first.min(self.count().saturating_sub(SHOWN));
+    }
+
+    fn short(&self, id: &str, title: &str) -> Option<&Name> {
+        names::find(&self.cfg.names, id, title, |x| self.programs.iter().any(|p| p.0 == x))
+    }
+
+    /// Neue Liste der Programme. `true` = sie hat sich geaendert.
+    pub fn set_programs(&mut self, list: Vec<(String, String)>) -> bool {
+        if list == self.programs {
+            return false;
+        }
+        self.move_focus(None);
+        self.programs = list;
+        self.arrange();
+        true
+    }
+
+    /// Stellt die Zeilen passend zum Suchfeld zusammen, die mit Kuerzel stehen oben.
+    fn arrange(&mut self) {
+        let q = self.filter.string();
+        let q = q.trim();
+        // Kuerzel von Programmen, die es nicht mehr gibt, muss man noch loeschen koennen.
+        let known = |n: &&Name| !self.programs.iter().any(|p| p.0 == n.id || p.1 == n.title);
+        let gone = self.cfg.names.iter().filter(known).map(|n| (n.id.clone(), n.title.clone()));
+        let score = |(id, title): (String, String)| {
+            let own = self.short(&id, &title);
+            let s = if q.is_empty() {
+                own.is_some() as i32 as f32
+            } else {
+                let name = search::score(q, &search::normalize(&title));
+                name.into_iter().chain(own.and_then(|n| n.score(q))).max_by(f32::total_cmp)?
+            };
+            Some((s, (id, title)))
+        };
+        let mut all: Vec<_> = self.programs.iter().cloned().chain(gone).filter_map(score).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.rows = all.into_iter().map(|x| x.1).collect();
+        self.first = 0;
+        self.fill_fields();
+    }
+
+    /// Hat diese sichtbare Zeile ein Kuerzel?
+    fn filled(&self, r: usize) -> bool {
+        self.names.get(self.first + r).is_some_and(|e| !e.text.is_empty())
     }
 
     fn field(&mut self, c: Ctl) -> Option<&mut Edit> {
@@ -552,6 +607,7 @@ impl Settings {
             Ctl::ClipDays => Some(&mut self.days),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
+            Ctl::Filter => Some(&mut self.filter),
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get_mut(self.first + r as usize),
             Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
             Ctl::Text(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.1),
@@ -600,8 +656,11 @@ impl Settings {
             s.name = n.string().trim().into();
             s.text = t.string().replace(snippets::BREAK, "\n");
         }
-        for (n, e) in self.cfg.names.iter_mut().zip(&self.names) {
-            n.own = e.string().trim().into();
+        if self.tab == Tab::Names {
+            let programs = &self.programs;
+            for ((id, title), e) in self.rows.iter().zip(&self.names) {
+                names::set(&mut self.cfg.names, id, title, &e.string(), |x| programs.iter().any(|p| p.0 == x));
+            }
         }
         self.cfg != old
     }
@@ -633,7 +692,9 @@ impl Settings {
 
     pub fn wheel(&mut self, delta: i16) -> Reply {
         let max = self.count().saturating_sub(SHOWN);
-        let to = if delta > 0 { self.first.saturating_sub(1) } else { (self.first + 1).min(max) };
+        // Die Liste der Programme ist lang.
+        let step = if self.tab == Tab::Names && delta.unsigned_abs() >= 120 { 3 } else { 1 };
+        let to = if delta > 0 { self.first.saturating_sub(step) } else { (self.first + step).min(max) };
         if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() {
             return Reply::None;
         }
@@ -661,10 +722,11 @@ impl Settings {
         self.commit();
         let i = self.first + line;
         if self.tab == Tab::Names {
-            if i < self.cfg.names.len() {
-                self.gone = Some((i, Gone::Name(self.cfg.names.remove(i))));
-                self.message = "Gelöscht. Strg+Z holt den Namen zurück.";
-                self.fill_fields();
+            let own = self.rows.get(i).and_then(|(id, title)| self.short(id, title).cloned());
+            if let (Some(n), Some(e)) = (own, self.names.get_mut(i)) {
+                e.set("");
+                self.gone = Some((i, Gone::Name(n)));
+                self.message = "Gelöscht. Strg+Z holt das Kürzel zurück.";
                 self.move_focus(None);
             }
             return Reply::Changed;
@@ -691,9 +753,13 @@ impl Settings {
                 i
             }
             Gone::Name(n) => {
-                let i = i.min(self.cfg.names.len());
-                self.cfg.names.insert(i, n);
-                i
+                // Nach einer neuen Suche steht das Programm vielleicht woanders.
+                let at = self.rows.iter().position(|r| r.0 == n.id || r.1 == n.title);
+                self.cfg.names.push(n);
+                match at {
+                    Some(at) => at,
+                    None => return Reply::Changed,
+                }
             }
         };
         self.fill_fields();
@@ -708,6 +774,7 @@ impl Settings {
         v.extend(Self::places(self.tab, if open { 1.0 } else { 0.0 }));
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
         v.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
+        v.retain(|c| !matches!(c.0, Ctl::Drop(r) if self.tab == Tab::Names && !self.filled(r as usize)));
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
         v.retain(|c| self.cfg.glass != GLASS || c.0 != Ctl::Reset);
@@ -765,13 +832,12 @@ impl Settings {
                 v
             }
             Tab::Names => {
-                let mut v = Vec::new();
+                let mut v = vec![(Ctl::Filter, rect(M, BAR + 10.0, M + 632.0, BAR + 42.0))];
                 for n in 0..SHOWN as u8 {
-                    let y = T_TOP + T_STEP * n as f32;
-                    v.push((Ctl::Name(n), rect(M + 344.0, y, M + 632.0, y + 32.0)));
+                    let y = N_TOP + T_STEP * n as f32;
+                    v.push((Ctl::Name(n), rect(M + 452.0, y, M + 632.0, y + 32.0)));
                     v.push((Ctl::Drop(n), rect(M + 640.0, y, M + 672.0, y + 32.0)));
                 }
-                v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
                 v
             }
             Tab::Clips => vec![
@@ -814,7 +880,7 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View => return String::new(),
-            Tab::Names => return "Im Suchfenster geht es auch: Programm auswählen und Strg+N drücken.".into(),
+            Tab::Names => return "Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.".into(),
             Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
             Tab::Games => {
                 return match self.recording {
@@ -867,7 +933,8 @@ impl Settings {
         let expand = self.a_expand.get();
         let mut ctl = Self::places(self.tab, expand);
         ctl.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
-        let (texts, names, from, busy) = (&self.texts, &self.names, self.first, &self.busy);
+        ctl.retain(|c| !matches!(c.0, Ctl::Drop(r) if self.tab == Tab::Names && !self.filled(r as usize)));
+        let (texts, names, rows, from, busy) = (&self.texts, &self.names, &self.rows, self.first, &self.busy);
         let count = self.count();
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let status = self.status();
@@ -993,17 +1060,14 @@ impl Settings {
                         c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 140.0, T_TOP - 4.0), t.text2());
                     }
                 }
-                Tab::Names if names.is_empty() => {
-                    row(TOP, "Noch keine eigenen Namen", "Zum Beispiel DC für Discord, dann findet die Suche es auch damit");
-                }
                 Tab::Names => {
-                    for (x, s) in [(0.0, "Programm"), (344.0, "Eigener Name")] {
-                        c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 200.0, T_TOP - 4.0), t.text2());
+                    let line = |i: usize| rect(M + 2.0, N_TOP + T_STEP * i as f32, M + 440.0, N_TOP + T_STEP * i as f32 + 32.0);
+                    if rows.is_empty() {
+                        let s = if self.programs.is_empty() { "Programme werden geladen …" } else { "Keine Treffer" };
+                        c.text(s, body, line(0), t.text2());
                     }
-                    for (i, n) in cfg.names.iter().skip(from).take(SHOWN).enumerate() {
-                        let y = T_TOP + T_STEP * i as f32;
-                        let r = rect(M + 2.0, y, M + 332.0, y + 32.0);
-                        c.clip(r, || c.text(&n.title, body, r, t.text()));
+                    for (i, p) in rows.iter().skip(from).take(SHOWN).enumerate() {
+                        c.clip(line(i), || c.text(&p.1, body, line(i), t.text()));
                     }
                 }
                 Tab::Design => {
@@ -1026,12 +1090,14 @@ impl Settings {
             }
             if matches!(tab, Tab::Texts | Tab::Names) && count > SHOWN {
                 let (all, room) = (count as f32, T_STEP * SHOWN as f32 - 6.0);
-                let y = T_TOP + room * from as f32 / all;
-                c.fill(rect(W - 11.0, y, W - 8.0, y + room * SHOWN as f32 / all), 1.5, t.text3());
+                let bar = (room * SHOWN as f32 / all).max(24.0);
+                let top = if tab == Tab::Names { N_TOP } else { T_TOP };
+                let y = top + (room - bar) * from as f32 / (count - SHOWN) as f32;
+                c.fill(rect(W - 11.0, y, W - 8.0, y + bar), 1.5, t.text3());
             }
             let end = match tab {
                 Tab::General => W - M - 232.0,
-                Tab::Texts | Tab::Names => W - M - 176.0,
+                Tab::Texts => W - M - 176.0,
                 _ => W - M,
             };
             c.text(&status, small, rect(M + 2.0, H - 38.0, end, H - 12.0), t.text2());
@@ -1076,7 +1142,7 @@ impl Settings {
                     }
                     Ctl::New => {
                         button(*r, border);
-                        c.text(if tab == Tab::Names { "Neuer Name …" } else { "Neuer Textbaustein" }, center, *r, ink);
+                        c.text("Neuer Textbaustein", center, *r, ink);
                     }
                     Ctl::Mode(compact) => {
                         let on = if *compact { mode } else { 1.0 - mode };
@@ -1186,13 +1252,14 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) => {
+                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::Resume => (er, valid[4]),
                             Ctl::ClipDays => (ed, valid[5]),
+                            Ctl::Filter => (&self.filter, true),
                             Ctl::Name(n) if tab == Tab::Names => (&names[from + *n as usize], true),
                             Ctl::Name(n) => (&texts[from + *n as usize].0, true),
                             Ctl::Text(n) => (&texts[from + *n as usize].1, true),
@@ -1219,7 +1286,15 @@ impl Settings {
                         if folds {
                             c.alpha.set(fade * swap);
                         }
+                        let hint = match k {
+                            Ctl::Filter => "Programme durchsuchen …",
+                            Ctl::Name(_) if tab == Tab::Names => "Kürzel",
+                            _ => "",
+                        };
                         c.clip(rect(r.left + 4.0, r.top, r.right - 4.0, r.bottom - 2.0), || {
+                            if e.text.is_empty() && !hint.is_empty() {
+                                c.text(hint, body, rect(x, r.top, r.right, r.bottom), t.text3());
+                            }
                             if here {
                                 let (a, b) = e.selection();
                                 if a != b {
@@ -1388,6 +1463,10 @@ impl Settings {
         self.tab = t;
         self.first = 0;
         self.gone = None;
+        if t == Tab::Names {
+            self.filter.set("");
+            self.arrange();
+        }
         let n = self.secs(NORMAL);
         self.a_tab.go(t as i32 as f32, n);
         self.a_page.restart(0.0, 1.0, n);
@@ -1407,7 +1486,6 @@ impl Settings {
                 Reply::Record
             }
             Ctl::Drop(r) => self.remove(r as usize),
-            Ctl::New if self.tab == Tab::Names => Reply::NewName,
             Ctl::New => self.add(),
             Ctl::Autostart => {
                 autostart::set(!self.autostart);
@@ -1582,6 +1660,7 @@ impl Settings {
             Ctl::ClipDays => &self.days,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
+            Ctl::Filter => &self.filter,
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get(self.first + r as usize)?,
             Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
             Ctl::Text(r) => &self.texts.get(self.first + r as usize)?.1,
@@ -1708,12 +1787,19 @@ impl Settings {
     }
 
     pub fn char(&mut self, c: u16) {
-        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_)));
+        // Wer im Bereich "Kürzel" einfach lostippt, sucht.
+        if self.tab == Tab::Names && c > 32 && !self.focus.is_some_and(Ctl::is_field) {
+            self.move_focus(Some(Ctl::Filter));
+        }
+        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter));
         if (c > 32 || c == 32 && free)
             && let Some(e) = self.focus.and_then(|f| self.field(f))
         {
             e.insert(&[c]);
             self.blink();
+            if self.focus == Some(Ctl::Filter) {
+                self.arrange();
+            }
         }
     }
 
@@ -1795,7 +1881,13 @@ impl Settings {
             // In der Tabelle fuehren die Pfeile zur selben Spalte der naechsten Zeile, Tab der Reihe nach.
             if let Some((f, line)) = self.focus.and_then(|f| Some((f, self.first + f.line()?))) {
                 let last = self.count().saturating_sub(1);
+                let names = self.tab == Tab::Names;
                 let to = match vk {
+                    VK_NEXT if names => Some(((line + SHOWN).min(last), f)),
+                    VK_PRIOR if names => Some((line.saturating_sub(SHOWN), f)),
+                    // Ohne Kuerzel gibt es dahinter nichts zu loeschen.
+                    VK_TAB if names && !shift && matches!(f, Ctl::Name(_)) && !self.filled(line - self.first) && line < last => Some((line + 1, f)),
+                    VK_TAB if names && shift && matches!(f, Ctl::Name(_)) && line > 0 => Some((line - 1, f)),
                     VK_DOWN if line < last => Some((line + 1, f)),
                     VK_UP if line > 0 => Some((line - 1, f)),
                     VK_TAB if !shift && matches!(f, Ctl::Drop(_)) && line < last => Some((line + 1, Ctl::Name(0))),
@@ -1803,6 +1895,8 @@ impl Settings {
                     _ => None,
                 };
                 if let Some((i, c)) = to {
+                    // Das X gibt es nur in Zeilen mit Kuerzel.
+                    let c = if names && matches!(vk, VK_DOWN | VK_UP | VK_NEXT | VK_PRIOR) { Ctl::Name(0) } else { c };
                     return self.go_to(i, c);
                 }
             }
@@ -1813,6 +1907,11 @@ impl Settings {
         let pos = self.focus.and_then(|f| list.iter().position(|c| *c == f));
         let step = |d: usize| list[pos.map_or(if d == 1 { 0 } else { list.len() - 1 }, |p| (p + d) % list.len())];
         match vk {
+            VK_ESCAPE if self.focus == Some(Ctl::Filter) && !self.filter.text.is_empty() => {
+                self.filter.set("");
+                self.arrange();
+                return Reply::None;
+            }
             VK_ESCAPE => return Reply::Close,
             VK_TAB => return self.move_focus(Some(step(if shift { list.len() - 1 } else { 1 }))),
             VK_DOWN => return self.move_focus(Some(step(1))),
@@ -1852,6 +1951,9 @@ impl Settings {
             VK_C if cmd => e.copy(hwnd),
             VK_V if cmd => e.paste(hwnd),
             _ => {}
+        }
+        if f == Ctl::Filter && matches!(vk, VK_BACK | VK_DELETE | VK_V) {
+            self.arrange();
         }
         Reply::None
     }

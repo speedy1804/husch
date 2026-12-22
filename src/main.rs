@@ -128,11 +128,11 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
-/// Dieser Eintrag bekommt gerade einen eigenen Namen.
+/// Dieser Eintrag bekommt gerade ein Kuerzel.
 struct Naming {
     id: String,
     title: String,
-    /// Hinterher auf die Seite "Eigene Namen", sonst zurueck zur Suche
+    /// Hinterher auf die Seite "Kürzel", sonst zurueck zur Suche
     page: bool,
     /// Suchtext von vorher
     text: String,
@@ -228,23 +228,8 @@ impl App {
             self.load_icons();
             return Ok(());
         }
-        if self.ui.names || self.ui.choose {
-            let mut items = if self.ui.names {
-                self.name_page(q.trim())
-            } else if q.trim().is_empty() {
-                self.home()
-            } else {
-                self.find(&q)
-            };
-            if self.ui.choose {
-                items.retain(|i| matches!(i.action, Action::App(_) | Action::Cmd(_)));
-                if q.trim().is_empty() {
-                    // Meistens geht es um Programme, Befehle stehen deshalb am Ende.
-                    let cmd = |i: &Item| matches!(i.action, Action::Cmd(_));
-                    items.iter_mut().filter(|i| cmd(i)).for_each(|i| i.section = "Befehle");
-                    items.sort_by_key(cmd);
-                }
-            }
+        if self.ui.names {
+            let items = self.name_page(q.trim());
             self.ui.set_items(items, keep)?;
             self.load_icons();
             return Ok(());
@@ -323,25 +308,47 @@ impl App {
         names::find(&self.cfg.names, id, title, |x| self.apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some())
     }
 
-    /// Guete des besseren Treffers: eigentlicher oder eigener Name
+    /// Guete des besseren Treffers: Name oder Kuerzel
     fn with_own(&self, q: &str, id: &str, title: &str, score: Option<f32>) -> Option<f32> {
         let own = self.own_name(id, title).and_then(|n| n.score(q));
         score.into_iter().chain(own).max_by(f32::total_cmp)
     }
 
-    /// Zeilen der Seite "Eigene Namen"
+    /// Seite "Kürzel": alle Programme und Befehle, die mit Kuerzel zuerst
     fn name_page(&self, q: &str) -> Vec<Item> {
-        const S: &str = "Eigene Namen";
-        let item = |n: &names::Name| {
-            let app = self.apps.iter().find(|a| *a.id == *n.id).or_else(|| self.apps.iter().find(|a| *a.name == *n.title));
-            let i = app.map(|a| self.app_item(a, S)).or_else(|| commands::by_id(&n.id).map(|c| self.cmd_item(c, S)))?;
-            Some(Item { sub: n.own.as_str().into(), pinned: false, ..i })
+        let cmd = |i: &Item| matches!(i.action, Action::Cmd(_));
+        let all = if q.is_empty() { self.home() } else { self.find(q) };
+        let mut items: Vec<Item> = all.into_iter().filter(|i| cmd(i) || matches!(i.action, Action::App(_))).collect();
+        let short = |i: &Item| match &i.action {
+            Action::App(id) => self.own_name(id, &i.title),
+            Action::Cmd(c) => commands::all().find(|x| x.cmd == *c).and_then(|c| self.own_name(c.id, c.title)),
+            _ => None,
         };
-        let own = self.cfg.names.iter().filter(|n| !n.own.is_empty()).filter_map(item);
-        let new = simple("Verwalten", "Neuer eigener Name", "Programm oder Befehl aussuchen", '\u{E710}', Action::Names(Names::New));
-        let all = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Names(Names::Manage));
-        let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&format!("{} {}", i.title, i.sub))).is_some();
-        own.chain([new, all]).filter(fits).collect()
+        for i in &mut items {
+            let own = short(i).map(|n| n.own.as_str());
+            i.section = match (own, cmd(i)) {
+                _ if !q.is_empty() => "Treffer",
+                (Some(_), _) => "Mit Kürzel",
+                (_, true) => "Befehle",
+                _ => "Programme",
+            };
+            i.sub = own.unwrap_or("").into();
+            i.pinned = false;
+        }
+        if q.is_empty() {
+            // Seiten der Windows-Einstellungen stehen sonst nur in der Suche, ihre Kuerzel gehoeren trotzdem hierher.
+            let pages = pages::ALL.iter().filter(|c| self.own_name(c.id, c.title).is_some());
+            items.extend(pages.map(|c| self.cmd_item(c, "Mit Kürzel")));
+            items.sort_by_cached_key(|i| {
+                let group = ["Mit Kürzel", "Programme"].iter().position(|s| *s == i.section).unwrap_or(2);
+                (group, if cmd(i) && group == 2 { Vec::new() } else { search::normalize(&i.title) })
+            });
+        }
+        let manage = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Names(Names::Manage));
+        if q.is_empty() || search::score(q, &search::normalize(&manage.title)).is_some() {
+            items.push(manage);
+        }
+        items
     }
 
     fn enter_names(&mut self, forward: bool) -> Result<()> {
@@ -352,20 +359,7 @@ impl App {
         self.ui.slide_page(forward)
     }
 
-    /// Programm fuer einen neuen Namen aussuchen lassen, auch von den Einstellungen aus
-    fn choose_named(&mut self) -> Result<()> {
-        self.leave_sub();
-        self.ui.choose = true;
-        self.ui.edit.set("");
-        self.search(false)?;
-        if self.ui.visible {
-            return self.ui.slide_page(true);
-        }
-        self.back = true;
-        self.open()
-    }
-
-    /// Fragt nach dem eigenen Namen der Auswahl.
+    /// Fragt nach dem Kuerzel der Auswahl.
     fn start_naming(&mut self) -> Result<()> {
         let title = match self.ui.selected() {
             Some(Action::App(id)) => self.apps.iter().find(|a| a.id == id).map(|a| a.name.to_string()),
@@ -378,49 +372,40 @@ impl App {
         };
         let old = self.own_name(&id, &title).map(|n| n.own.clone());
         if old.is_none() && self.cfg.names.len() >= names::MAX {
-            self.ui.flash = Some("Mehr als 100 eigene Namen gehen nicht");
+            self.ui.flash = Some("Mehr als 300 Kürzel gehen nicht");
             return self.ui.paint();
         }
-        let (page, text) = (self.ui.names || self.ui.choose, self.ui.edit.string());
+        let (page, text) = (self.ui.names, self.ui.edit.string());
         self.leave_sub();
-        self.ui.form = Some("Eigener Name, zum Beispiel DC");
+        self.ui.form = Some("Kürzel, zum Beispiel DC");
         self.ui.naming = true;
         self.ui.edit.set(old.as_deref().unwrap_or(""));
         self.ui.edit.select_all();
-        let row = |name: &str, glyph, n| simple("Eigener Name", name, &title, glyph, Action::Names(n));
+        let row = |name: &str, glyph, n| simple("Kürzel", name, &title, glyph, Action::Names(n));
         let mut rows = vec![row("Speichern", '\u{E74E}', Names::Save)];
         if old.is_some() {
-            rows.push(row("Namen entfernen", '\u{E74D}', Names::Drop));
+            rows.push(row("Kürzel entfernen", '\u{E74D}', Names::Drop));
         }
         self.naming = Some(Naming { id, title, page, text });
         self.ui.set_items(rows, false)?;
         self.ui.slide_page(true)
     }
 
-    /// Vergibt den Namen, leer entfernt ihn.
+    /// Vergibt das Kuerzel, leer entfernt es.
     fn set_name(&mut self, id: &str, title: &str, own: &str) -> Result<()> {
-        let old = self.own_name(id, title).map(|n| n.id.clone());
-        let new = names::Name::new(id, title, own);
-        self.change(|c| {
-            let at = c.names.iter().position(|n| n.id == id || Some(&n.id) == old.as_ref());
-            match at {
-                Some(i) if new.own.is_empty() => drop(c.names.remove(i)),
-                Some(i) => c.names[i] = new,
-                None if new.own.is_empty() => {}
-                None => c.names.push(new),
-            }
-        })
+        let ids: std::collections::HashSet<String> = self.apps.iter().map(|a| a.id.to_string()).collect();
+        self.change(|c| names::set(&mut c.names, id, title, own, |x| ids.contains(x) || commands::by_id(x).is_some()))
     }
 
     fn finish_naming(&mut self, own: &str, saved: bool) -> Result<()> {
         let Some(n) = self.naming.take() else { return Ok(()) };
         self.leave_sub();
         self.ui.names = n.page;
-        // Nach dem Speichern steht der neue Name gleich im Suchfeld, so sieht man, dass er wirkt.
+        // Nach dem Speichern steht das neue Kuerzel gleich im Suchfeld, so sieht man, dass er wirkt.
         self.ui.edit.set(if n.page { "" } else if saved && !own.is_empty() { own } else { &n.text });
         if saved {
             self.set_name(&n.id, &n.title, own)?;
-            self.ui.flash = Some(if own.is_empty() { "Name entfernt" } else { "Gespeichert" });
+            self.ui.flash = Some(if own.is_empty() { "Kürzel entfernt" } else { "Gespeichert" });
         }
         self.search(false)?;
         self.ui.slide_page(saved)
@@ -428,7 +413,6 @@ impl App {
 
     fn run_names(&mut self, n: Names) -> Result<()> {
         match n {
-            Names::New => self.choose_named(),
             Names::Manage => {
                 self.ui.hide(true)?;
                 self.leave_sub();
@@ -438,7 +422,7 @@ impl App {
             Names::Save => {
                 let own = self.ui.edit.string().trim().to_string();
                 if own.is_empty() {
-                    self.ui.flash = Some("Bitte erst einen Namen eingeben");
+                    self.ui.flash = Some("Bitte erst ein Kürzel eingeben");
                     return self.ui.paint();
                 }
                 self.finish_naming(&own, true)
@@ -629,6 +613,23 @@ impl App {
     fn sort_games(&mut self) {
         self.apps = apps::build(&self.raw, &self.marks);
         self.show_marks();
+        self.show_programs();
+    }
+
+    /// Gibt den Einstellungen die Liste, zu der man dort Kuerzel eintragen kann.
+    fn show_programs(&mut self) {
+        if self.settings.is_none() || self.raw.is_empty() {
+            return;
+        }
+        let apps = self.apps.iter().map(|a| (a.id.to_string(), a.name.to_string()));
+        let cmds = commands::ALL.iter().chain(commands::SYSTEM).map(|c| (c.id.to_string(), c.title.to_string()));
+        let list: Vec<_> = apps.chain(cmds).collect();
+        self.save_settings();
+        if let Some(s) = &mut self.settings
+            && s.set_programs(list)
+        {
+            self.reply(Reply::None);
+        }
     }
 
     /// Zeigt in den Einstellungen, wie viel selbst markiert ist.
@@ -1408,7 +1409,6 @@ impl App {
         self.naming = None;
         self.ui.naming = false;
         self.ui.names = false;
-        self.ui.choose = false;
         if std::mem::take(&mut self.ui.record) {
             self.hotkey();
         }
@@ -1566,7 +1566,6 @@ impl App {
                 }
             }
             Next::Leave if self.naming.is_some() => self.finish_naming("", false),
-            Next::Leave if self.ui.choose => self.enter_names(false),
             Next::Leave => {
                 self.leave_sub();
                 self.search(false)?;
@@ -1634,7 +1633,7 @@ impl App {
                     let at = self.ui.index();
                     let title = self.apps.iter().find(|a| *a.id == *id).map(|a| a.name.to_string());
                     self.set_name(&id, &title.unwrap_or_default(), "")?;
-                    self.ui.flash = Some("Name entfernt");
+                    self.ui.flash = Some("Kürzel entfernt");
                     return self.ui.go_near(at);
                 }
                 let Some(Action::Snippet(text, id)) = self.ui.selected() else { return Ok(()) };
@@ -1651,7 +1650,7 @@ impl App {
             Next::Shift(up) => self.shift(up),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
-                if (self.ui.names || self.ui.choose) && matches!(a, Action::App(_) | Action::Cmd(_)) {
+                if self.ui.names && matches!(a, Action::App(_) | Action::Cmd(_)) {
                     return self.start_naming();
                 }
                 if let Action::Names(n) = a {
@@ -1907,6 +1906,7 @@ impl App {
                 self.settings = Some(s);
                 self.show_index();
                 self.show_marks();
+                self.show_programs();
                 self.bind();
                 self.reply(Reply::None);
             }
@@ -1994,10 +1994,6 @@ impl App {
             Reply::Reindex => {
                 self.files.rebuild();
                 self.show_index();
-            }
-            Reply::NewName => {
-                self.save_settings();
-                let _ = self.choose_named();
             }
             Reply::AddGame => {
                 if let Some(s) = &self.settings {

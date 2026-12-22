@@ -1,7 +1,7 @@
-//! Eigene Namen fuer Programme und Befehle: "DC" findet dann Discord.
+//! Kuerzel fuer Programme und Befehle: "DC" findet dann Discord.
 use crate::search::{normalize, score};
 
-pub const MAX: usize = 100;
+pub const MAX: usize = 300;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Name {
@@ -9,7 +9,7 @@ pub struct Name {
     pub id: String,
     /// Eigentlicher Name, fuer die Einstellungen und falls sich die Kennung aendert
     pub title: String,
-    /// Selbst vergeben, darf in den Einstellungen voruebergehend leer sein
+    /// Selbst vergeben
     pub own: String,
 }
 
@@ -46,6 +46,18 @@ pub fn find<'a>(all: &'a [Name], id: &str, title: &str, exists: impl Fn(&str) ->
     all().find(|n| n.id == id).or_else(|| all().find(|n| n.title == title && !exists(&n.id)))
 }
 
+/// Vergibt ein Kuerzel, leer entfernt es.
+pub fn set(all: &mut Vec<Name>, id: &str, title: &str, own: &str, exists: impl Fn(&str) -> bool) {
+    let new = Name::new(id, title, own);
+    let old = find(all, id, title, exists).map(|n| n.id.clone());
+    match old.and_then(|o| all.iter().position(|n| n.id == o)) {
+        Some(i) if new.own.is_empty() => drop(all.remove(i)),
+        Some(i) if all[i].own != new.own => all[i] = new,
+        None if !new.own.is_empty() && all.len() < MAX => all.push(new),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +76,19 @@ mod tests {
         // Ein oft genutztes Programm, das genauso heisst, bekommt hoechstens 110 + 24.
         assert!(n.score("dc").unwrap() > 134.0 && n.score("DC ").unwrap() > 134.0);
         assert!(n.score("d").unwrap() < 134.0 && n.score("xy").is_none());
+    }
+
+    #[test]
+    fn setting() {
+        let mut all = vec![Name::new("alt", "Roblox Player", "RB")];
+        set(&mut all, "x", "Discord", "DC", |_| true);
+        set(&mut all, "y", "Editor", " ", |_| true);
+        assert_eq!(all.len(), 2);
+        // Die Kennung hat sich geaendert: der alte Eintrag wird ersetzt, nicht verdoppelt.
+        set(&mut all, "neu", "Roblox Player", "RO", |x| x != "alt");
+        assert_eq!((all.len(), all[0].id.as_str(), all[0].own.as_str()), (2, "neu", "RO"));
+        set(&mut all, "x", "Discord", "", |_| true);
+        assert_eq!(all.len(), 1);
     }
 
     #[test]

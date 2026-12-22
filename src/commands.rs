@@ -18,7 +18,7 @@ pub enum Cmd {
     /// Seite mit allen Textbausteinen
     Texts,
     NewText,
-    /// Seite mit den eigenen Namen fuer Programme
+    /// Seite mit den Kuerzeln fuer Programme
     Names,
     /// Seite mit dem Zwischenablage-Verlauf
     Clips,
@@ -134,9 +134,9 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Names,
         id: "husch:names",
-        title: "Eigene Namen",
-        names: &["Aliases", "Alias", "Spitznamen", "Kurznamen"],
-        words: "programme apps umbenennen kürzel abkürzung name",
+        title: "Kürzel",
+        names: &["Eigene Namen", "Shortcuts", "Aliases", "Alias", "Spitznamen", "Kurznamen"],
+        words: "programme apps umbenennen abkürzung name",
         glyph: '\u{E8EC}',
     },
     Command {
@@ -316,6 +316,7 @@ mod tests {
             ("snippets", Cmd::Texts),
             ("eigene namen", Cmd::Names),
             ("alias", Cmd::Names),
+            ("kürzel", Cmd::Names),
             ("neuer text", Cmd::NewText),
             ("create snippet", Cmd::NewText),
             ("zwischenablage", Cmd::Clips),
