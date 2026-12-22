@@ -17,6 +17,7 @@ mod pins;
 mod schedule;
 mod search;
 mod settings;
+mod setup;
 mod store;
 mod theme;
 mod units;
@@ -1223,6 +1224,9 @@ fn run() -> Result<()> {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--worker") {
             apps::worker(&args[1..]);
+            return Ok(());
+        }
+        if setup::handled(&args) {
             return Ok(());
         }
         let _one = CreateMutexW(None, false, w!("Local\\HuschLauncherInstance"))?;

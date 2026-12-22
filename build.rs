@@ -18,12 +18,19 @@ fn main() {
     println!("cargo:rerun-if-changed=assets");
     println!("cargo:rerun-if-changed=build.rs");
     let rc = find_rc().expect("rc.exe nicht gefunden: Windows SDK installieren");
+    // Versionsnummer aus Cargo.toml, damit sie nur an einer Stelle steht.
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let v = env::var("CARGO_PKG_VERSION").unwrap();
+    let head = format!("#define VER {},0\n#define VERS \"{v}\"\n", v.replace('.', ","));
+    fs::write(dir.join("version.h"), head).unwrap();
     // Der Helfer fuer Admin-Fenster braucht ein eigenes Manifest.
     for (bin, name) in [("husch", "husch"), ("husch-fenster", "fenster")] {
-        let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(format!("{name}.res"));
+        let out = dir.join(format!("{name}.res"));
         let status = Command::new(&rc)
             .current_dir("assets")
-            .args(["/nologo", "/fo"])
+            .args(["/nologo", "/i"])
+            .arg(&dir)
+            .arg("/fo")
             .arg(&out)
             .arg(format!("{name}.rc"))
             .status()

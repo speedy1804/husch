@@ -1,4 +1,5 @@
 //! Autostart ueber den ueblichen Eintrag im eigenen Benutzerkonto (HKCU\...\Run).
+use std::path::Path;
 use windows::{
     Win32::{Foundation::*, System::Registry::*},
     core::*,
@@ -7,10 +8,10 @@ use windows::{
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// Hier merkt sich Windows, was im Task-Manager deaktiviert wurde.
 const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
-const NAME: PCWSTR = w!("Husch");
+const NAME: PCWSTR = if cfg!(feature = "dry") { w!("Husch-Test") } else { w!("Husch") };
 
-fn command() -> Option<String> {
-    Some(format!("\"{}\" --hidden", std::env::current_exe().ok()?.display()))
+fn command(exe: &Path) -> String {
+    format!("\"{}\" --hidden", exe.display())
 }
 
 pub fn enabled() -> bool {
@@ -23,7 +24,7 @@ pub fn enabled() -> bool {
         return false;
     }
     let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
-    if command() != Some(String::from_utf16_lossy(&buf[..len])) {
+    if !std::env::current_exe().is_ok_and(|e| command(&e) == String::from_utf16_lossy(&buf[..len])) {
         return false;
     }
     let (mut flag, mut n) = ([0u8; 12], 12u32);
@@ -35,14 +36,17 @@ pub fn enabled() -> bool {
 }
 
 pub fn set(on: bool) -> bool {
+    std::env::current_exe().is_ok_and(|e| set_for(&e, on))
+}
+
+pub fn set_for(exe: &Path, on: bool) -> bool {
     unsafe {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED, NAME);
         if !on {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
             return true;
         }
-        let Some(c) = command() else { return false };
-        let v: Vec<u16> = c.encode_utf16().chain([0]).collect();
+        let v: Vec<u16> = command(exe).encode_utf16().chain([0]).collect();
         let size = (v.len() * 2) as u32;
         RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr() as _), size) == ERROR_SUCCESS
     }
@@ -50,8 +54,7 @@ pub fn set(on: bool) -> bool {
 
 /// Beim allerersten Start aus dem festen Programmordner einschalten, aus Testordnern nicht.
 pub fn first_run() {
-    let home = std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("Programs\\Husch"));
-    if let (Some(home), Ok(exe)) = (home, std::env::current_exe())
+    if let (Some(home), Ok(exe)) = (crate::setup::home(), std::env::current_exe())
         && exe.parent() == Some(home.as_path())
     {
         set(true);

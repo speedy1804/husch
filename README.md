@@ -24,6 +24,15 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Einstellungen exportieren und importieren, etwa für ein zweites Gerät (ohne Standort und Hintergrundbilder)
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
 
+## Installieren
+
+`Husch-Setup.exe` von der Seite „Releases“ laden und starten. Husch landet nur im eigenen
+Benutzerkonto (`%LOCALAPPDATA%\Programs\Husch`), ohne Adminrechte. Zum Aktualisieren einfach die
+neue Setup-Datei starten. Entfernen geht in Windows unter „Installierte Apps“.
+
+Die Datei ist nicht mit einem gekauften Zertifikat unterschrieben, deshalb warnt Windows beim
+ersten Start. Setup und Programm sind dieselbe Exe: heißt sie `Husch-Setup`, richtet sie sich ein.
+
 ## Bauen
 
 Benötigt Rust (MSVC) und die Visual Studio Build Tools mit Windows SDK.
