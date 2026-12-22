@@ -83,6 +83,8 @@ struct App {
     closed: Option<Instant>,
     /// Nach der Bildauswahl zurueck ins Untermenue, egal wie lange sie dauerte
     back: bool,
+    /// Die Frage nach dem Standort laeuft noch.
+    locating: bool,
     /// Die naechsten Treffer behalten die Auswahl
     hold: bool,
     /// Taste kam, bevor die Treffer zum Text da waren
@@ -228,10 +230,12 @@ impl App {
             let name = p.file_name().map_or("keins, das Bild bleibt wie es ist".into(), |n| n.to_string_lossy().into_owned());
             row("Hintergrundbilder", title, name, "Bild", '\u{E8B9}', Plan::Wall(dark))
         };
+        let here = if c.lat.is_some() && c.lon.is_some() { "gespeichert" } else { "noch geschätzt nach deiner Region" };
         vec![
             set(Auto::Sun, "Sonnenauf- und -untergang", sun, '\u{E706}'),
             set(Auto::Times, "Feste Uhrzeiten", times, '\u{E823}'),
             set(Auto::Off, "Aus", String::new(), '\u{E711}'),
+            row("Zeitplan", "Aktuellen Standort verwenden", here.into(), "Standort", '\u{E81D}', Plan::Here),
             wall(false, "Hell"),
             wall(true, "Dunkel"),
             row("Mehr", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
@@ -269,6 +273,13 @@ impl App {
                 self.ui.hide(true)?;
                 apps::pick_wallpaper(self.out.clone(), HWND::default(), dark);
                 Ok(())
+            }
+            Plan::Here => {
+                if !std::mem::replace(&mut self.locating, true) {
+                    apps::find_place(self.out.clone());
+                }
+                self.ui.flash = Some("Standort wird ermittelt …");
+                self.ui.paint()
             }
             Plan::Edit => {
                 self.ui.hide(true)?;
@@ -386,6 +397,23 @@ impl App {
                     {
                         s.picked(dark, path);
                         self.reply(Reply::Changed);
+                    }
+                }
+                apps::Event::Located(r) => {
+                    self.locating = false;
+                    let text = match r {
+                        Ok((lat, lon)) => {
+                            self.change(|c| (c.lat, c.lon) = (Some(lat), Some(lon)))?;
+                            "Standort gespeichert"
+                        }
+                        Err(true) => "Standort ist in den Windows-Einstellungen aus",
+                        Err(false) => "Windows konnte den Standort nicht ermitteln",
+                    };
+                    if self.ui.visible {
+                        self.ui.flash = Some(text);
+                        paint = true;
+                    } else {
+                        tray::notify(self.ui.hwnd, "Auto Dark Mode", text);
                     }
                 }
                 apps::Event::Indexed(ok) => {
@@ -594,8 +622,13 @@ impl App {
                 self.ui.hide(true)
             }
             Next::Clear => {
-                let Some(Action::Plan(Plan::Wall(dark))) = self.ui.selected() else { return Ok(()) };
-                self.change(|c| if dark { &mut c.wall_dark } else { &mut c.wall_light }.clear())
+                match self.ui.selected() {
+                    Some(Action::Plan(Plan::Wall(dark))) => {
+                        self.change(|c| if dark { &mut c.wall_dark } else { &mut c.wall_light }.clear())
+                    }
+                    Some(Action::Plan(Plan::Here)) => self.change(|c| (c.lat, c.lon) = (None, None)),
+                    _ => Ok(()),
+                }
             }
             Next::Files => {
                 self.usage.add("husch:files");
@@ -1002,13 +1035,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, hold, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, hold, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1186,6 +1219,7 @@ fn run() -> Result<()> {
             files: Files::new(out.clone()),
             closed: None,
             back: false,
+            locating: false,
             hold: false,
             later: None,
         };

@@ -12,7 +12,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Strg+Umschalt+Enter startet das ausgewählte Programm als Administrator (mit der üblichen
   Windows-Abfrage, Husch selbst läuft weiter ohne Adminrechte)
 - Strg+K zeigt alle Aktionen zum ausgewählten Eintrag mit ihren Tasten
-- Untermenü „Auto Dark Mode“: nach Sonnenstand oder festen Uhrzeiten wechseln, samt Hintergrundbild
+- Untermenü „Auto Dark Mode“: nach Sonnenstand oder festen Uhrzeiten wechseln, samt Hintergrundbild.
+  „Aktuellen Standort verwenden“ fragt einmalig den Standortdienst von Windows
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“
@@ -46,6 +47,8 @@ geheimer Schlüssel sofort gelöscht wird. `-Entfernen` macht beides rückgängi
 
 - läuft ohne Adminrechte, auch mit dem Fenster-Helfer
 - enthält keinen eigenen Netzwerkcode, keine Telemetrie, keine Updates
+- den Standort holt Husch nur auf Knopfdruck vom Standortdienst von Windows (der dafür selbst
+  Microsoft fragen kann) und speichert ihn nur auf diesem PC, auf rund 10 km gerundet
 - kein Keyboard-Hook, Hotkeys nur über `RegisterHotKey`
 - direkte Abhängigkeiten nur von Microsoft: `windows` (Zugriff auf Windows) und
   `windows-numerics` (Punkt- und Matrixtypen, von `windows` ohnehin mitgebracht)

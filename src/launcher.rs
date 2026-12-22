@@ -63,6 +63,8 @@ pub enum Plan {
     Set(Auto),
     /// Hintergrundbild aussuchen, `true` = fuer dunkel
     Wall(bool),
+    /// Standort von Windows holen
+    Here,
     /// Uhrzeiten und Standort in den Einstellungen
     Edit,
 }
@@ -570,6 +572,7 @@ impl Launcher {
             Some(Action::Copy(_)) => "Kopieren",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
+            Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
             _ if self.sub() => "Öffnen",
             _ => "Ausführen",
         }
@@ -599,6 +602,7 @@ impl Launcher {
                     add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
+                Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
                 Action::Copy(_) | Action::Plan(_) => {}
             }
             if self.sortable() {

@@ -25,6 +25,7 @@ windows-numerics = "0.101"
 [dependencies.windows]
 version = "0.101"
 features = [
+    "Devices_Geolocation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D_Common",

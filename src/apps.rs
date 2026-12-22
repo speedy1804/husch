@@ -43,6 +43,8 @@ pub enum Event {
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
     Picked(bool, String),
+    /// Standort von Windows, sonst ob Windows ihn verweigert hat
+    Located(std::result::Result<(f64, f64), bool>),
     /// Neuer Datei-Index fertig (erfolgreich?)
     Indexed(bool),
     /// Nummer der Anfrage, Eintraege im Index, Treffer
@@ -114,6 +116,13 @@ pub fn worker(args: &[String]) {
                 let _ = out.write_all(p.as_bytes());
             }
         }
+        [c] if c == "locate" => match thread::spawn(locate).join() {
+            Ok(Ok(Some((lat, lon)))) => {
+                let _ = write!(out, "{lat} {lon}");
+            }
+            Ok(Ok(None)) => std::process::exit(2),
+            _ => std::process::exit(1),
+        },
         [c, mode, wall] if c == "theme"
             && crate::theme::switch(mode == "dark", wall).is_err() => {
                 std::process::exit(1);
@@ -281,6 +290,37 @@ pub fn pick_wallpaper(out: Out, owner: HWND, dark: bool) {
             // Leer heisst abgebrochen, auch das will die App wissen.
             out.send(Event::Picked(dark, String::from_utf8_lossy(&o.stdout).into_owned()));
         }
+    });
+}
+
+/// Fragt den Standortdienst von Windows, `None` = in Windows nicht erlaubt.
+/// Auf ein Zehntelgrad (rund 10 km) gerundet: fuer die Sonne genau genug, und die
+/// Adresse steht so nicht in den Einstellungen.
+fn locate() -> Result<Option<(f64, f64)>> {
+    use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
+    if Geolocator::RequestAccessAsync()?.join()? != GeolocationAccessStatus::Allowed {
+        return Ok(None);
+    }
+    // Einheit sind 100 Nanosekunden.
+    let secs = |n: i64| windows::Foundation::TimeSpan { duration: n * 10_000_000 };
+    let p = Geolocator::new()?.GetGeopositionAsyncWithAgeAndTimeout(secs(600), secs(15))?.join()?;
+    let p = p.Coordinate()?.Point()?.Position()?;
+    let round = |x: f64| (x * 10.0).round() / 10.0;
+    Ok(Some((round(p.Latitude), round(p.Longitude))))
+}
+
+/// Holt den Standort einmal, nur auf Wunsch.
+pub fn find_place(out: Out) {
+    thread::spawn(move || {
+        let r = helper(&["locate"]).and_then(|c| c.wait_with_output());
+        out.send(Event::Located(match r {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                let at = text.split_once(' ').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                at.ok_or(o.status.code() == Some(2))
+            }
+            Err(_) => Err(false),
+        }));
     });
 }
 

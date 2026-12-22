@@ -399,7 +399,7 @@ impl Settings {
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
             return "Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.".into();
         }
-        let about = if sun && !place { " Geschätzt nach deiner Region, genauer mit Koordinaten." } else { "" };
+        let about = if sun && !place { " Geschätzt, genauer mit „Auto Dark Mode“ in der Suche." } else { "" };
         match schedule::around(&self.cfg, schedule::now()).1 {
             Some((t, dark)) => {
                 let kind = if dark { "dunkel" } else { "hell" };
