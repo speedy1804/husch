@@ -10,6 +10,8 @@ pub enum Cmd {
     AutoDark,
     Files,
     Settings,
+    Export,
+    Import,
     Quit,
 }
 
@@ -82,6 +84,22 @@ pub const ALL: &[Command] = &[
         glyph: '\u{E713}',
     },
     Command {
+        cmd: Cmd::Export,
+        id: "husch:export",
+        title: "Husch-Einstellungen exportieren",
+        names: &["Export Settings"],
+        words: "sichern speichern backup sync",
+        glyph: '\u{EDE1}',
+    },
+    Command {
+        cmd: Cmd::Import,
+        id: "husch:import",
+        title: "Husch-Einstellungen importieren",
+        names: &["Import Settings"],
+        words: "laden wiederherstellen restore sync",
+        glyph: '\u{E8B5}',
+    },
+    Command {
         cmd: Cmd::Quit,
         id: "husch:quit",
         title: "Husch beenden",
@@ -112,6 +130,10 @@ mod tests {
             ("dark", Cmd::ToggleTheme),
             ("settings", Cmd::Settings),
             ("quit", Cmd::Quit),
+            ("einstellungen", Cmd::Settings),
+            ("export", Cmd::Export),
+            ("import settings", Cmd::Import),
+            ("einstellungen imp", Cmd::Import),
             ("search files", Cmd::Files),
             ("datei", Cmd::Files),
         ] {

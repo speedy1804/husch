@@ -4,6 +4,15 @@ use crate::store;
 
 const FILE: &str = "settings.ini";
 
+/// Erste Zeile einer exportierten Datei, daran wird sie beim Import erkannt.
+const HEADER: &str = "# Husch-Einstellungen";
+/// Gilt nur fuer dieses Geraet und wandert deshalb nicht mit: Ort, Bilder, letzter Wechsel.
+const LOCAL: [&str; 5] = ["lat", "lon", "wall_light", "wall_dark", "applied"];
+
+fn shared(line: &str) -> bool {
+    line.split_once('=').is_some_and(|(k, _)| !LOCAL.contains(&k.trim()))
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Auto {
     Off,
@@ -157,6 +166,43 @@ impl Config {
         )
     }
 
+    /// Text zum Mitnehmen auf ein anderes Geraet.
+    pub fn export<'a>(&self, pins: impl Iterator<Item = &'a str>) -> String {
+        let mut s = format!("{HEADER}\n");
+        let text = self.text();
+        let pins = pins.map(|p| format!("pin = {p}"));
+        for l in text.lines().filter(|l| shared(l)).map(String::from).chain(pins) {
+            s += &l;
+            s.push('\n');
+        }
+        s
+    }
+
+    /// Uebernimmt eine exportierte Datei, `None` = das ist keine. Was fehlt oder
+    /// ungueltig ist, bleibt wie es war.
+    pub fn import(&self, text: &str) -> Option<(Self, Vec<String>)> {
+        let mut lines = text.trim_start_matches('\u{FEFF}').lines();
+        if lines.next()?.trim() != HEADER {
+            return None;
+        }
+        let (mut all, mut pins) = (self.text(), Vec::new());
+        for l in lines.filter(|l| shared(l)) {
+            match l.split_once('=') {
+                Some((k, v)) if k.trim() == "pin" => pins.push(v.trim().into()),
+                _ => {
+                    all += l;
+                    all.push('\n');
+                }
+            }
+        }
+        Some((Self::parse(&all), pins))
+    }
+
+    /// Stand vor einem Import, falls man zurueck moechte.
+    pub fn backup(text: &str) -> bool {
+        store::save("vor-import.ini", text)
+    }
+
     pub fn is_first_run() -> bool {
         !store::exists(FILE)
     }
@@ -171,6 +217,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_and_import() {
+        let there = Config { percent: 80, compact: true, file_key: "=".into(), auto: Auto::Sun, lat: Some(1.0), lon: Some(2.0), wall_dark: "C:\\a.jpg".into(), applied: 5, ..Default::default() };
+        let text = there.export(["husch:center", "a=b!App"].into_iter());
+        assert!(!text.contains("a.jpg") && !text.contains("lat") && !text.contains("applied"), "{text}");
+        let here = Config { lat: Some(9.0), wall_light: "D:\\b.png".into(), applied: 7, percent: 70, ..Default::default() };
+        let (new, pins) = here.import(&format!("\u{FEFF}{}", text.replace('\n', "\r\n"))).unwrap();
+        let want = Config { lat: Some(9.0), lon: None, wall_light: "D:\\b.png".into(), wall_dark: String::new(), applied: 7, ..there };
+        assert_eq!((new, pins), (want, vec!["husch:center".to_string(), "a=b!App".to_string()]));
+        // Fremde Dateien ablehnen, Unsinn und Oertliches ueberspringen
+        assert!(here.import("").is_none() && here.import("percent = 80").is_none());
+        let (same, pins) = here.import(&format!("{HEADER}\npercent = 900\nhotkey = 0,65\nlat = 3\nwall_light = x\nMuell")).unwrap();
+        assert!(same == here && pins.is_empty());
+    }
     #[test]
     fn file_shortcut() {
         let mut c = Config::default();

@@ -30,6 +30,11 @@ impl Pins {
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
+    /// Ersetzt alles, etwa beim Import. Regeln wie beim Laden.
+    pub fn replace(&mut self, ids: &[String]) {
+        *self = Self::parse(&ids.join("\n"));
+        self.save();
+    }
     pub fn has(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
     }

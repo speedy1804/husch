@@ -49,12 +49,14 @@ enum Ctl {
     FieldB,
     /// Standort von Windows holen
     Here,
+    Export,
+    Import,
     Wall(bool),
     Clear(bool),
 }
 
 impl Ctl {
-    const COUNT: usize = 17;
+    const COUNT: usize = 19;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -71,6 +73,8 @@ impl Ctl {
             Ctl::FileNow => 14,
             Ctl::Resume => 15,
             Ctl::Here => 16,
+            Ctl::Export => 17,
+            Ctl::Import => 18,
         }
     }
 }
@@ -90,6 +94,8 @@ pub enum Reply {
     Record,
     Pick(bool),
     Locate,
+    /// Einstellungen in eine Datei schreiben (`true`) oder daraus lesen
+    Transfer(bool),
     Close,
 }
 
@@ -100,8 +106,8 @@ pub struct Settings {
     pub note: String,
     /// Die Frage nach dem Standort laeuft
     locating: bool,
-    /// Warum es keinen Standort gab, sonst leer
-    place_note: &'static str,
+    /// Einmalige Meldung unten, bis zur naechsten Eingabe
+    pub message: &'static str,
     gfx: Gfx,
     _target: IDCompositionTarget,
     layer: Layer,
@@ -217,7 +223,7 @@ impl Settings {
                     cfg,
                     note,
                     locating: false,
-                    place_note: "",
+                    message: "",
                     _target: target,
                     layer,
                     body: gfx.format(f, 14.0, 400)?,
@@ -380,6 +386,8 @@ impl Settings {
     fn places(expand: f32) -> Vec<(Ctl, D2D_RECT_F)> {
         let r = W - M - 14.0;
         let mut v = vec![
+            (Ctl::Export, rect(W - M - 208.0, 11.0, W - M - 108.0, 41.0)),
+            (Ctl::Import, rect(W - M - 100.0, 11.0, W - M, 41.0)),
             (Ctl::Hotkey, rect(r - 200.0, 57.0, r, 89.0)),
             (Ctl::Autostart, rect(r - 40.0, 117.0, r, 137.0)),
             (Ctl::Percent, rect(r - 64.0, 165.0, r, 197.0)),
@@ -407,8 +415,8 @@ impl Settings {
 
     fn status(&self) -> String {
         let sun = self.cfg.auto == Auto::Sun;
-        if sun && !self.place_note.is_empty() {
-            return self.place_note.into();
+        if !self.message.is_empty() {
+            return self.message.into();
         }
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
@@ -655,6 +663,10 @@ impl Settings {
                             c.pop_clip();
                         }
                     }
+                    Ctl::Export | Ctl::Import => {
+                        button(*r, border);
+                        c.text(if *k == Ctl::Export { "Exportieren" } else { "Importieren" }, center, *r, ink);
+                    }
                     Ctl::Here => {
                         if sun && expand > 0.0 {
                             c.push_clip(gap);
@@ -703,7 +715,7 @@ impl Settings {
         // Erst sichern, was noch in den Feldern steht.
         self.commit();
         self.locating = false;
-        self.place_note = match r {
+        self.message = match r {
             Ok((lat, lon)) => {
                 self.set_auto(Auto::Sun);
                 (self.cfg.lat, self.cfg.lon) = (Some(lat), Some(lon));
@@ -743,8 +755,12 @@ impl Settings {
     pub fn sync(&mut self, cfg: &Config) {
         let was = std::mem::replace(&mut self.cfg, cfg.clone()).auto;
         self.locating = false;
-        self.place_note = "";
+        self.message = "";
         self.fill_fields();
+        let n = self.secs(NORMAL);
+        self.a_mode.go(self.cfg.compact as i32 as f32, n);
+        self.a_fav.go(self.cfg.favorites as i32 as f32, n);
+        self.a_now.go(self.cfg.file_now as i32 as f32, n);
         if self.cfg.auto != was {
             self.show_auto(was);
         }
@@ -805,9 +821,11 @@ impl Settings {
             }
             Ctl::Here => {
                 self.locating = true;
-                self.place_note = "";
+                self.message = "";
                 Reply::Locate
             }
+            Ctl::Export => Reply::Transfer(true),
+            Ctl::Import => Reply::Transfer(false),
             Ctl::Wall(d) => Reply::Pick(d),
             Ctl::Clear(d) => {
                 self.picked(d, String::new());
@@ -900,6 +918,7 @@ impl Settings {
 
     pub fn press(&mut self, x: i32, y: i32) -> Reply {
         self.ring = false;
+        self.message = "";
         let was = std::mem::take(&mut self.recording);
         let hit = self.at(x, y).map(|h| h.0);
         self.mouse(Some((x, y)));
@@ -999,6 +1018,7 @@ impl Settings {
             return Reply::None;
         }
         self.ring = true;
+        self.message = "";
         self.blink();
         let hwnd = self.hwnd;
         let list: Vec<Ctl> = self.controls().into_iter().map(|c| c.0).collect();

@@ -45,6 +45,10 @@ pub enum Event {
     Picked(bool, String),
     /// Standort von Windows, sonst ob Windows ihn verweigert hat
     Located(std::result::Result<(f64, f64), bool>),
+    /// Einstellungen exportiert (gelungen?)
+    Exported(bool),
+    /// Inhalt der ausgesuchten Datei, `None` = nicht lesbar
+    Imported(Option<String>),
     /// Neuer Datei-Index fertig (erfolgreich?)
     Indexed(bool),
     /// Nummer der Anfrage, Eintraege im Index, Treffer
@@ -111,8 +115,8 @@ pub fn worker(args: &[String]) {
             && !crate::files::build(file, fast == "1") => {
                 std::process::exit(1);
             }
-        [c, owner] if c == "pick" => {
-            if let Ok(p) = pick(HWND(owner.parse::<isize>().unwrap_or(0) as _)) {
+        [c, owner] if matches!(c.as_str(), "pick" | "export" | "import") => {
+            if let Ok(p) = pick(c, HWND(owner.parse::<isize>().unwrap_or(0) as _)) {
                 let _ = out.write_all(p.as_bytes());
             }
         }
@@ -267,14 +271,21 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32) {
 }
 
 /// Dateiauswahl von Windows, ebenfalls im Hilfsprozess.
-fn pick(owner: HWND) -> Result<String> {
+fn pick(kind: &str, owner: HWND) -> Result<String> {
     unsafe {
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        d.SetTitle(w!("Hintergrundbild auswählen"))?;
-        d.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
-            pszName: w!("Bilder"),
-            pszSpec: w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl"),
-        }])?;
+        let class = if kind == "export" { &FileSaveDialog } else { &FileOpenDialog };
+        let d: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+        let (title, name, spec) = match kind {
+            "export" => (w!("Husch-Einstellungen exportieren"), w!("Husch-Einstellungen"), w!("*.ini")),
+            "import" => (w!("Husch-Einstellungen importieren"), w!("Husch-Einstellungen"), w!("*.ini")),
+            _ => (w!("Hintergrundbild auswählen"), w!("Bilder"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl")),
+        };
+        d.SetTitle(title)?;
+        d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }])?;
+        if kind == "export" {
+            d.SetFileName(w!("Husch-Einstellungen.ini"))?;
+            d.SetDefaultExtension(w!("ini"))?;
+        }
         d.Show(Some(if owner.is_invalid() { front() } else { owner }))?;
         Ok(take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
     }
@@ -290,6 +301,35 @@ pub fn pick_wallpaper(out: Out, owner: HWND, dark: bool) {
         {
             // Leer heisst abgebrochen, auch das will die App wissen.
             out.send(Event::Picked(dark, String::from_utf8_lossy(&o.stdout).into_owned()));
+        }
+    });
+}
+
+/// Fragt nach einer Datei und schreibt `text` hinein.
+pub fn export_settings(out: Out, owner: HWND, text: String) {
+    ask_file(owner, "export", move |path| out.send(Event::Exported(std::fs::write(path, text).is_ok())));
+}
+
+/// Fragt nach einer Datei und liest sie. Echte Exporte sind winzig, mehr wird nicht gelesen.
+pub fn import_settings(out: Out, owner: HWND) {
+    ask_file(owner, "import", move |path| {
+        let mut text = String::new();
+        let read = std::fs::File::open(path).and_then(|f| f.take(65536).read_to_string(&mut text));
+        out.send(Event::Imported(read.is_ok().then_some(text)));
+    });
+}
+
+/// `then` laeuft nur, wenn eine Datei ausgesucht wurde.
+fn ask_file(owner: HWND, kind: &'static str, then: impl FnOnce(&str) + Send + 'static) {
+    let owner = (owner.0 as isize).to_string();
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    thread::spawn(move || {
+        if let Ok(o) = helper(&[kind, &owner]).and_then(|c| c.wait_with_output())
+            && !o.stdout.is_empty()
+        {
+            then(&String::from_utf8_lossy(&o.stdout));
         }
     });
 }

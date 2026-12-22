@@ -270,6 +270,37 @@ impl App {
         self.search(true)
     }
 
+    fn transfer(&mut self, export: bool, owner: HWND) {
+        self.save_settings();
+        if export {
+            apps::export_settings(self.out.clone(), owner, self.cfg.export(self.pins.ids()));
+        } else {
+            apps::import_settings(self.out.clone(), owner);
+        }
+    }
+
+    /// Uebernimmt importierte Einstellungen. Der alte Stand bleibt als Datei daneben liegen.
+    fn adopt(&mut self, new: Config, pins: &[String]) -> Result<()> {
+        Config::backup(&self.cfg.export(self.pins.ids()));
+        self.pins.replace(pins);
+        self.change(|c| *c = new)?;
+        self.ui.flash = None;
+        if self.active != Some(self.cfg.hotkey) {
+            self.hotkey();
+        }
+        Ok(())
+    }
+
+    /// Kurze Rueckmeldung im Einstellungsfenster oder, wenn es zu ist, neben der Uhr.
+    fn tell(&mut self, text: &'static str) {
+        if let Some(s) = &mut self.settings {
+            s.message = text;
+            self.reply(Reply::None);
+        } else {
+            tray::notify(self.ui.hwnd, "Husch", text);
+        }
+    }
+
     fn locate(&mut self) {
         if !std::mem::replace(&mut self.locating, true) {
             apps::find_place(self.out.clone());
@@ -431,6 +462,19 @@ impl App {
                     } else {
                         tray::notify(self.ui.hwnd, "Auto Dark Mode", text);
                     }
+                }
+                apps::Event::Exported(ok) => {
+                    self.tell(if ok { "Einstellungen exportiert." } else { "Die Datei ließ sich nicht schreiben." });
+                }
+                apps::Event::Imported(text) => {
+                    let text = match text.and_then(|t| self.cfg.import(&t)) {
+                        Some((new, pins)) => {
+                            self.adopt(new, &pins)?;
+                            "Einstellungen importiert."
+                        }
+                        None => "Das ist keine Datei mit Husch-Einstellungen.",
+                    };
+                    self.tell(text);
                 }
                 apps::Event::Indexed(ok) => {
                     self.files.finished(ok);
@@ -708,6 +752,8 @@ impl App {
             // Werden schon vor dem Schliessen des Fensters abgefangen.
             Cmd::Files | Cmd::AutoDark => {}
             Cmd::Settings => self.open_settings(),
+            Cmd::Export => self.transfer(true, HWND::default()),
+            Cmd::Import => self.transfer(false, HWND::default()),
             Cmd::Quit => unsafe { PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))? },
         }
         Ok(())
@@ -878,6 +924,11 @@ impl App {
                 }
             }
             Reply::Locate => self.locate(),
+            Reply::Transfer(export) => {
+                if let Some(h) = self.settings.as_ref().map(|s| s.hwnd) {
+                    return self.transfer(export, h);
+                }
+            }
             Reply::Changed => {
                 let Some(s) = &self.settings else { return };
                 let new = Config { applied: self.cfg.applied, ..s.cfg.clone() };
