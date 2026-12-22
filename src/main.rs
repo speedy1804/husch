@@ -1214,6 +1214,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize => return LRESULT(0),
         WM_MOUSEMOVE => with(|a| a.ui.mouse_move(x, y)),
         WM_MOUSELEAVE => with(|a| a.ui.mouse_leave()),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with(|a| a.ui.press(x, y, msg == WM_LBUTTONDBLCLK)),
         WM_LBUTTONUP => with(|a| a.ui.click(x, y).and_then(|n| a.next(n))),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),
         // Aufgewacht oder Uhr/Zeitzone geaendert: Verpasstes nachholen.
@@ -1346,6 +1347,7 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 Reply::None
             }
             WM_LBUTTONDOWN => s.press(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
+            WM_LBUTTONDBLCLK => s.double(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
             WM_LBUTTONUP => s.release(lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32),
             WM_CAPTURECHANGED => s.cancel(),
             WM_MOUSEWHEEL => s.wheel((wp.0 >> 16) as i16),
@@ -1411,6 +1413,7 @@ fn run() -> Result<()> {
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: inst,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -1418,7 +1421,7 @@ fn run() -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&wc);
-        RegisterClassExW(&WNDCLASSEXW { lpfnWndProc: Some(menu_proc), lpszClassName: menu::CLASS, ..wc });
+        RegisterClassExW(&WNDCLASSEXW { style: WNDCLASS_STYLES(0), lpfnWndProc: Some(menu_proc), lpszClassName: menu::CLASS, ..wc });
         let icon = LoadImageW(Some(inst), PCWSTR(1 as _), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED)?;
         RegisterClassExW(&WNDCLASSEXW {
             lpfnWndProc: Some(settings_proc),

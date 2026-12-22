@@ -1117,6 +1117,24 @@ impl Launcher {
         }
     }
 
+    /// Klick ins Suchfeld: setzt den Textcursor, ein Doppelklick markiert alles.
+    pub fn press(&mut self, x: i32, y: i32, double: bool) -> Result<()> {
+        if self.panel.is_some() || y as f32 / self.scale >= SEARCH || self.fav_at(x, y).is_some() || self.edit.text.is_empty() {
+            return Ok(());
+        }
+        if double {
+            self.edit.select_all();
+        } else {
+            let l = self.gfx.layout(&self.edit.text, &self.fonts.search, 8000.0, SEARCH)?;
+            let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
+            let at = x as f32 / self.scale - 52.0 + self.text_x;
+            unsafe { l.HitTestPoint(at, SEARCH / 2.0, &mut trail, &mut inside, &mut m)? };
+            self.edit.go((m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize, false);
+        }
+        self.touched();
+        self.paint()
+    }
+
     pub fn click(&mut self, x: i32, y: i32) -> Result<Next> {
         if self.panel.is_some() {
             return match self.panel_at(x, y) {

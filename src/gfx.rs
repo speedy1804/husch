@@ -23,6 +23,8 @@ use windows_numerics::{Matrix3x2, Vector2};
 pub struct Gfx {
     pub dcomp: IDCompositionDesktopDevice,
     pub dwrite: IDWriteFactory,
+    /// Malt in die Zwischenbilder der Ebenen
+    dc: ID2D1DeviceContext,
 }
 
 pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
@@ -67,6 +69,7 @@ impl Gfx {
             Ok(Self {
                 dcomp: DCompositionCreateDevice2(&d2d)?,
                 dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                dc: d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?,
             })
         }
     }
@@ -107,7 +110,7 @@ impl Gfx {
     }
 
     pub fn layer(&self) -> Result<Layer> {
-        Ok(Layer { visual: unsafe { self.dcomp.CreateVisual()? }, surface: None, size: (0, 0) })
+        Ok(Layer { visual: unsafe { self.dcomp.CreateVisual()? }, surface: None, buffer: None, size: (0, 0) })
     }
 
     pub fn commit(&self) -> Result<()> {
@@ -136,6 +139,7 @@ pub fn ease_at(from: f32, to: f32, secs: f32, t: f32) -> f32 {
 pub struct Layer {
     pub visual: IDCompositionVisual2,
     surface: Option<IDCompositionSurface>,
+    buffer: Option<ID2D1Bitmap1>,
     size: (u32, u32),
 }
 
@@ -148,24 +152,50 @@ impl Layer {
     }
 
     /// Zeichnet die Flaeche neu. `w`/`h` in echten Pixeln, gemalt wird in DIPs.
+    ///
+    /// Windows gibt fuer die Flaeche bei jedem Mal eine andere Stelle im Speicher heraus. Direkt dort
+    /// gemalt, wuerde Text je nach Stelle mal auf-, mal abgerundet und um einen Pixel zittern. Deshalb
+    /// entsteht das Bild immer am selben Ort und wird dann Pixel fuer Pixel kopiert.
     pub fn draw(&mut self, gfx: &Gfx, w: u32, h: u32, scale: f32, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
         unsafe {
-            if self.surface.is_none() || self.size != (w, h) {
+            if self.surface.is_none() || self.buffer.is_none() || self.size != (w, h) {
                 let s = gfx.dcomp.CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                let kind = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                    ..Default::default()
+                };
+                self.buffer = Some(gfx.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &kind)?);
                 self.visual.SetContent(&s)?;
                 self.surface = Some(s);
                 self.size = (w, h);
             }
-            let surface = self.surface.as_ref().unwrap();
-            let mut off = POINT::default();
-            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut off)?;
+            let (Some(surface), Some(buffer)) = (&self.surface, &self.buffer) else { return Ok(()) };
+            let dc = &gfx.dc;
+            dc.SetTarget(buffer);
+            dc.BeginDraw();
             dc.SetDpi(96.0 * scale, 96.0 * scale);
-            let origin = (off.x as f32 / scale, off.y as f32 / scale);
-            dc.SetTransform(&Matrix3x2::translation(origin.0, origin.1));
+            dc.SetTransform(&Matrix3x2::identity());
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             dc.Clear(Some(&D2D1_COLOR_F::default()));
-            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            let r = f(&Canvas { dc: &dc, brush, alpha: Cell::new(1.0), origin, page: Cell::new(1.0) });
+            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None);
+            let r = brush.and_then(|brush| f(&Canvas { dc, brush, alpha: Cell::new(1.0), page: Cell::new(1.0) }));
+            let done = dc.EndDraw(None, None);
+            dc.SetTarget(None);
+            done?;
+
+            let mut off = POINT::default();
+            let to: ID2D1DeviceContext = surface.BeginDraw(None, &mut off)?;
+            to.SetDpi(96.0, 96.0);
+            to.SetTransform(&Matrix3x2::identity());
+            // Den Bereich eingrenzen, im selben Speicher liegen auch andere Flaechen.
+            let area = rect(off.x as f32, off.y as f32, (off.x + w as i32) as f32, (off.y + h as i32) as f32);
+            to.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+            let at = Vector2 { x: area.left, y: area.top };
+            to.DrawImage(buffer, Some(&at), None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_COMPOSITE_MODE_SOURCE_COPY);
+            to.PopAxisAlignedClip();
             surface.EndDraw()?;
             r
         }
@@ -177,7 +207,6 @@ pub struct Canvas<'a> {
     pub brush: ID2D1SolidColorBrush,
     /// Deckkraft fuer alles Folgende, zum Ein- und Ausblenden einzelner Teile
     pub alpha: Cell<f32>,
-    origin: (f32, f32),
     /// Deckkraft einer ganzen Seite, wirkt zusaetzlich zu `alpha`
     page: Cell<f32>,
 }
@@ -190,7 +219,7 @@ impl Canvas<'_> {
     /// Alles Folgende um `dx` verschoben und mit eigener Deckkraft, fuer Seitenwechsel
     pub fn page(&self, dx: f32, alpha: f32) {
         self.page.set(alpha);
-        unsafe { self.dc.SetTransform(&Matrix3x2::translation(self.origin.0 + dx, self.origin.1)) }
+        unsafe { self.dc.SetTransform(&Matrix3x2::translation(dx, 0.0)) }
     }
     pub fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) {
         unsafe {

@@ -11,6 +11,7 @@ use crate::{
     snippets::{self, Snippet},
     theme::{Theme, rgba},
 };
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
@@ -211,6 +212,8 @@ pub struct Settings {
     hover: Option<Ctl>,
     hover_seg: Option<usize>,
     pressed: Option<Ctl>,
+    /// Zeitpunkt des letzten Doppelklicks in ein Feld
+    doubled: Option<Instant>,
     active: bool,
     caret_on: bool,
     /// Es laeuft eine Bewegung, die App soll laufend neu zeichnen.
@@ -319,6 +322,7 @@ impl Settings {
                     hover: None,
                     hover_seg: None,
                     pressed: None,
+                    doubled: None,
                     active: true,
                     caret_on: true,
                     moving: false,
@@ -1280,7 +1284,30 @@ impl Settings {
         Some((m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize)
     }
 
+    /// Doppelklick in ein Feld markiert den ganzen Text, sonst zaehlt er wie ein weiterer Klick.
+    pub fn double(&mut self, x: i32, y: i32) -> Reply {
+        let r = self.press(x, y);
+        if self.mark_all() {
+            self.doubled = Some(Instant::now());
+        }
+        r
+    }
+
+    /// Markiert das gerade angeklickte Feld. Bewegungen der Maus aendern daran nichts mehr.
+    fn mark_all(&mut self) -> bool {
+        let Some(e) = self.pressed.and_then(|c| self.field(c)) else { return false };
+        e.select_all();
+        self.cancel();
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        true
+    }
+
     pub fn press(&mut self, x: i32, y: i32) -> Reply {
+        // Wer schnell dreimal klickt, soll die Markierung nicht gleich wieder verlieren.
+        let quick = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+        let again = self.doubled.take().is_some_and(|t| t.elapsed() < quick);
         self.ring = false;
         self.message = "";
         let was = self.recording.take().is_some();
@@ -1299,6 +1326,9 @@ impl Settings {
             unsafe {
                 SetCapture(self.hwnd);
             }
+        }
+        if again {
+            self.mark_all();
         }
         // Nach abgebrochener Aufnahme muss der alte Hotkey wieder scharf werden.
         if was { Reply::Changed } else { moved }
