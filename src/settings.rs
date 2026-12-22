@@ -1,6 +1,7 @@
 //! Einstellungsfenster mit Mica. Aenderungen gelten sofort, Textfelder beim
 //! Verlassen oder mit Enter. Bewegungen und Farben folgen den Vorbildern aus WinUI.
 use crate::{
+    bar::Bar,
     anim::{Anim, mix},
     autostart,
     config::{Auto, Config, GLASS, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
@@ -296,6 +297,10 @@ pub struct Settings {
     hover: Option<Ctl>,
     hover_seg: Option<usize>,
     pressed: Option<Ctl>,
+    /// Gezogene Bildlaufleiste: wo im Griff die Maus haelt und wo er gerade steht (in Zeilen)
+    grab: Option<(f32, f32)>,
+    /// Die Maus steht auf der Bildlaufleiste.
+    on_bar: bool,
     /// Zeitpunkt des letzten Doppelklicks in ein Feld
     doubled: Option<Instant>,
     active: bool,
@@ -426,6 +431,8 @@ impl Settings {
                     hover: None,
                     hover_seg: None,
                     pressed: None,
+                    grab: None,
+                    on_bar: false,
                     doubled: None,
                     active: true,
                     caret_on: true,
@@ -724,6 +731,32 @@ impl Settings {
     }
 
     /// Zeigt die Textbausteine ab `first`. Der Fokus haengt an der Zeile und wird deshalb vorher geloest.
+    fn bar(&self) -> Option<Bar> {
+        let top = match self.tab {
+            Tab::Names => N_TOP,
+            Tab::Texts => T_TOP,
+            _ => return None,
+        };
+        Bar::new(top, T_STEP * SHOWN as f32 - 6.0, SHOWN as f32, self.count() as f32)
+    }
+
+    /// Steht die Maus auf der Bildlaufleiste?
+    fn bar_at(&self, x: i32, y: i32) -> Option<Bar> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        let top = if self.tab == Tab::Names { N_TOP } else { T_TOP };
+        let near = (W - 20.0..W).contains(&x) && (top..top + T_STEP * SHOWN as f32).contains(&y);
+        if near { self.bar() } else { None }
+    }
+
+    /// Die Liste folgt der Maus, Zeile fuer Zeile.
+    fn pull(&mut self, y: i32) {
+        if let Some(((g, _), b)) = self.grab.zip(self.bar()) {
+            let to = b.pull(g, y as f32 / self.scale);
+            self.grab = Some((g, to));
+            self.first = to.round() as usize;
+        }
+    }
+
     fn scroll(&mut self, first: usize) -> Reply {
         let r = self.move_focus(None);
         self.first = first.min(self.count().saturating_sub(SHOWN));
@@ -743,7 +776,7 @@ impl Settings {
         // Die Liste der Programme ist lang.
         let step = if self.tab == Tab::Names && delta.unsigned_abs() >= 120 { 3 } else { 1 };
         let to = if delta > 0 { self.first.saturating_sub(step) } else { (self.first + step).min(max) };
-        if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() {
+        if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() || self.grab.is_some() {
             return Reply::None;
         }
         self.pressed = None;
@@ -982,8 +1015,8 @@ impl Settings {
         ctl.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
         ctl.retain(|c| !matches!(c.0, Ctl::Drop(r) if self.tab == Tab::Names && !self.filled(r as usize)));
         let (texts, names, rows, from, busy) = (&self.texts, &self.names, &self.rows, self.first, &self.busy);
-        let count = self.count();
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
+        let (bar, grab, on_bar) = (self.bar(), self.grab, self.on_bar);
         let status = self.status();
         let ok = |c| self.valid(c);
         let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays)];
@@ -1031,13 +1064,13 @@ impl Settings {
             if !t.transparency {
                 c.fill(rect(0.0, 0.0, W, H), 0.0, if t.dark { rgba(0x202020, 1.0) } else { rgba(0xF3F3F3, 1.0) });
             }
-            let bar = Self::tabs();
+            let tabs = Self::tabs();
             // Die Markierung gleitet zur neuen Kategorie.
-            let first = bar[0].1;
+            let first = tabs[0].1;
             let y = first.top + TAB_H * at_tab;
             c.fill(rect(first.left, y, first.right, y + first.bottom - first.top), 5.0, t.select());
             c.fill(rect(first.left, y + 10.0, first.left + 3.0, y + 26.0), 1.5, t.accent);
-            for (n, ((k, r), (_, glyph, name))) in bar.iter().zip(TABS).enumerate() {
+            for (n, ((k, r), (_, glyph, name))) in tabs.iter().zip(TABS).enumerate() {
                 let i = k.index();
                 let near = (1.0 - (at_tab - n as f32).abs()).clamp(0.0, 1.0);
                 let hl = t.select();
@@ -1143,12 +1176,10 @@ impl Settings {
                     row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
                 }
             }
-            if matches!(tab, Tab::Texts | Tab::Names) && count > SHOWN {
-                let (all, room) = (count as f32, T_STEP * SHOWN as f32 - 6.0);
-                let bar = (room * SHOWN as f32 / all).max(24.0);
-                let top = if tab == Tab::Names { N_TOP } else { T_TOP };
-                let y = top + (room - bar) * from as f32 / (count - SHOWN) as f32;
-                c.fill(rect(W - 11.0, y, W - 8.0, y + bar), 1.5, t.text3());
+            if let Some(b) = &bar {
+                let y = b.y(grab.map_or(from as f32, |g| g.1));
+                let (half, ink) = if on_bar || grab.is_some() { (3.5, t.text2()) } else { (1.5, t.text3()) };
+                c.fill(rect(W - 9.5 - half, y, W - 9.5 + half, y + b.len), half, ink);
             }
             let end = match tab {
                 Tab::General => W - EDGE - 232.0,
@@ -1646,6 +1677,12 @@ impl Settings {
 
     /// Mausbewegung, `None` = Maus hat das Fenster verlassen. Liefert, ob neu gezeichnet werden muss.
     pub fn mouse(&mut self, at: Option<(i32, i32)>) -> bool {
+        if self.grab.is_some() {
+            if let Some((_, y)) = at {
+                self.pull(y);
+            }
+            return at.is_some();
+        }
         if let (Some((x, _)), Some(Ctl::Glass)) = (at, self.pressed) {
             return self.slide(x);
         }
@@ -1675,7 +1712,9 @@ impl Settings {
             _ => None,
         };
         let new = hit.map(|h| h.0);
-        let changed = new != self.hover || (seg.is_some() && seg != self.hover_seg);
+        let on_bar = at.is_some_and(|(x, y)| self.bar_at(x, y).is_some());
+        let changed = new != self.hover || (seg.is_some() && seg != self.hover_seg) || on_bar != self.on_bar;
+        self.on_bar = on_bar;
         if new != self.hover {
             let f = self.secs(FAST);
             if let Some(o) = self.hover {
@@ -1755,6 +1794,17 @@ impl Settings {
         self.ring = false;
         self.message = "";
         let was = self.recording.take().is_some();
+        if let Some(b) = self.bar_at(x, y) {
+            let moved = self.move_focus(None);
+            (self.pressed, self.sure) = (None, None);
+            let at = self.first as f32;
+            self.grab = Some((b.grab(at, y as f32 / self.scale), at));
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.pull(y);
+            return if was { Reply::Changed } else { moved };
+        }
         let hit = self.at(x, y).map(|h| h.0);
         if hit != self.sure.map(|s| s.0) {
             self.sure = None;
@@ -1786,6 +1836,13 @@ impl Settings {
 
     /// Ausgeloest wird wie in Windows erst beim Loslassen auf demselben Element.
     pub fn release(&mut self, x: i32, y: i32) -> Reply {
+        if self.grab.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.mouse(Some((x, y)));
+            return Reply::None;
+        }
         let Some(c) = self.pressed.take() else { return Reply::None };
         let f = self.secs(FAST);
         self.a_press[c.index()].go(0.0, f);
@@ -1808,6 +1865,7 @@ impl Settings {
     }
 
     pub fn cancel(&mut self) -> Reply {
+        self.grab = None;
         if let Some(c) = self.pressed.take() {
             let f = self.secs(FAST);
             self.a_press[c.index()].go(0.0, f);

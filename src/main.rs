@@ -4,6 +4,7 @@
 mod anim;
 mod apps;
 mod autostart;
+mod bar;
 mod calc;
 mod clips;
 mod commands;
@@ -2171,6 +2172,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             r
         }),
         WM_MOUSELEAVE => with(|a| a.ui.mouse_leave()),
+        WM_CAPTURECHANGED => with(|a| a.ui.lost_mouse()),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with(|a| a.ui.press(x, y, msg == WM_LBUTTONDBLCLK)),
         WM_LBUTTONUP => with(|a| a.ui.click(x, y).and_then(|n| a.next(n))),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),

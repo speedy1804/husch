@@ -1,5 +1,6 @@
 //! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
 use crate::{
+    bar::Bar,
     anim::Anim,
     apps::Pixels,
     commands::Cmd,
@@ -235,6 +236,10 @@ pub struct Launcher {
     /// Beides in der ungescrollten Liste gemessen, in DIP
     scroll: Anim,
     mark_y: Anim,
+    /// Gezogene Bildlaufleiste: wo im Griff die Maus haelt
+    grab: Option<f32>,
+    /// Die Maus steht auf der Bildlaufleiste.
+    on_bar: bool,
     /// Zwei Zeilen tauschen die Plaetze; laeuft von 1 nach 0
     swap: Anim,
     swapped: (usize, usize),
@@ -362,6 +367,8 @@ impl Launcher {
                 items: Vec::new(),
                 sel: 0,
                 scroll: Anim::new(0.0),
+                grab: None,
+                on_bar: false,
                 mark_y: Anim::new(0.0),
                 swap: Anim::new(0.0),
                 swapped: (0, 0),
@@ -716,6 +723,56 @@ impl Launcher {
         if scrolling || !self.moving { self.paint() } else { self.gfx.commit() }
     }
 
+    /// Bildlaufleiste fuer eine Liste dieser Hoehe
+    fn bar(total: f32) -> Option<Bar> {
+        Bar::new(SEARCH + 2.0, LIST_H - 4.0, LIST_H, total)
+    }
+
+    /// Steht die Maus auf der Bildlaufleiste?
+    fn bar_at(&self, x: i32, y: i32) -> Option<Bar> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        let near = self.full() && self.panel.is_none() && (W - 14.0..W).contains(&x) && (SEARCH..H - FOOT).contains(&y);
+        if near { Self::bar(self.rows().1) } else { None }
+    }
+
+    /// Die Liste folgt direkt der Maus.
+    fn pull(&mut self, y: i32) -> Result<()> {
+        let Some((g, b)) = self.grab.zip(Self::bar(self.rows().1)) else { return Ok(()) };
+        self.scroll = Anim::new(b.pull(g, y as f32 / self.scale));
+        self.keep_seen();
+        self.place_mark(false)?;
+        self.paint()
+    }
+
+    /// Ist der ausgewaehlte Eintrag aus dem Bild gerutscht, gilt der naechste sichtbare.
+    fn keep_seen(&mut self) {
+        let (rows, to) = (self.rows().0, self.scroll.target());
+        let seen = |i: &usize| rows[*i].0 >= to && rows[*i].0 + ROW <= to + LIST_H;
+        if self.sel < rows.len() && !seen(&self.sel) {
+            let up = rows[self.sel].0 > to;
+            let mut v = (0..rows.len()).filter(seen);
+            if let Some(i) = if up { v.next_back() } else { v.next() } {
+                self.sel = i;
+            }
+        }
+    }
+
+    /// Laesst die Bildlaufleiste los. `false` = sie war gar nicht angefasst.
+    fn let_go(&mut self) -> bool {
+        let held = self.grab.take().is_some();
+        if held {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        held
+    }
+
+    /// Ein anderes Fenster hat die Maus uebernommen.
+    pub fn lost_mouse(&mut self) -> Result<()> {
+        if self.grab.take().is_some() { self.paint() } else { Ok(()) }
+    }
+
     fn scroll_to(&mut self, to: f32, secs: f32) {
         let max = (self.rows().1 - LIST_H).max(0.0);
         let (to, now) = (to.clamp(0.0, max), self.scroll.get());
@@ -959,6 +1016,7 @@ impl Launcher {
         let (a, b) = query.selection();
 
         let empty = self.empty;
+        let on_bar = self.on_bar || self.grab.is_some();
         let (items, scroll, caret) = (&self.items, self.snap(self.scroll.get()), self.caret_on);
         let left = match self.flash {
             Some(f) => f,
@@ -1054,10 +1112,10 @@ impl Launcher {
                 if items.is_empty() {
                     c.text(empty, &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
                 }
-                if total > LIST_H {
-                    let len = (LIST_H * LIST_H / total).max(24.0);
-                    let y = SEARCH + 2.0 + scroll / (total - LIST_H) * (LIST_H - 4.0 - len);
-                    c.fill(rect(W - 5.0, y, W - 2.0, y + len), 1.5, t.text3());
+                if let Some(b) = Self::bar(total) {
+                    let y = b.y(scroll);
+                    let (wide, ink) = if on_bar { (7.0, t.text2()) } else { (3.0, t.text3()) };
+                    c.fill(rect(W - 2.0 - wide, y, W - 2.0, y + b.len), wide / 2.0, ink);
                 }
             });
 
@@ -1145,6 +1203,8 @@ impl Launcher {
             return Ok(());
         }
         self.visible = false;
+        self.let_go();
+        self.on_bar = false;
         self.close_panel()?;
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_BLINK);
@@ -1309,10 +1369,14 @@ impl Launcher {
     }
 
     pub fn mouse_leave(&mut self) -> Result<()> {
-        if self.fav.take().is_some() { self.paint() } else { Ok(()) }
+        let bar = std::mem::take(&mut self.on_bar);
+        if self.fav.take().is_some() || bar { self.paint() } else { Ok(()) }
     }
 
     pub fn mouse_move(&mut self, x: i32, y: i32) -> Result<()> {
+        if self.grab.is_some() {
+            return self.pull(y);
+        }
         // Nur echte Bewegungen zaehlen, sonst wuerde ein ruhender Zeiger beim Oeffnen auswaehlen.
         let mut p = POINT::default();
         unsafe {
@@ -1325,9 +1389,10 @@ impl Launcher {
         if self.panel.is_some() {
             return self.panel_at(x, y).map_or(Ok(()), |i| self.panel_select(i));
         }
-        let fav = self.fav_at(x, y);
-        if fav != self.fav {
+        let (fav, on_bar) = (self.fav_at(x, y), self.bar_at(x, y).is_some());
+        if fav != self.fav || on_bar != self.on_bar {
             self.fav = fav;
+            self.on_bar = on_bar;
             let mut t = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -1338,6 +1403,9 @@ impl Launcher {
                 let _ = TrackMouseEvent(&mut t);
             }
             return self.paint();
+        }
+        if on_bar {
+            return Ok(());
         }
         match self.hit(y) {
             Some(i) if i != self.sel => {
@@ -1352,6 +1420,13 @@ impl Launcher {
 
     /// Klick ins Suchfeld: setzt den Textcursor, ein Doppelklick markiert alles.
     pub fn press(&mut self, x: i32, y: i32, double: bool) -> Result<()> {
+        if let Some(b) = self.bar_at(x, y) {
+            self.grab = Some(b.grab(self.scroll.get(), y as f32 / self.scale));
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            return self.pull(y);
+        }
         if self.panel.is_some() || y as f32 / self.scale >= SEARCH || self.fav_at(x, y).is_some() || self.edit.text.is_empty() {
             return Ok(());
         }
@@ -1369,6 +1444,11 @@ impl Launcher {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> Result<Next> {
+        // Loslassen nach dem Ziehen startet nichts, egal wo die Maus dann steht.
+        if self.let_go() {
+            self.on_bar = self.bar_at(x, y).is_some();
+            return self.paint().map(|_| Next::Nothing);
+        }
         if self.panel.is_some() {
             return match self.panel_at(x, y) {
                 Some(i) => self.panel_run(i),
@@ -1386,7 +1466,7 @@ impl Launcher {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
-        if self.items.is_empty() || !self.full() || self.panel.is_some() {
+        if self.items.is_empty() || !self.full() || self.panel.is_some() || self.grab.is_some() {
             return Ok(());
         }
         let mut lines = 3u32;
@@ -1408,18 +1488,13 @@ impl Launcher {
             let _ = ScreenToClient(self.hwnd, &mut p);
         }
         let (x, y) = (p.x as f32 / self.scale, p.y as f32 / self.scale - SEARCH);
-        let seen = |i: &usize| rows[*i].0 >= to && rows[*i].0 + ROW <= to + LIST_H;
         let under = ((0.0..W).contains(&x) && (0.0..LIST_H).contains(&y))
             .then(|| rows.iter().position(|(r, _)| (*r..*r + ROW).contains(&(y + to))))
             .flatten();
         if let Some(i) = under {
             self.sel = i;
-        } else if !seen(&self.sel) {
-            let up = rows[self.sel].0 > to;
-            let mut v = (0..rows.len()).filter(seen);
-            if let Some(i) = if up { v.next_back() } else { v.next() } {
-                self.sel = i;
-            }
+        } else {
+            self.keep_seen();
         }
         // Gleiche Dauer wie die Liste, damit der Balken ruhig unter dem Zeiger bleibt.
         let y = rows[self.sel].0;
