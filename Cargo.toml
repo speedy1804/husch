@@ -59,6 +59,8 @@ features = [
 [features]
 # Software-Grafik statt Grafikkarte, nur zum Vergleichen beim Messen.
 warp = []
+# Theme und Hintergrundbild nicht wirklich umschalten, nur fuer Tests der Oberflaeche.
+dry = []
 
 [profile.release]
 opt-level = "s"

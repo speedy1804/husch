@@ -124,6 +124,7 @@ pub fn worker(args: &[String]) {
             _ => std::process::exit(1),
         },
         [c, mode, wall] if c == "theme"
+            && !cfg!(feature = "dry")
             && crate::theme::switch(mode == "dark", wall).is_err() => {
                 std::process::exit(1);
             }

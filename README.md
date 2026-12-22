@@ -13,7 +13,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
   Windows-Abfrage, Husch selbst läuft weiter ohne Adminrechte)
 - Strg+K zeigt alle Aktionen zum ausgewählten Eintrag mit ihren Tasten
 - Untermenü „Auto Dark Mode“: nach Sonnenstand oder festen Uhrzeiten wechseln, samt Hintergrundbild.
-  „Aktuellen Standort verwenden“ fragt einmalig den Standortdienst von Windows
+  „Aktuellen Standort verwenden“ (auch in den Einstellungen) fragt einmalig den Standortdienst von Windows
 - Bis zu 5 Apps oder Befehle anpinnen (Strg+P) und sortieren (Strg+↑/↓)
 - Kompakt-Modus: startet nur als Suchfeld, auf Wunsch mit Angepinntem als Symbolen
 - Befehle auch mit englischen Namen suchen, etwa „Center“ oder „Almost Maximize“

@@ -47,12 +47,14 @@ enum Ctl {
     Auto,
     FieldA,
     FieldB,
+    /// Standort von Windows holen
+    Here,
     Wall(bool),
     Clear(bool),
 }
 
 impl Ctl {
-    const COUNT: usize = 16;
+    const COUNT: usize = 17;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -68,6 +70,7 @@ impl Ctl {
             Ctl::FileKey => 13,
             Ctl::FileNow => 14,
             Ctl::Resume => 15,
+            Ctl::Here => 16,
         }
     }
 }
@@ -86,6 +89,7 @@ pub enum Reply {
     /// Hotkey freigeben, damit er neu eingegeben werden kann
     Record,
     Pick(bool),
+    Locate,
     Close,
 }
 
@@ -94,6 +98,10 @@ pub struct Settings {
     pub cfg: Config,
     /// Hinweis zum Hotkey, z. B. "belegt"
     pub note: String,
+    /// Die Frage nach dem Standort laeuft
+    locating: bool,
+    /// Warum es keinen Standort gab, sonst leer
+    place_note: &'static str,
     gfx: Gfx,
     _target: IDCompositionTarget,
     layer: Layer,
@@ -208,6 +216,8 @@ impl Settings {
                     a_swap: Anim::new(1.0),
                     cfg,
                     note,
+                    locating: false,
+                    place_note: "",
                     _target: target,
                     layer,
                     body: gfx.format(f, 14.0, 400)?,
@@ -360,6 +370,7 @@ impl Settings {
         let open = self.cfg.auto != Auto::Off;
         let mut v = Self::places(if open { 1.0 } else { 0.0 });
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
+        v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
         v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
         v
@@ -384,6 +395,7 @@ impl Settings {
         let fy = y - 12.0 * (1.0 - expand);
         v.push((Ctl::FieldA, rect(M + 90.0, fy, M + 200.0, fy + 32.0)));
         v.push((Ctl::FieldB, rect(M + 310.0, fy, M + 420.0, fy + 32.0)));
+        v.push((Ctl::Here, rect(r - 112.0, fy, r, fy + 32.0)));
         y += 54.0 * expand;
         for dark in [false, true] {
             v.push((Ctl::Wall(dark), rect(r - 270.0, y, r - 40.0, y + 32.0)));
@@ -395,11 +407,14 @@ impl Settings {
 
     fn status(&self) -> String {
         let sun = self.cfg.auto == Auto::Sun;
+        if sun && !self.place_note.is_empty() {
+            return self.place_note.into();
+        }
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
             return "Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.".into();
         }
-        let about = if sun && !place { " Geschätzt, genauer mit „Auto Dark Mode“ in der Suche." } else { "" };
+        let about = if sun && !place { " Geschätzt, genauer mit „Standort holen“." } else { "" };
         match schedule::around(&self.cfg, schedule::now()).1 {
             Some((t, dark)) => {
                 let kind = if dark { "dunkel" } else { "hell" };
@@ -447,6 +462,7 @@ impl Settings {
         let (ep, ea, eb, ek, er) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
+        let here_text = if self.locating { "Suche …" } else { "Standort holen" };
 
         self.layer.draw(g, w, h, self.scale, |c: &Canvas| {
             if !t.transparency {
@@ -639,6 +655,16 @@ impl Settings {
                             c.pop_clip();
                         }
                     }
+                    Ctl::Here => {
+                        if sun && expand > 0.0 {
+                            c.push_clip(gap);
+                            c.alpha.set(expand * swap);
+                            button(*r, border);
+                            c.text(here_text, center, *r, ink);
+                            c.alpha.set(1.0);
+                            c.pop_clip();
+                        }
+                    }
                     Ctl::Wall(d) => {
                         let p = if *d { &cfg.wall_dark } else { &cfg.wall_light };
                         let n = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned());
@@ -670,6 +696,22 @@ impl Settings {
         } else {
             self.cfg.wall_light = path;
         }
+    }
+
+    /// Ergebnis der Standortfrage, im Fehlerfall ob Windows es verbietet.
+    pub fn located(&mut self, r: std::result::Result<(f64, f64), bool>) {
+        // Erst sichern, was noch in den Feldern steht.
+        self.commit();
+        self.locating = false;
+        self.place_note = match r {
+            Ok((lat, lon)) => {
+                (self.cfg.lat, self.cfg.lon) = (Some(lat), Some(lon));
+                self.fill_fields();
+                ""
+            }
+            Err(true) => "Der Standort ist in Windows aus, siehe Windows-Einstellungen unter Datenschutz und Sicherheit.",
+            Err(false) => "Windows konnte den Standort nicht ermitteln.",
+        };
     }
 
     fn secs(&self, s: f32) -> f32 {
@@ -744,6 +786,11 @@ impl Settings {
                 let n = self.secs(NORMAL);
                 self.a_fav.go(self.cfg.favorites as i32 as f32, n);
                 Reply::Changed
+            }
+            Ctl::Here => {
+                self.locating = true;
+                self.place_note = "";
+                Reply::Locate
             }
             Ctl::Wall(d) => Reply::Pick(d),
             Ctl::Clear(d) => {

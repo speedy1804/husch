@@ -266,6 +266,12 @@ impl App {
         self.search(true)
     }
 
+    fn locate(&mut self) {
+        if !std::mem::replace(&mut self.locating, true) {
+            apps::find_place(self.out.clone());
+        }
+    }
+
     fn run_plan(&mut self, p: Plan) -> Result<()> {
         match p {
             Plan::Set(a) => self.change(|c| c.auto = a),
@@ -275,9 +281,7 @@ impl App {
                 Ok(())
             }
             Plan::Here => {
-                if !std::mem::replace(&mut self.locating, true) {
-                    apps::find_place(self.out.clone());
-                }
+                self.locate();
                 self.ui.flash = Some("Standort wird ermittelt …");
                 self.ui.paint()
             }
@@ -401,6 +405,13 @@ impl App {
                 }
                 apps::Event::Located(r) => {
                     self.locating = false;
+                    if !self.ui.visible
+                        && let Some(s) = &mut self.settings
+                    {
+                        s.located(r);
+                        self.reply(Reply::Changed);
+                        continue;
+                    }
                     let text = match r {
                         Ok((lat, lon)) => {
                             self.change(|c| (c.lat, c.lon) = (Some(lat), Some(lon)))?;
@@ -856,6 +867,7 @@ impl App {
                     apps::pick_wallpaper(self.out.clone(), s.hwnd, dark);
                 }
             }
+            Reply::Locate => self.locate(),
             Reply::Changed => {
                 let Some(s) = &self.settings else { return };
                 let new = Config { applied: self.cfg.applied, ..s.cfg.clone() };
