@@ -59,7 +59,30 @@ pub enum Action {
     /// Textbaustein: Text und Kennung
     Snippet(Rc<str>, Rc<str>),
     /// Antwort auf eine Rueckfrage; `None` = abbrechen
-    Sure(Option<Sys>),
+    Sure(Option<Yes>),
+    Texts(Texts),
+}
+
+/// Was nach der Rueckfrage passiert
+#[derive(Clone, PartialEq, Debug)]
+pub enum Yes {
+    Sys(Sys),
+    /// Textbaustein loeschen: Text und Kennung
+    Drop(Rc<str>, Rc<str>),
+}
+
+/// Zeilen rund um die Textbausteine
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Texts {
+    New,
+    /// In den Einstellungen verwalten
+    Manage,
+    /// Naechster Schritt beim Anlegen
+    Next,
+    /// Fertig, mit den bisherigen Tasten
+    Keep,
+    /// Fertig, ohne Tasten
+    NoKeys,
 }
 
 /// Zeile im Untermenue "Auto Dark Mode"
@@ -108,6 +131,11 @@ pub enum Next {
     Clear,
     /// Untermenue verlassen
     Leave,
+    /// Textbaustein aendern oder loeschen
+    Edit,
+    Remove,
+    /// Aufgenommene Tastenkombination
+    Keys((u32, u32)),
 }
 
 /// Zeile in der Liste der Aktionen
@@ -171,6 +199,12 @@ pub struct Launcher {
     pub files: bool,
     /// Untermenue "Auto Dark Mode"
     pub auto: bool,
+    /// Seite "Textbausteine"
+    pub texts: bool,
+    /// Textbaustein anlegen oder aendern: Hinweis im leeren Feld
+    pub form: Option<&'static str>,
+    /// Tastenkombination aufnehmen statt Text eingeben
+    pub record: bool,
     /// Rueckfrage zu einem Systembefehl
     pub ask: Option<&'static str>,
     /// Text der leeren Liste
@@ -273,6 +307,9 @@ impl Launcher {
                 files: false,
                 auto: false,
                 ask: None,
+                texts: false,
+                form: None,
+                record: false,
                 empty: "Keine Treffer",
                 compact: false,
                 favorites: false,
@@ -348,7 +385,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.ask.is_some()
+        self.files || self.auto || self.texts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -589,6 +626,8 @@ impl Launcher {
             Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
             Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
             Some(Action::Sure(_)) => "Auswählen",
+            Some(Action::Texts(Texts::Next)) => "Weiter",
+            Some(Action::Texts(Texts::Keep | Texts::NoKeys)) => "Speichern",
             Some(Action::Cmd(Cmd::Page(_))) => "Öffnen",
             _ if self.sub() => "Öffnen",
             _ => "Ausführen",
@@ -620,7 +659,11 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) => {}
+            }
+            if let Action::Snippet(..) = i.action {
+                add("Bearbeiten", "Strg+E", Next::Edit);
+                add("Löschen", "Strg+D", Next::Remove);
             }
             if self.sortable() {
                 let pins = self.items.iter().filter(|i| i.pinned).count();
@@ -636,6 +679,7 @@ impl Launcher {
             add("Dateien suchen", &self.file_keys, Next::Files);
         }
         let esc = match (self.edit.text.is_empty(), self.sub()) {
+            _ if self.form.is_some() => "Einen Schritt zurück",
             (false, _) => "Eingabe löschen",
             (true, true) => "Zurück zur Startseite",
             (true, false) => "Husch schließen",
@@ -741,11 +785,11 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask { q } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
-        let layout = g.layout(&query.text, &f.search, 8000.0, SEARCH)?;
+        let layout = g.layout(&query.text, &f.search, 30000.0, SEARCH)?;
         let at = |i: usize| {
             let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
             unsafe {
@@ -773,7 +817,7 @@ impl Launcher {
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -968,7 +1012,7 @@ impl Launcher {
     }
 
     pub fn char(&mut self, c: u16) -> Next {
-        if c < 32 || c == 127 {
+        if c < 32 || c == 127 || self.record {
             return Next::Nothing;
         }
         let _ = self.close_panel();
@@ -983,6 +1027,12 @@ impl Launcher {
         // AltGr meldet Windows als Strg+Alt; das sind normale Zeichen.
         let cmd = ctrl && !down(VK_MENU);
         let n = self.items.len();
+        if self.record {
+            let hk = crate::settings::pressed_keys(vk);
+            if crate::config::valid_hotkey(hk) {
+                return Ok(Next::Keys(hk));
+            }
+        }
         if let Some((sel, len)) = self.panel.as_ref().map(|p| (p.sel, p.entries.len())) {
             match vk {
                 VK_CONTROL | VK_SHIFT | VK_MENU => return Ok(Next::Nothing),
@@ -1020,6 +1070,13 @@ impl Launcher {
         }
         match vk {
             VK_DELETE if self.auto && self.edit.text.is_empty() => return Ok(Next::Clear),
+            VK_ESCAPE if self.form.is_some() => return Ok(Next::Leave),
+            VK_RETURN if shift && !ctrl && self.edit.lines => {
+                self.edit.insert(&[crate::snippets::BREAK as u16]);
+                return Ok(Next::Search);
+            }
+            VK_E if cmd => return Ok(Next::Edit),
+            VK_D if cmd => return Ok(Next::Remove),
             VK_ESCAPE | VK_BACK if self.sub() && self.edit.text.is_empty() => return Ok(Next::Leave),
             VK_RETURN if cmd && shift => return Ok(Next::Admin),
             VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
@@ -1125,7 +1182,7 @@ impl Launcher {
         if double {
             self.edit.select_all();
         } else {
-            let l = self.gfx.layout(&self.edit.text, &self.fonts.search, 8000.0, SEARCH)?;
+            let l = self.gfx.layout(&self.edit.text, &self.fonts.search, 30000.0, SEARCH)?;
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
             let at = x as f32 / self.scale - 52.0 + self.text_x;
             unsafe { l.HitTestPoint(at, SEARCH / 2.0, &mut trail, &mut inside, &mut m)? };

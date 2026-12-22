@@ -29,7 +29,7 @@ mod window;
 
 use commands::Cmd;
 use config::{Auto, Config};
-use launcher::{Action, Item, Launcher, Next, Plan};
+use launcher::{Action, Item, Launcher, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -86,6 +86,8 @@ struct App {
     bound: Option<Vec<(u32, u32)>>,
     /// Davon die, die ein anderes Programm schon hat
     busy: Vec<(u32, u32)>,
+    /// Textbaustein, der gerade im Suchfenster entsteht
+    draft: Option<snippets::Draft>,
     settings: Option<Settings>,
     menu: Option<Menu>,
     files: Files,
@@ -109,6 +111,11 @@ thread_local! {
 
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Zeile ohne Besonderheiten
+fn simple(section: &'static str, title: &str, sub: &str, glyph: char, action: Action) -> Item {
+    Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false }
 }
 
 /// Stellt Ergebnisse von Rechner und Umrechner zu den Suchtreffern.
@@ -162,6 +169,17 @@ impl App {
             }
             // Wer weitertippt, will etwas anderes suchen.
             self.leave_sub();
+        }
+        if self.draft.is_some() {
+            // Der Text im Feld ist hier die Eingabe, keine Suche.
+            return self.ui.typed();
+        }
+        if self.ui.texts {
+            let mut items = self.text_page();
+            if !q.trim().is_empty() {
+                items.retain(|i| search::score(&q, &search::normalize(&format!("{} {}", i.title, i.sub))).is_some());
+            }
+            return self.ui.set_items(items, keep);
         }
         if self.ui.auto {
             let mut items = self.plan();
@@ -221,6 +239,176 @@ impl App {
             pinned: self.pins.has(&s.id()),
             action: Action::Snippet(s.text.as_str().into(), s.id()),
         }
+    }
+
+    /// Zeilen der Seite "Textbausteine"
+    fn text_page(&self) -> Vec<Item> {
+        let own = self.texts().map(|s| self.text_item(s));
+        let new = simple("Verwalten", "Neuer Textbaustein", "", '\u{E710}', Action::Texts(Texts::New));
+        let all = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Texts(Texts::Manage));
+        own.chain([new, all]).collect()
+    }
+
+    fn enter_texts(&mut self, forward: bool) -> Result<()> {
+        self.leave_sub();
+        self.ui.texts = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Platz des Textbausteins in den Einstellungen
+    fn find_text(&self, text: &str, id: &str) -> Option<usize> {
+        self.cfg.snippets.iter().position(|s| s.text == text && *s.id() == *id)
+    }
+
+    /// Beginnt mit dem Anlegen oder Aendern.
+    fn start_draft(&mut self, old: Option<snippets::Snippet>) -> Result<()> {
+        if old.is_none() && self.cfg.snippets.len() >= snippets::MAX {
+            self.ui.flash = Some("Mehr als 50 Textbausteine gehen nicht");
+            return self.ui.paint();
+        }
+        self.leave_sub();
+        self.draft = Some(snippets::Draft { new: old.clone().unwrap_or_default(), old, step: 0 });
+        self.show_step(true)
+    }
+
+    fn show_step(&mut self, forward: bool) -> Result<()> {
+        let Some(d) = &self.draft else { return Ok(()) };
+        let row = |title: &str, sub: &str, glyph, t| {
+            let section = ["Schritt 1 von 3: Text", "Schritt 2 von 3: Name", "Schritt 3 von 3: Tasten"][d.step.min(2) as usize];
+            simple(section, title, sub, glyph, Action::Texts(t))
+        };
+        let (hint, input, rows) = match d.step {
+            0 => (
+                "Text eingeben, zum Beispiel deine E-Mail-Adresse",
+                d.new.text.replace('\n', &snippets::BREAK.to_string()),
+                vec![row("Weiter", "Umschalt+Enter macht eine neue Zeile", '\u{E72A}', Texts::Next)],
+            ),
+            1 => (
+                "Name zum Wiederfinden, darf leer bleiben",
+                d.new.name.clone(),
+                vec![row("Weiter", &d.new.preview(), '\u{E72A}', Texts::Next)],
+            ),
+            _ => {
+                let mut rows = Vec::new();
+                if d.new.hotkey != (0, 0) {
+                    rows.push(row("Tasten behalten", &hotkey_name(d.new.hotkey), '\u{E73E}', Texts::Keep));
+                }
+                rows.push(row("Ohne Tasten speichern", "Einfügen geht dann über die Suche", '\u{E74E}', Texts::NoKeys));
+                ("Jetzt Tasten drücken, zum Beispiel Alt+E", String::new(), rows)
+            }
+        };
+        let record = d.step >= 2;
+        self.ui.form = Some(hint);
+        self.ui.edit.lines = d.step == 0;
+        self.ui.edit.set(&input);
+        // Die eigenen Hotkeys freigeben, sonst kommen ihre Tasten hier nicht an.
+        if record {
+            self.release_hotkey();
+        } else if std::mem::take(&mut self.ui.record) {
+            self.hotkey();
+        }
+        self.ui.record = record;
+        self.ui.set_items(rows, false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Uebernimmt, was gerade im Feld steht.
+    fn keep_input(&mut self) {
+        let s = self.ui.edit.string();
+        match &mut self.draft {
+            Some(d) if d.step == 0 => d.new.text = s.replace(snippets::BREAK, "\n"),
+            Some(d) if d.step == 1 => d.new.name = s.trim().into(),
+            _ => {}
+        }
+    }
+
+    fn run_texts(&mut self, t: Texts) -> Result<()> {
+        match t {
+            Texts::New => self.start_draft(None),
+            Texts::Manage => {
+                self.ui.hide(true)?;
+                self.leave_sub();
+                self.open_settings(Some(Tab::Texts));
+                Ok(())
+            }
+            Texts::Next => {
+                self.keep_input();
+                let Some(d) = &mut self.draft else { return Ok(()) };
+                if d.new.text.trim().is_empty() {
+                    self.ui.flash = Some("Bitte erst einen Text eingeben");
+                    return self.ui.paint();
+                }
+                d.step += 1;
+                self.show_step(true)
+            }
+            Texts::Keep => self.finish_draft(None),
+            Texts::NoKeys => self.finish_draft(Some((0, 0))),
+        }
+    }
+
+    /// Prueft aufgenommene Tasten und speichert damit.
+    fn take_keys(&mut self, hk: (u32, u32)) -> Result<()> {
+        const TEST: i32 = 99;
+        let free = || unsafe {
+            let h = Some(self.ui.hwnd);
+            RegisterHotKey(h, TEST, HOT_KEY_MODIFIERS(hk.0) | MOD_NOREPEAT, hk.1).and_then(|_| UnregisterHotKey(h, TEST)).is_ok()
+        };
+        let no = if hk == self.cfg.hotkey {
+            Some("Damit öffnest du Husch. Bitte andere Tasten.")
+        } else if let Some(m) = settings::unfit(hk) {
+            Some(m)
+        } else {
+            (!free()).then_some("Diese Tasten hat schon ein anderes Programm. Bitte andere.")
+        };
+        if no.is_some() {
+            self.ui.flash = no;
+            return self.ui.paint();
+        }
+        self.finish_draft(Some(hk))
+    }
+
+    fn finish_draft(&mut self, keys: Option<(u32, u32)>) -> Result<()> {
+        let Some(snippets::Draft { old, mut new, .. }) = self.draft.take() else { return Ok(()) };
+        new.hotkey = keys.unwrap_or(new.hotkey);
+        self.leave_sub();
+        self.ui.texts = true;
+        self.ui.edit.set("");
+        if let Some(o) = &old
+            && self.pins.has(&o.id())
+        {
+            // Mit neuem Namen bleibt der Baustein angepinnt.
+            let ids: Vec<String> = self.pins.ids().map(|p| if *p == *o.id() { new.id().to_string() } else { p.into() }).collect();
+            self.pins.replace(&ids);
+        }
+        let shown = Action::Snippet(new.text.as_str().into(), new.id());
+        self.change(|c| {
+            for s in c.snippets.iter_mut().filter(|s| new.hotkey != (0, 0) && s.hotkey == new.hotkey && old.as_ref() != Some(*s)) {
+                s.hotkey = (0, 0);
+            }
+            match old.and_then(|o| c.snippets.iter().position(|s| *s == o)) {
+                Some(i) => c.snippets[i] = new,
+                None => c.snippets.push(new),
+            }
+        })?;
+        self.ui.choose(&shown)?;
+        self.ui.slide_page(true)
+    }
+
+    fn drop_text(&mut self, text: &str, id: &str) -> Result<()> {
+        let at = self.find_text(text, id);
+        self.leave_sub();
+        self.ui.texts = true;
+        self.ui.edit.set("");
+        if let Some(i) = at {
+            self.change(|c| {
+                c.snippets.remove(i);
+            })?;
+            self.ui.flash = Some("Gelöscht");
+        }
+        self.search(false)?;
+        self.ui.slide_page(false)
     }
 
     /// Bausteine, die auch einen Text haben
@@ -417,7 +605,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) => return None,
         })
     }
 
@@ -627,16 +815,9 @@ impl App {
     }
 
     /// Fragt nach, bevor etwas passiert. "Abbrechen" ist ausgewaehlt, ein doppeltes Enter schadet also nicht.
-    fn ask(&mut self, s: system::Sys, (question, yes): (&'static str, &'static str)) -> Result<()> {
-        let row = |title: &str, glyph, a| Item {
-            section: "Sicher?",
-            title: title.into(),
-            sub: "".into(),
-            kind: "",
-            glyph,
-            action: Action::Sure(a),
-            pinned: false,
-        };
+    fn ask(&mut self, s: Yes, (question, yes): (&'static str, &'static str)) -> Result<()> {
+        let row = |title: &str, glyph, a| simple("Sicher?", title, "", glyph, Action::Sure(a));
+        self.leave_sub();
         self.ui.ask = Some(question);
         self.ui.edit.set("");
         self.ui.set_items(vec![row("Abbrechen", '\u{E711}', None), row(yes, '\u{E73E}', Some(s))], false)?;
@@ -645,6 +826,13 @@ impl App {
 
     fn leave_sub(&mut self) {
         self.ui.ask = None;
+        self.ui.texts = false;
+        self.ui.form = None;
+        self.ui.edit.lines = false;
+        self.draft = None;
+        if std::mem::take(&mut self.ui.record) {
+            self.hotkey();
+        }
         self.ui.auto = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
@@ -723,7 +911,8 @@ impl App {
             return r;
         }
         self.prev = window::previous();
-        let limit = Duration::from_secs(self.cfg.resume as u64);
+        // Ein halb fertiger Textbaustein soll nicht verloren gehen, wenn man kurz woanders etwas kopiert.
+        let limit = Duration::from_secs(if self.draft.is_some() { 120 } else { self.cfg.resume as u64 });
         let resume = std::mem::take(&mut self.back)
             | self.closed.take().is_some_and(|t| self.ui.sub() && self.ui.ask.is_none() && t.elapsed() < limit);
         if !resume {
@@ -736,7 +925,12 @@ impl App {
         }
         if resume {
             // Der alte Text ist markiert: weitertippen ersetzt ihn, die Treffer stehen noch da.
-            self.ui.edit.select_all();
+            if self.draft.is_none() {
+                self.ui.edit.select_all();
+            }
+            if self.ui.record {
+                self.release_hotkey();
+            }
             if self.ui.files {
                 self.files.open();
                 self.files.refresh();
@@ -759,6 +953,9 @@ impl App {
         if self.ui.sub() && !self.ui.visible {
             self.files.close();
             self.closed.get_or_insert_with(Instant::now);
+            if self.ui.record {
+                self.hotkey();
+            }
         }
     }
 
@@ -775,6 +972,16 @@ impl App {
             return Ok(());
         }
         match n {
+            Next::Leave if self.draft.is_some() => {
+                self.keep_input();
+                match &mut self.draft {
+                    Some(d) if d.step > 0 => {
+                        d.step -= 1;
+                        self.show_step(false)
+                    }
+                    _ => self.enter_texts(false),
+                }
+            }
             Next::Leave => {
                 self.leave_sub();
                 self.search(false)?;
@@ -818,6 +1025,15 @@ impl App {
                 self.usage.add("husch:files");
                 self.enter_files("")
             }
+            Next::Keys(hk) => self.take_keys(hk),
+            Next::Edit | Next::Remove => {
+                let Some(Action::Snippet(text, id)) = self.ui.selected() else { return Ok(()) };
+                if let Next::Edit = n {
+                    let old = self.find_text(&text, &id).map(|i| self.cfg.snippets[i].clone());
+                    return if old.is_some() { self.start_draft(old) } else { Ok(()) };
+                }
+                self.ask(Yes::Drop(text, id), ("Textbaustein löschen?", "Ja, löschen"))
+            }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
@@ -840,13 +1056,24 @@ impl App {
                     self.usage.add("husch:files");
                     return self.enter_files("");
                 }
+                if a == Action::Cmd(Cmd::Texts) {
+                    self.usage.add("husch:texts");
+                    return self.enter_texts(true);
+                }
+                if a == Action::Cmd(Cmd::NewText) {
+                    self.usage.add("husch:new-text");
+                    return self.start_draft(None);
+                }
+                if let Action::Texts(t) = a {
+                    return self.run_texts(t);
+                }
                 if a == Action::Cmd(Cmd::AutoDark) {
                     self.usage.add("husch:auto-dark");
                     return self.enter_auto();
                 }
                 if let Action::Cmd(Cmd::Sys(s)) = a {
                     if let Some(q) = s.question() {
-                        return self.ask(s, q);
+                        return self.ask(Yes::Sys(s), q);
                     }
                     if s.stays() {
                         apps::system(self.out.clone(), s);
@@ -861,11 +1088,16 @@ impl App {
                     };
                     let _ = window::focus(p);
                     self.ui.hide(true)?;
+                    self.leave_sub();
                     snippets::insert(self.out.clone(), text.to_string(), VK_RETURN.0 as u32, Some(p));
                     return Ok(());
                 }
                 if let Action::Sure(s) = a {
-                    let Some(s) = s else { return self.act(Next::Leave) };
+                    let s = match s {
+                        None => return self.act(Next::Leave),
+                        Some(Yes::Drop(text, id)) => return self.drop_text(&text, &id),
+                        Some(Yes::Sys(s)) => s,
+                    };
                     self.ui.hide(true)?;
                     self.leave_sub();
                     return self.run(Cmd::Sys(s));
@@ -900,7 +1132,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::AutoDark => {}
+            Cmd::Files | Cmd::AutoDark | Cmd::Texts | Cmd::NewText => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1204,7 +1436,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = VIRTUAL_KEY(wp.0 as u16);
-            if msg == WM_SYSKEYDOWN && vk != VK_LEFT && vk != VK_RIGHT {
+            // Kombinationen mit Alt zaehlen nur, wenn gerade welche aufgenommen werden.
+            let record = with(|a| a.ui.record) == Some(true) && vk != VK_F4;
+            if msg == WM_SYSKEYDOWN && vk != VK_LEFT && vk != VK_RIGHT && !record {
                 None
             } else {
                 with(|a| a.ui.key(vk).and_then(|n| a.next(n)))
@@ -1280,13 +1514,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, settings, menu, files, closed, back, locating, hold, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1467,6 +1701,7 @@ fn run() -> Result<()> {
             active: None,
             bound: None,
             busy: Vec::new(),
+            draft: None,
             settings: None,
             menu: None,
             files: Files::new(out.clone()),

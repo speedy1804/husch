@@ -20,6 +20,16 @@ pub struct Snippet {
     pub text: String,
 }
 
+/// Textbaustein, der im Suchfenster gerade Schritt fuer Schritt entsteht oder geaendert wird
+#[derive(Default)]
+pub struct Draft {
+    /// Bisheriger Stand, `None` = neu
+    pub old: Option<Snippet>,
+    pub new: Snippet,
+    /// 0 = Text, 1 = Name, 2 = Tasten
+    pub step: u8,
+}
+
 fn escape(s: &str) -> String {
     let mut o = String::new();
     for c in s.chars() {

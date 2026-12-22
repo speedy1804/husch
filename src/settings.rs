@@ -253,6 +253,13 @@ pub fn hotkey_name((m, vk): (u32, u32)) -> String {
     if n > 0 { s + &String::from_utf16_lossy(&buf[..n as usize]) } else { s + &format!("Taste {vk}") }
 }
 
+/// Taste samt gerade gehaltener Umschalttasten
+pub fn pressed_keys(vk: VIRTUAL_KEY) -> (u32, u32) {
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 } as u32;
+    let win = down(VK_LWIN) | down(VK_RWIN);
+    (down(VK_MENU) | down(VK_CONTROL) << 1 | down(VK_SHIFT) << 2 | win << 3, vk.0 as u32)
+}
+
 /// Zeichen, das AltGr (fuer Windows dasselbe wie Strg+Alt) mit dieser Taste schreibt, etwa das Euro-Zeichen.
 fn altgr(shift: bool, vk: u32) -> Option<char> {
     let mut keys = [0u8; 256];
@@ -266,7 +273,7 @@ fn altgr(shift: bool, vk: u32) -> Option<char> {
 }
 
 /// Warum sich eine Kombination nicht als Hotkey fuer einen Textbaustein eignet
-fn unfit((m, vk): (u32, u32)) -> Option<&'static str> {
+pub fn unfit((m, vk): (u32, u32)) -> Option<&'static str> {
     let function = (0x70..=0x87).contains(&vk);
     if m == 2 && !function {
         return Some("Das brauchen andere Programme, etwa zum Kopieren. Nimm Umschalt dazu.");
@@ -1426,8 +1433,7 @@ impl Settings {
                 self.recording = None;
                 return Reply::Changed;
             }
-            let win = down(VK_LWIN) || down(VK_RWIN);
-            let hk = (alt as u32 | (ctrl as u32) << 1 | (shift as u32) << 2 | (win as u32) << 3, vk.0 as u32);
+            let hk = pressed_keys(vk);
             if valid_hotkey(hk) {
                 if let Some(m) = text.and_then(|_| unfit(hk)) {
                     self.message = m;

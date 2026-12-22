@@ -20,7 +20,7 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Seiten der Windows-Einstellungen direkt öffnen, etwa „Bluetooth“, „Bildschirm“ oder „Standardbrowser“
 - Systembefehle: Sperren, Energie sparen, Ruhezustand, Neu starten, Herunterfahren, Abmelden, Papierkorb leeren,
   Lautstärke. Was sich nicht zurücknehmen lässt, fragt vorher nach
-- Textbausteine: eigene Texte wie die E-Mail-Adresse, je mit frei wählbarem Hotkey oder über die Suche eintippen.
+- Textbausteine (anlegen, ändern und löschen im Suchfenster oder in den Einstellungen): eigene Texte wie die E-Mail-Adresse, je mit frei wählbarem Hotkey oder über die Suche eintippen.
   Sie stehen unverschlüsselt in den Einstellungen und im Export, sind also nichts für Passwörter
 - Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
 - Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
