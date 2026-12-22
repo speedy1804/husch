@@ -74,12 +74,14 @@ enum Ctl {
     Here,
     Export,
     Import,
+    /// Seite mit der neuesten Version im Browser oeffnen
+    Latest,
     Wall(bool),
     Clear(bool),
 }
 
 impl Ctl {
-    const COUNT: usize = 23;
+    const COUNT: usize = 24;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -99,6 +101,7 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
+            Ctl::Latest => 23,
         }
     }
 }
@@ -443,6 +446,7 @@ impl Settings {
                 wide(Ctl::Percent, row(2.0), 64.0, 0.0),
                 wide(Ctl::Export, row(3.0), 208.0, 108.0),
                 wide(Ctl::Import, row(3.0), 100.0, 0.0),
+                (Ctl::Latest, rect(r - 208.0, H - 40.0, r, H - 10.0)),
             ],
             Tab::View => {
                 let below = TOP + MODE_H + STEP - ROW;
@@ -613,7 +617,8 @@ impl Settings {
                     row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
                 }
             }
-            c.text(&status, small, rect(M + 2.0, H - 38.0, W - M, H - 12.0), t.text2());
+            let end = if tab == Tab::General { W - M - 232.0 } else { W - M };
+            c.text(&status, small, rect(M + 2.0, H - 38.0, end, H - 12.0), t.text2());
 
             for (k, r) in &ctl {
                 let i = k.index();
@@ -755,6 +760,10 @@ impl Settings {
                     Ctl::Export | Ctl::Import => {
                         button(*r, border);
                         c.text(if *k == Ctl::Export { "Exportieren" } else { "Importieren" }, center, *r, ink);
+                    }
+                    Ctl::Latest => {
+                        button(*r, border);
+                        c.text("Neueste Version ansehen", center, *r, ink);
                     }
                     Ctl::Here => {
                         if sun && expand > 0.0 {
@@ -932,6 +941,10 @@ impl Settings {
                 self.locating = true;
                 self.message = "";
                 Reply::Locate
+            }
+            Ctl::Latest => {
+                crate::apps::show_latest();
+                Reply::None
             }
             Ctl::Export => Reply::Transfer(true),
             Ctl::Import => Reply::Transfer(false),

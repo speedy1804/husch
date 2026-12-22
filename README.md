@@ -28,7 +28,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 
 `Husch-Setup.exe` von der Seite „Releases“ laden und starten. Husch landet nur im eigenen
 Benutzerkonto (`%LOCALAPPDATA%\Programs\Husch`). Zum Aktualisieren einfach die
-neue Setup-Datei starten. Fehlt der Fenster-Helfer (siehe unten), richtet das Setup ihn mit ein und
+neue Setup-Datei starten. In den Einstellungen öffnet „Neueste Version ansehen“ die Download-Seite im
+Browser, Husch selbst prüft nichts. Fehlt der Fenster-Helfer (siehe unten), richtet das Setup ihn mit ein und
 fragt dafür einmal nach Adminrechten. Entfernen geht in Windows unter „Installierte Apps“.
 
 Die Datei ist nicht mit einem gekauften Zertifikat unterschrieben, deshalb warnt Windows beim

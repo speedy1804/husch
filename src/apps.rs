@@ -107,6 +107,11 @@ pub fn worker(args: &[String]) {
                 .is_some_and(|((h, fit), exe)| run_helper(&exe, &format!("{h} {}", fit.arg()))) => {
                 std::process::exit(1);
             }
+        // Tests sollen keinen Browser oeffnen, sie bekommen nur die Adresse.
+        [c] if c == "page" && cfg!(feature = "dry") => {
+            let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, LATEST));
+        }
+        [c] if c == "page" => open(&HSTRING::from(LATEST), None),
         [c, file] if c == "open" => open(&HSTRING::from(file), Path::new(file).parent()),
         [c, file] if c == "reveal" => {
             let _ = reveal(file);
@@ -377,6 +382,13 @@ pub fn switch_theme(out: Out, dark: bool, wallpaper: String) {
 /// Startet ueber die Windows-Shell, genau wie ein Klick im Startmenue.
 pub fn launch(id: &str) {
     hand_over(&["launch", id]);
+}
+
+/// Seite mit der neuesten Version. Husch oeffnet sie nur im Browser und fragt dort nichts selbst ab.
+const LATEST: &str = "https://github.com/speedy1804/husch/releases/latest";
+
+pub fn show_latest() {
+    hand_over(&["page"]);
 }
 
 /// Oeffnet eine Datei mit ihrem Standardprogramm oder zeigt sie im Explorer.
