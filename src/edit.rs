@@ -120,18 +120,21 @@ impl Edit {
     }
 }
 
-/// Legt Text in die Zwischenablage.
-pub fn copy_text(hwnd: HWND, text: &[u16]) {
+/// Legt Text in die Zwischenablage. `false` = ein anderes Programm haelt sie gerade fest.
+pub fn copy_text(hwnd: HWND, text: &[u16]) -> bool {
+    if cfg!(feature = "dry") {
+        return crate::store::save("kopiert.txt", &String::from_utf16_lossy(text));
+    }
     let mut data = text.to_vec();
     data.push(0);
+    let mut done = false;
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
-            return;
+            return false;
         }
         let _ = EmptyClipboard();
         if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, data.len() * 2) {
             let p = GlobalLock(h) as *mut u16;
-            let mut done = false;
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
                 let _ = GlobalUnlock(h);
@@ -143,6 +146,7 @@ pub fn copy_text(hwnd: HWND, text: &[u16]) {
         }
         let _ = CloseClipboard();
     }
+    done
 }
 
 #[cfg(test)]
@@ -177,6 +181,24 @@ mod tests {
                 e.set("");
                 e.paste(h);
                 assert_eq!(e.string(), t);
+                assert_eq!(crate::clips::read(), Some(Some(t.into())));
+            }
+            // Windows meldet jede Aenderung, und Geheimes bleibt draussen.
+            AddClipboardFormatListener(h).unwrap();
+            for (name, secret) in [
+                (w!("ExcludeClipboardContentFromMonitorProcessing"), true),
+                (w!("Clipboard Viewer Ignore"), true),
+                (w!("CanIncludeInClipboardHistory"), true),
+                (w!("Irgendwas"), false),
+            ] {
+                assert!(copy_text(h, &[65]));
+                let mut m = MSG::default();
+                assert!(PeekMessageW(&mut m, Some(h), WM_CLIPBOARDUPDATE, WM_CLIPBOARDUPDATE, PM_REMOVE).as_bool());
+                OpenClipboard(Some(h)).unwrap();
+                let zero = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4).unwrap();
+                SetClipboardData(RegisterClipboardFormatW(name), Some(HANDLE(zero.0))).unwrap();
+                CloseClipboard().unwrap();
+                assert_eq!(crate::clips::read(), Some((!secret).then(|| "A".to_string())));
             }
             let _ = DestroyWindow(h);
             assert!(SetProcessWindowStation(old) != 0);

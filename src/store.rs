@@ -17,7 +17,11 @@ pub fn load(name: &str) -> String {
 
 /// Erst daneben schreiben, dann austauschen: bei Stromausfall bleibt die alte Datei heil.
 pub fn save(name: &str, text: &str) -> bool {
+    save_bytes(name, text.as_bytes())
+}
+
+pub fn save_bytes(name: &str, data: &[u8]) -> bool {
     let Some(p) = path(name) else { return false };
     let tmp = p.with_extension("tmp");
-    fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, &p)).is_ok()
+    fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, &p)).is_ok()
 }

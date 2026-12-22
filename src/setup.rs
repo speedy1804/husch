@@ -30,7 +30,7 @@ const HELPER_INFO: &str = "Der Helfer liegt in „Programme\\Husch“ und kann n
     Damit Windows ihm das erlaubt, erstellt das Setup ein Zertifikat, das nur auf diesem PC als vertrauenswürdig gilt, und \
     unterschreibt ihn damit. Der geheime Schlüssel dazu wird sofort gelöscht.";
 /// Alles, was Husch unter %APPDATA%\Husch anlegt
-const DATA: [&str; 6] = ["settings.ini", "pins.txt", "usage.txt", "files.new", "files.idx", "vor-import.ini"];
+const DATA: [&str; 7] = ["settings.ini", "pins.txt", "usage.txt", "files.new", "files.idx", "vor-import.ini", "clips.dat"];
 
 /// Kuemmert sich der Start um Installieren oder Entfernen? Dann laeuft Husch selbst nicht los.
 pub fn handled(args: &[String]) -> bool {

@@ -99,10 +99,10 @@ fn key(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-/// Alle Eingaben fuer einen Text. `held`: Umschalttasten, die noch gedrueckt sind.
-fn inputs(text: &str, held: &[VIRTUAL_KEY]) -> Vec<INPUT> {
-    const DOWN: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
-    let none = VIRTUAL_KEY(0);
+const DOWN: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0);
+
+/// Laesst Umschalttasten los, die noch gedrueckt sind.
+fn release(held: &[VIRTUAL_KEY]) -> Vec<INPUT> {
     let mut v = Vec::new();
     if !held.is_empty() {
         // Eine Taste ohne Bedeutung dazwischen, sonst oeffnet Alt die Menueleiste und Win das Startmenue.
@@ -113,6 +113,22 @@ fn inputs(text: &str, held: &[VIRTUAL_KEY]) -> Vec<INPUT> {
             v.push(key(*k, 0, if ext { KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY } else { KEYEVENTF_KEYUP }));
         }
     }
+    v
+}
+
+/// Alle Eingaben fuer einen Text, ohne Text Strg+V
+fn inputs(text: Option<&str>, held: &[VIRTUAL_KEY]) -> Vec<INPUT> {
+    let none = VIRTUAL_KEY(0);
+    let mut v = release(held);
+    let Some(text) = text else {
+        v.extend([
+            key(VK_CONTROL, 0x1D, DOWN),
+            key(VK_V, 0x2F, DOWN),
+            key(VK_V, 0x2F, KEYEVENTF_KEYUP),
+            key(VK_CONTROL, 0x1D, KEYEVENTF_KEYUP),
+        ]);
+        return v;
+    };
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             // Umschalt+Enter: in Chats eine neue Zeile, statt die Nachricht abzuschicken
@@ -130,7 +146,7 @@ fn inputs(text: &str, held: &[VIRTUAL_KEY]) -> Vec<INPUT> {
     v
 }
 
-fn send(text: &str) -> bool {
+fn send(text: Option<&str>) -> bool {
     let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) < 0 };
     let mut held = vec![VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN];
     held.retain(|k| down(*k));
@@ -138,8 +154,8 @@ fn send(text: &str) -> bool {
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) as usize == all.len() }
 }
 
-/// Tippt den Text ein, sobald die Taste `vk` los ist. `target`: vorher muss dieses Fenster vorne sein.
-pub fn insert(out: Out, text: String, vk: u32, target: Option<HWND>) {
+/// Tippt den Text ein, sobald die Taste `vk` los ist; ohne Text fuegt es die Zwischenablage ein. `target`: vorher muss dieses Fenster vorne sein.
+pub fn insert(out: Out, text: Option<String>, vk: u32, target: Option<HWND>) {
     let target = target.map(|h| h.0 as isize);
     thread::spawn(move || {
         let wait = |ready: &dyn Fn() -> bool| {
@@ -155,10 +171,10 @@ pub fn insert(out: Out, text: String, vk: u32, target: Option<HWND>) {
         let ok = wait(&|| unsafe { GetAsyncKeyState(vk as i32) >= 0 })
             && target.is_none_or(|t| wait(&|| unsafe { GetForegroundWindow().0 as isize == t }));
         if cfg!(feature = "dry") {
-            let _ = crate::store::path("getippt.txt").map(|p| std::fs::write(p, &text));
+            let _ = crate::store::path("getippt.txt").map(|p| std::fs::write(p, text.as_deref().unwrap_or("Strg+V")));
             return;
         }
-        if !ok || !send(&text) {
+        if !ok || !send(text.as_deref()) {
             out.send(Event::InsertFailed);
         }
     });
@@ -184,11 +200,13 @@ mod tests {
     #[test]
     fn input_order() {
         let get = |i: &INPUT| unsafe { (i.Anonymous.ki.wVk, i.Anonymous.ki.wScan, i.Anonymous.ki.dwFlags) };
-        let v = inputs("a\n😀", &[VK_LMENU]);
+        let v = inputs(Some("a\n😀"), &[VK_LMENU]);
         assert_eq!(v.len(), 2 + 1 + 2 + 4 + 4);
         assert_eq!(get(&v[2]), (VK_LMENU, 0, KEYEVENTF_KEYUP));
         assert_eq!(get(&v[3]), (VIRTUAL_KEY(0), 97, KEYEVENTF_UNICODE));
         assert_eq!(get(&v[6]).0, VK_RETURN);
+        let v: Vec<_> = inputs(None, &[]).iter().map(|i| (get(i).0, get(i).2 == KEYEVENTF_KEYUP)).collect();
+        assert_eq!(v, [(VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true)]);
     }
     /// Tippt wirklich, in ein eigenes kleines Fenster. Nur von Hand starten.
     #[test]
@@ -218,7 +236,7 @@ mod tests {
             pump();
             let long = "max.muster+test@example.com äöüß€ 😀 ".repeat(8);
             let text = format!("{long}\nZeile 2");
-            assert!(send(&text));
+            assert!(send(Some(&text)));
             pump();
             let mut buf = [0u16; 2000];
             let n = GetWindowTextW(h, &mut buf) as usize;

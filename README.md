@@ -22,6 +22,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
   Lautstärke. Was sich nicht zurücknehmen lässt, fragt vorher nach
 - Textbausteine (anlegen, ändern und löschen im Suchfenster oder in den Einstellungen): eigene Texte wie die E-Mail-Adresse, je mit frei wählbarem Hotkey oder über die Suche eintippen.
   Sie stehen unverschlüsselt in den Einstellungen und im Export, sind also nichts für Passwörter
+- Zwischenablage-Verlauf: kopierten Text wiederfinden und einfügen, auf Wunsch mit eigenem Hotkey. Nur Text bis
+  100 KB, höchstens 200 Einträge, Aufbewahrung 0 bis 90 Tage, abschaltbar
 - Taschenrechner im Suchfeld: `+ - * /`, `//`, `%` oder `mod`, `^`, `wurzel()`, Klammern, Prozent
 - Umrechner, etwa `10 cm in Zoll` oder `20 °C in F` (keine Währungen, dafür wäre Internet nötig)
 - Dateisuche mit `'` und Leertaste (Kürzel änderbar): findet Dateien und Ordner aller festen Laufwerke in Millisekunden
@@ -69,6 +71,9 @@ geheimer Schlüssel sofort gelöscht wird. `-Entfernen` macht beides rückgängi
   Microsoft fragen kann) und speichert ihn nur auf diesem PC, auf rund 10 km gerundet
 - kein Keyboard-Hook, Hotkeys nur über `RegisterHotKey`
 - Textbausteine schickt Husch als Tastatureingabe an das aktive Fenster, mitgelesen wird dabei nichts
+- der Zwischenablage-Verlauf liegt mit DPAPI verschlüsselt in `%APPDATA%\Husch\clips.dat`, lesbar nur für das eigene
+  Windows-Konto, und kommt nicht in den Export. Was Programme als geheim markieren (etwa Passwort-Manager), merkt
+  sich Husch nicht. Programme ohne diese Markierung kann es nicht erkennen
 - direkte Abhängigkeiten nur von Microsoft: `windows` (Zugriff auf Windows) und
   `windows-numerics` (Punkt- und Matrixtypen, von `windows` ohnehin mitgebracht)
 - App-Liste, Symbole und Starts laufen in einem kurzlebigen Hilfsprozess

@@ -12,6 +12,8 @@ pub enum Cmd {
     /// Seite mit allen Textbausteinen
     Texts,
     NewText,
+    /// Seite mit dem Zwischenablage-Verlauf
+    Clips,
     Settings,
     Export,
     Import,
@@ -80,6 +82,14 @@ pub const ALL: &[Command] = &[
         names: &["Search Files", "File Search", "Dateisuche"],
         words: "ordner find explorer folder",
         glyph: '\u{EC50}',
+    },
+    Command {
+        cmd: Cmd::Clips,
+        id: "husch:clips",
+        title: "Zwischenablage-Verlauf",
+        names: &["Clipboard History", "Zwischenablage", "Verlauf der Zwischenablage"],
+        words: "kopiert kopieren einfügen copy paste clipboard",
+        glyph: '\u{F0E3}',
     },
     Command {
         cmd: Cmd::Texts,
@@ -255,6 +265,9 @@ mod tests {
             ("snippets", Cmd::Texts),
             ("neuer text", Cmd::NewText),
             ("create snippet", Cmd::NewText),
+            ("zwischenablage", Cmd::Clips),
+            ("clipboard", Cmd::Clips),
+            ("verlauf", Cmd::Clips),
             ("sperren", Cmd::Sys(Sys::Lock)),
             ("lock", Cmd::Sys(Sys::Lock)),
             ("sleep", Cmd::Sys(Sys::Sleep)),

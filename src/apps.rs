@@ -43,6 +43,8 @@ pub enum Event {
     SystemFailed,
     /// Ein Textbaustein liess sich nicht einfuegen.
     InsertFailed,
+    /// Etwas wurde kopiert.
+    Clip(String),
     /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)

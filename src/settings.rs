@@ -3,7 +3,7 @@
 use crate::{
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, format_time, parse_coord, parse_resume, parse_time, valid_hotkey, valid_key},
+    config::{Auto, Config, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -51,14 +51,16 @@ pub enum Tab {
     Files,
     Design,
     Texts,
+    Clips,
 }
 
-const TABS: [(Tab, char, &str); 5] = [
+const TABS: [(Tab, char, &str); 6] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
     (Tab::Design, '\u{E793}', "Dark Mode"),
     (Tab::Texts, '\u{E8D2}', "Textbausteine"),
+    (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -92,10 +94,15 @@ enum Ctl {
     Key(u8),
     Drop(u8),
     New,
+    /// Zwischenablage-Verlauf
+    ClipsOn,
+    ClipKey,
+    ClipDays,
+    Wipe,
 }
 
 impl Ctl {
-    const COUNT: usize = 50;
+    const COUNT: usize = 55;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -115,17 +122,21 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
-            Ctl::Latest => 24,
+            Ctl::Latest => 50,
             Ctl::Name(r) => 25 + r as usize * 4,
             Ctl::Text(r) => 26 + r as usize * 4,
             Ctl::Key(r) => 27 + r as usize * 4,
             Ctl::Drop(r) => 28 + r as usize * 4,
             Ctl::New => 49,
+            Ctl::ClipsOn => 51,
+            Ctl::ClipKey => 52,
+            Ctl::ClipDays => 53,
+            Ctl::Wipe => 54,
         }
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_))
+        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_))
     }
 
     /// Zeile der Textbausteine
@@ -165,6 +176,8 @@ pub enum Reply {
     Locate,
     /// Einstellungen in eine Datei schreiben (`true`) oder daraus lesen
     Transfer(bool),
+    /// Zwischenablage-Verlauf loeschen
+    Wipe,
     Close,
 }
 
@@ -197,6 +210,9 @@ pub struct Settings {
     percent: Edit,
     file_key: Edit,
     resume: Edit,
+    days: Edit,
+    /// Seit wann "Verlauf löschen" auf die Bestaetigung wartet
+    sure: Option<Instant>,
     a: Edit,
     b: Edit,
     /// Name und Text je Textbaustein, in der Reihenfolge von `cfg.snippets`
@@ -225,6 +241,7 @@ pub struct Settings {
     a_mode: Anim,
     a_fav: Anim,
     a_now: Anim,
+    a_clips: Anim,
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
@@ -339,6 +356,7 @@ impl Settings {
                     a_switch: Anim::new(on as i32 as f32),
                     a_mode: Anim::new(cfg.compact as i32 as f32),
                     a_fav: Anim::new(cfg.favorites as i32 as f32),
+                    a_clips: Anim::new(cfg.clips as i32 as f32),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
@@ -372,6 +390,8 @@ impl Settings {
                     percent: Edit::default(),
                     file_key: Edit::default(),
                     resume: Edit::default(),
+                    days: Edit::default(),
+                    sure: None,
                     a: Edit::default(),
                     b: Edit::default(),
                 };
@@ -446,6 +466,7 @@ impl Settings {
         self.percent.set(&self.cfg.percent.to_string());
         self.file_key.set(&self.cfg.file_key);
         self.resume.set(&self.cfg.resume.to_string());
+        self.days.set(&self.cfg.clip_days.to_string());
         let deg = |v: Option<f64>| v.map(|v| v.to_string().replace('.', ",")).unwrap_or_default();
         let (a, b) = match self.shown {
             Auto::Sun => (deg(self.cfg.lat), deg(self.cfg.lon)),
@@ -468,6 +489,7 @@ impl Settings {
             Ctl::Percent => Some(&mut self.percent),
             Ctl::FileKey => Some(&mut self.file_key),
             Ctl::Resume => Some(&mut self.resume),
+            Ctl::ClipDays => Some(&mut self.days),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
             Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
@@ -482,6 +504,7 @@ impl Settings {
         match c {
             Ctl::Percent => self.percent.string().trim().parse().is_ok_and(|p: i32| (50..=100).contains(&p)),
             Ctl::Resume => parse_resume(&self.resume.string()).is_some(),
+            Ctl::ClipDays => parse_days(&self.days.string()).is_some(),
             Ctl::FileKey => valid_key(self.file_key.string().trim()),
             Ctl::FieldA => ok(&self.a, 90.0),
             Ctl::FieldB => ok(&self.b, 180.0),
@@ -496,6 +519,7 @@ impl Settings {
             self.cfg.percent = self.percent.string().trim().parse().unwrap_or(old.percent);
         }
         self.cfg.resume = parse_resume(&self.resume.string()).unwrap_or(old.resume);
+        self.cfg.clip_days = parse_days(&self.days.string()).unwrap_or(old.clip_days);
         if self.valid(Ctl::FileKey) {
             self.cfg.file_key = self.file_key.string().trim().into();
         }
@@ -649,6 +673,12 @@ impl Settings {
                 v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
                 v
             }
+            Tab::Clips => vec![
+                switch(Ctl::ClipsOn, row(0.0)),
+                wide(Ctl::ClipKey, row(1.0), 208.0, 0.0),
+                wide(Ctl::ClipDays, row(2.0), 64.0, 0.0),
+                wide(Ctl::Wipe, row(3.0), 208.0, 0.0),
+            ],
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0))],
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
@@ -677,10 +707,18 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View | Tab::Files => return String::new(),
+            Tab::Clips => {
+                return match self.recording {
+                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
+                    None if self.busy.contains(&self.cfg.clip_key) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
+                    None => "Nur Text, verschlüsselt auf diesem PC. Als geheim markierte Passwörter werden nicht gemerkt.",
+                }
+                .into();
+            }
             Tab::Texts => {
                 return match self.recording {
                     Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
-                    None if !self.busy.is_empty() => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
+                    None if self.cfg.snippets.iter().any(|s| self.busy.contains(&s.hotkey)) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
                     None => "Umschalt+Enter macht eine neue Zeile. Bitte keine Passwörter speichern.",
                 }
                 .into();
@@ -701,7 +739,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -716,7 +754,7 @@ impl Settings {
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let status = self.status();
         let ok = |c| self.valid(c);
-        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume)];
+        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
         let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
         // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
@@ -726,7 +764,8 @@ impl Settings {
         let on_accent = if t.dark { rgba(0, 1.0) } else { rgba(0xFFFFFF, 1.0) };
         let (focus, ring, rec) = (self.focus, self.ring, self.recording);
         let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
-        let (mode, favorites, now) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get());
+        let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
+        let sure = self.sure.is_some();
         let key = &self.cfg.file_key;
         let now_note = if !self.cfg.file_now {
             format!("Aus: erst nach {key} und Leertaste")
@@ -739,7 +778,7 @@ impl Settings {
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
         let (body, small, center, note) = (&self.body, &self.small, &self.center, &self.note);
         let (label, icon) = (&self.label, &self.icon);
-        let (ep, ea, eb, ek, er) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume);
+        let (ep, ea, eb, ek, er, ed) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume, &self.days);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
         let here_text = if self.locating { "Suche …" } else { "Standort holen" };
@@ -801,6 +840,12 @@ impl Settings {
                     row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
                     row(nth(1.0), "Dateisuche sofort öffnen", &now_note);
                 }
+                Tab::Clips => {
+                    row(nth(0.0), "Kopiertes merken", "Öffnen: „Zwischenablage“ ins Suchfeld tippen");
+                    row(nth(1.0), "Verlauf direkt öffnen", "Eigene Tastenkombination, zum Beispiel Alt+V");
+                    row(nth(2.0), "Aufbewahren", "In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird");
+                    row(nth(3.0), "Verlauf löschen", "Entfernt sofort alles, was Husch sich gemerkt hat");
+                }
                 Tab::Texts if texts.is_empty() => {
                     row(TOP, "Noch keine Textbausteine", "Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt");
                 }
@@ -855,8 +900,11 @@ impl Settings {
                         let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
                         c.text(&n, center, *r, ink);
                     }
-                    Ctl::Key(n) => {
-                        let hk = cfg.snippets.get(from + *n as usize).map_or((0, 0), |s| s.hotkey);
+                    Ctl::Key(_) | Ctl::ClipKey => {
+                        let hk = match k {
+                            Ctl::Key(n) => cfg.snippets.get(from + *n as usize).map_or((0, 0), |s| s.hotkey),
+                            _ => cfg.clip_key,
+                        };
                         let rec = rec == Some(*k);
                         button(*r, if rec { t.accent } else if busy.contains(&hk) { rgba(0xE5484D, 1.0) } else { border });
                         let s = if rec {
@@ -905,11 +953,16 @@ impl Settings {
                         c.fill(pill, 4.0, D2D1_COLOR_F { a: hl.a * on.max(0.4 * hov[i]), ..hl });
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
                     }
-                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow => {
+                    Ctl::Wipe => {
+                        button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
+                        c.text(if sure { "Wirklich alles löschen?" } else { "Verlauf löschen" }, center, *r, ink);
+                    }
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn => {
                         let own = *k == Ctl::Favorites;
                         let switch = match k {
                             Ctl::Favorites => favorites,
                             Ctl::FileNow => now,
+                            Ctl::ClipsOn => clips,
                             _ => switch,
                         };
                         c.alpha.set(if own { 0.4 + 0.6 * mode } else { 1.0 });
@@ -951,12 +1004,13 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) => {
+                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::Resume => (er, valid[4]),
+                            Ctl::ClipDays => (ed, valid[5]),
                             Ctl::Name(n) => (&texts[from + *n as usize].0, true),
                             Ctl::Text(n) => (&texts[from + *n as usize].1, true),
                             Ctl::FieldA => (ea, valid[1]),
@@ -1104,6 +1158,7 @@ impl Settings {
         self.a_mode.go(self.cfg.compact as i32 as f32, n);
         self.a_fav.go(self.cfg.favorites as i32 as f32, n);
         self.a_now.go(self.cfg.file_now as i32 as f32, n);
+        self.a_clips.go(self.cfg.clips as i32 as f32, n);
         if self.cfg.auto != was {
             self.show_auto(was);
         }
@@ -1136,6 +1191,7 @@ impl Settings {
             return Reply::None;
         }
         let r = self.move_focus(Some(Ctl::Tab(t)));
+        self.sure = None;
         self.fill_fields();
         if let Some(o) = self.hover.take_if(|h| !matches!(h, Ctl::Tab(_))) {
             self.a_hover[o.index()] = Anim::new(0.0);
@@ -1155,7 +1211,7 @@ impl Settings {
                 self.recording = Some(c);
                 Reply::Record
             }
-            Ctl::Key(_) => {
+            Ctl::Key(_) | Ctl::ClipKey => {
                 self.commit();
                 self.recording = Some(c);
                 Reply::Record
@@ -1181,6 +1237,27 @@ impl Settings {
                 let n = self.secs(NORMAL);
                 self.a_now.go(self.cfg.file_now as i32 as f32, n);
                 Reply::Changed
+            }
+            Ctl::ClipsOn => {
+                self.commit();
+                self.cfg.clips ^= true;
+                let n = self.secs(NORMAL);
+                self.a_clips.go(self.cfg.clips as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Wipe => {
+                // Ein Doppelklick soll nicht schon als Bestaetigung zaehlen.
+                let wait = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+                match self.sure {
+                    None => self.sure = Some(Instant::now()),
+                    Some(t) if t.elapsed() > wait => {
+                        self.sure = None;
+                        self.message = "Verlauf gelöscht.";
+                        return Reply::Wipe;
+                    }
+                    _ => {}
+                }
+                Reply::None
             }
             Ctl::Favorites => {
                 self.cfg.favorites ^= true;
@@ -1278,6 +1355,7 @@ impl Settings {
             Ctl::Percent => &self.percent,
             Ctl::FileKey => &self.file_key,
             Ctl::Resume => &self.resume,
+            Ctl::ClipDays => &self.days,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
             Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
@@ -1319,6 +1397,9 @@ impl Settings {
         self.message = "";
         let was = self.recording.take().is_some();
         let hit = self.at(x, y).map(|h| h.0);
+        if hit != Some(Ctl::Wipe) {
+            self.sure = None;
+        }
         self.mouse(Some((x, y)));
         let caret = hit.and_then(|c| self.caret_at(c, x));
         let moved = if hit != self.focus { self.move_focus(hit) } else { Reply::None };
@@ -1402,21 +1483,23 @@ impl Settings {
         }
     }
 
-    /// Beendet die Aufnahme. `text`: Nummer des Textbausteins, sonst gilt sie fuer das Suchfenster.
-    fn set_keys(&mut self, text: Option<usize>, hk: (u32, u32)) {
+    /// Beendet die Aufnahme und gibt `to` die neuen Tasten.
+    fn set_keys(&mut self, to: Ctl, hk: (u32, u32)) {
         self.recording = None;
         self.message = "";
-        match text {
-            None => self.cfg.hotkey = hk,
-            Some(i) => {
-                // Zweimal dieselben Tasten gehen nicht, die neue Zuordnung gewinnt.
-                for s in self.cfg.snippets.iter_mut().filter(|s| hk != (0, 0) && s.hotkey == hk) {
-                    s.hotkey = (0, 0);
-                }
-                if let Some(s) = self.cfg.snippets.get_mut(i) {
+        if to == Ctl::Hotkey {
+            self.cfg.hotkey = hk;
+            return;
+        }
+        self.cfg.free(hk);
+        match to {
+            Ctl::ClipKey => self.cfg.clip_key = hk,
+            Ctl::Key(r) => {
+                if let Some(s) = self.cfg.snippets.get_mut(self.first + r as usize) {
                     s.hotkey = hk;
                 }
             }
+            _ => {}
         }
     }
 
@@ -1424,10 +1507,7 @@ impl Settings {
         let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
         let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
         if let Some(to) = self.recording {
-            let text = match to {
-                Ctl::Key(r) => Some(self.first + r as usize),
-                _ => None,
-            };
+            let own = to != Ctl::Hotkey;
             if vk == VK_ESCAPE {
                 self.message = "";
                 self.recording = None;
@@ -1435,21 +1515,24 @@ impl Settings {
             }
             let hk = pressed_keys(vk);
             if valid_hotkey(hk) {
-                if let Some(m) = text.and_then(|_| unfit(hk)) {
+                if let Some(m) = unfit(hk).filter(|_| own) {
                     self.message = m;
                     return Reply::None;
                 }
-                self.set_keys(text, hk);
+                self.set_keys(to, hk);
                 return Reply::Changed;
             }
-            if let (VK_DELETE | VK_BACK, Some(_)) = (vk, text) {
-                self.set_keys(text, (0, 0));
+            if own && matches!(vk, VK_DELETE | VK_BACK) {
+                self.set_keys(to, (0, 0));
                 return Reply::Changed;
             }
             return Reply::None;
         }
         self.ring = true;
         self.message = "";
+        if !matches!(vk, VK_RETURN | VK_SPACE) {
+            self.sure = None;
+        }
         self.blink();
         let hwnd = self.hwnd;
         let cmd = ctrl && !alt;
@@ -1547,7 +1630,7 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts];
+        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips];
         let mut seen: Vec<usize> = all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).map(|c| c.0.index()).collect();
         let n = seen.len();
         seen.sort();

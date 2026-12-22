@@ -5,6 +5,7 @@ mod anim;
 mod apps;
 mod autostart;
 mod calc;
+mod clips;
 mod commands;
 mod config;
 mod edit;
@@ -27,9 +28,10 @@ mod units;
 mod tray;
 mod window;
 
+use clips::Clips;
 use commands::Cmd;
 use config::{Auto, Config};
-use launcher::{Action, Item, Launcher, Next, Plan, Texts, Yes};
+use launcher::{Action, Item, Launcher, Log, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -45,7 +47,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Dwm::DwmFlush,
-        System::{Com::*, LibraryLoader::*, Threading::CreateMutexW},
+        System::{Com::*, DataExchange::*, LibraryLoader::*, Threading::CreateMutexW},
         UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -63,9 +65,13 @@ const M_MENU: u32 = WM_APP + 8;
 const M_MENU_CLOSE: u32 = WM_APP + 9;
 const T_SCHEDULE: usize = 10;
 const T_INDEX: usize = 11;
+/// Kopiertes holen und speichern, beides kurz verzoegert
+const T_CLIP: usize = 12;
+const T_CLIP_SAVE: usize = 13;
 const HK_OPEN: i32 = 1;
-/// Ab hier die Hotkeys der Textbausteine, in deren Reihenfolge
-const HK_TEXT: i32 = 100;
+/// Zwischenablage-Verlauf, danach die Textbausteine in ihrer Reihenfolge
+const HK_CLIPS: i32 = 100;
+const HK_TEXT: i32 = HK_CLIPS + 1;
 
 struct App {
     ui: Launcher,
@@ -82,12 +88,15 @@ struct App {
     cfg: Config,
     /// Gerade registrierter Hotkey; weicht ab, wenn der gewuenschte belegt ist.
     active: Option<(u32, u32)>,
-    /// Angemeldete Hotkeys der Textbausteine, `None` = gerade freigegeben
+    /// Angemeldete Hotkeys ab `HK_CLIPS`, `None` = gerade freigegeben
     bound: Option<Vec<(u32, u32)>>,
     /// Davon die, die ein anderes Programm schon hat
     busy: Vec<(u32, u32)>,
     /// Textbaustein, der gerade im Suchfenster entsteht
     draft: Option<snippets::Draft>,
+    clips: Clips,
+    /// Windows meldet uns gerade, wenn etwas kopiert wird.
+    listening: bool,
     settings: Option<Settings>,
     menu: Option<Menu>,
     files: Files,
@@ -181,6 +190,10 @@ impl App {
             }
             return self.ui.set_items(items, keep);
         }
+        if self.ui.clips {
+            let items = self.clip_page(&q);
+            return self.ui.set_items(items, keep);
+        }
         if self.ui.auto {
             let mut items = self.plan();
             if !q.trim().is_empty() {
@@ -218,6 +231,8 @@ impl App {
                 Auto::Sun => "Sonnenauf- und -untergang",
             }
             .into(),
+            Cmd::Clips if !self.cfg.clips => "Aus".into(),
+            Cmd::Clips if self.cfg.clip_key != (0, 0) => hotkey_name(self.cfg.clip_key),
             _ => String::new(),
         };
         Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
@@ -255,6 +270,98 @@ impl App {
         self.ui.edit.set("");
         self.search(false)?;
         self.ui.slide_page(forward)
+    }
+
+    /// Zeilen der Seite "Zwischenablage-Verlauf"
+    fn clip_page(&self, q: &str) -> Vec<Item> {
+        let words: Vec<String> = index::lower(q).split_whitespace().map(String::from).collect();
+        let now = schedule::now();
+        let own = self.clips.iter().filter(|c| words.is_empty() || c.has(&words)).map(|c| {
+            let glyph = if c.is_link() { '\u{E71B}' } else { '\u{E8C8}' };
+            let row = simple("Zuletzt kopiert", &c.title(), &c.note(now), glyph, Action::Clip(c.id));
+            Item { kind: if c.is_link() { "Link" } else { "Text" }, ..row }
+        });
+        let row = |title, sub, glyph, l| simple("Verwalten", title, sub, glyph, Action::Log(l));
+        let mut more = vec![if self.cfg.clips {
+            row("Verlauf ausschalten", "Danach wird nichts Neues mehr gemerkt", '\u{E769}', Log::Switch)
+        } else {
+            row("Verlauf einschalten", "Zurzeit wird nichts Neues gemerkt", '\u{E768}', Log::Switch)
+        }];
+        if self.clips.iter().next().is_some() {
+            more.push(row("Ganzen Verlauf löschen", "", '\u{E74D}', Log::Wipe));
+        }
+        more.push(row("In den Einstellungen verwalten", "Tasten und Dauer", '\u{E713}', Log::Manage));
+        more.retain(|i| words.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        own.chain(more).collect()
+    }
+
+    fn enter_clips(&mut self, forward: bool) -> Result<()> {
+        self.leave_sub();
+        self.ui.clips = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Eigener Hotkey: oeffnet Husch gleich mit dem Verlauf, noch einmal schliesst es.
+    fn open_clips(&mut self) -> Result<()> {
+        if self.ui.visible {
+            return if self.ui.clips { self.open() } else { self.enter_clips(true) };
+        }
+        self.leave_sub();
+        self.ui.clips = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.back = true;
+        self.open()
+    }
+
+    fn use_clip(&mut self, id: u64, paste: bool) -> Result<()> {
+        let Some(text) = self.clips.get(id) else { return Ok(()) };
+        let no = if paste && self.prev.is_none() {
+            Some("Es ist kein Fenster offen, in das der Text kann")
+        } else {
+            (!edit::copy_text(self.ui.hwnd, &text.encode_utf16().collect::<Vec<_>>()))
+                .then_some("Die Zwischenablage ist gerade belegt, bitte noch einmal")
+        };
+        if no.is_some() {
+            self.ui.flash = no;
+            return self.ui.paint();
+        }
+        if let Some(p) = self.prev {
+            let _ = window::focus(p);
+        }
+        self.ui.hide(paste)?;
+        self.leave_sub();
+        if paste {
+            snippets::insert(self.out.clone(), None, VK_RETURN.0 as u32, self.prev);
+        }
+        Ok(())
+    }
+
+    fn run_log(&mut self, l: Log) -> Result<()> {
+        match l {
+            Log::Switch => self.change(|c| c.clips ^= true),
+            Log::Wipe => self.ask(Yes::Wipe, ("Ganzen Verlauf löschen?", "Ja, alles löschen")),
+            Log::Manage => {
+                self.ui.hide(true)?;
+                self.leave_sub();
+                self.open_settings(Some(Tab::Clips));
+                Ok(())
+            }
+        }
+    }
+
+    /// Bringt Aufbewahrung und Meldungen von Windows auf den Stand der Einstellungen.
+    fn listen(&mut self) {
+        self.clips.keep(self.cfg.clip_days, schedule::now());
+        if self.cfg.clips != self.listening && !cfg!(feature = "dry") {
+            let h = self.ui.hwnd;
+            let r = unsafe { if self.cfg.clips { AddClipboardFormatListener(h) } else { RemoveClipboardFormatListener(h) } };
+            if r.is_ok() {
+                self.listening = self.cfg.clips;
+            }
+        }
     }
 
     /// Platz des Textbausteins in den Einstellungen
@@ -384,10 +491,9 @@ impl App {
         }
         let shown = Action::Snippet(new.text.as_str().into(), new.id());
         self.change(|c| {
-            for s in c.snippets.iter_mut().filter(|s| new.hotkey != (0, 0) && s.hotkey == new.hotkey && old.as_ref() != Some(*s)) {
-                s.hotkey = (0, 0);
-            }
-            match old.and_then(|o| c.snippets.iter().position(|s| *s == o)) {
+            let at = old.and_then(|o| c.snippets.iter().position(|s| *s == o));
+            c.free(new.hotkey);
+            match at {
                 Some(i) => c.snippets[i] = new,
                 None => c.snippets.push(new),
             }
@@ -416,15 +522,16 @@ impl App {
         self.cfg.snippets.iter().filter(|s| !s.text.is_empty())
     }
 
-    /// Meldet die Hotkeys der Textbausteine an, wenn sich daran etwas geaendert hat.
+    /// Meldet die eigenen Hotkeys an, wenn sich daran etwas geaendert hat.
     fn bind(&mut self) {
         let key = |s: &snippets::Snippet| if s.text.is_empty() { (0, 0) } else { s.hotkey };
-        let want: Vec<_> = self.cfg.snippets.iter().map(key).collect();
+        self.listen();
+        let want: Vec<_> = std::iter::once(self.cfg.clip_key).chain(self.cfg.snippets.iter().map(key)).collect();
         if self.bound.as_ref() != Some(&want) {
             self.unbind();
             let reg = |(i, h): (usize, &(u32, u32))| unsafe {
                 let mods = HOT_KEY_MODIFIERS(h.0) | MOD_NOREPEAT;
-                (*h != (0, 0) && RegisterHotKey(Some(self.ui.hwnd), HK_TEXT + i as i32, mods, h.1).is_err()).then_some(*h)
+                (*h != (0, 0) && RegisterHotKey(Some(self.ui.hwnd), HK_CLIPS + i as i32, mods, h.1).is_err()).then_some(*h)
             };
             self.busy = want.iter().enumerate().filter_map(reg).collect();
             self.bound = Some(want);
@@ -437,14 +544,14 @@ impl App {
     fn unbind(&mut self) {
         for i in 0..self.bound.take().map_or(0, |b| b.len()) {
             unsafe {
-                let _ = UnregisterHotKey(Some(self.ui.hwnd), HK_TEXT + i as i32);
+                let _ = UnregisterHotKey(Some(self.ui.hwnd), HK_CLIPS + i as i32);
             }
         }
     }
 
     fn insert_by_hotkey(&mut self, i: i32) {
         if let Some(s) = usize::try_from(i).ok().and_then(|i| self.cfg.snippets.get(i)) {
-            snippets::insert(self.out.clone(), s.text.clone(), s.hotkey.1, None);
+            snippets::insert(self.out.clone(), Some(s.text.clone()), s.hotkey.1, None);
         }
     }
 
@@ -605,7 +712,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(_) | Action::Log(_) => return None,
         })
     }
 
@@ -771,6 +878,16 @@ impl App {
                     }
                 }
                 apps::Event::Files(n, count, hits) => self.show_files(n, count, hits)?,
+                apps::Event::Clip(text) if self.cfg.clips => {
+                    self.clips.add(&text, schedule::now());
+                    unsafe {
+                        SetTimer(Some(self.ui.hwnd), T_CLIP_SAVE, 2000, None);
+                    }
+                    if self.ui.clips && self.ui.visible {
+                        self.search(true)?;
+                    }
+                }
+                apps::Event::Clip(_) => {}
                 apps::Event::FitFailed => {
                     tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
                 }
@@ -827,6 +944,7 @@ impl App {
     fn leave_sub(&mut self) {
         self.ui.ask = None;
         self.ui.texts = false;
+        self.ui.clips = false;
         self.ui.form = None;
         self.ui.edit.lines = false;
         self.draft = None;
@@ -1026,7 +1144,19 @@ impl App {
                 self.enter_files("")
             }
             Next::Keys(hk) => self.take_keys(hk),
+            Next::CopyClip => match self.ui.selected() {
+                Some(Action::Clip(id)) => self.use_clip(id, false),
+                _ => Ok(()),
+            },
             Next::Edit | Next::Remove => {
+                if let (Next::Remove, Some(Action::Clip(id))) = (n, self.ui.selected()) {
+                    let at = self.ui.index();
+                    self.clips.remove(id);
+                    self.clips.save();
+                    self.ui.flash = Some("Gelöscht");
+                    self.search(true)?;
+                    return self.ui.go_near(at);
+                }
                 let Some(Action::Snippet(text, id)) = self.ui.selected() else { return Ok(()) };
                 if let Next::Edit = n {
                     let old = self.find_text(&text, &id).map(|i| self.cfg.snippets[i].clone());
@@ -1055,6 +1185,16 @@ impl App {
                 if a == Action::Cmd(commands::Cmd::Files) {
                     self.usage.add("husch:files");
                     return self.enter_files("");
+                }
+                if a == Action::Cmd(Cmd::Clips) {
+                    self.usage.add("husch:clips");
+                    return self.enter_clips(true);
+                }
+                if let Action::Clip(id) = a {
+                    return self.use_clip(id, true);
+                }
+                if let Action::Log(l) = a {
+                    return self.run_log(l);
                 }
                 if a == Action::Cmd(Cmd::Texts) {
                     self.usage.add("husch:texts");
@@ -1089,13 +1229,19 @@ impl App {
                     let _ = window::focus(p);
                     self.ui.hide(true)?;
                     self.leave_sub();
-                    snippets::insert(self.out.clone(), text.to_string(), VK_RETURN.0 as u32, Some(p));
+                    snippets::insert(self.out.clone(), Some(text.to_string()), VK_RETURN.0 as u32, Some(p));
                     return Ok(());
                 }
                 if let Action::Sure(s) = a {
                     let s = match s {
                         None => return self.act(Next::Leave),
                         Some(Yes::Drop(text, id)) => return self.drop_text(&text, &id),
+                        Some(Yes::Wipe) => {
+                            self.clips.clear();
+                            self.enter_clips(false)?;
+                            self.ui.flash = Some("Gelöscht");
+                            return self.ui.paint();
+                        }
                         Some(Yes::Sys(s)) => s,
                     };
                     self.ui.hide(true)?;
@@ -1132,7 +1278,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::AutoDark | Cmd::Texts | Cmd::NewText => {}
+            Cmd::Files | Cmd::AutoDark | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1318,6 +1464,12 @@ impl App {
                 }
             }
             Reply::Locate => self.locate(),
+            Reply::Wipe => {
+                self.clips.clear();
+                if self.ui.visible && self.ui.clips {
+                    let _ = self.search(true);
+                }
+            }
             Reply::Transfer(export) => {
                 if let Some(h) = self.settings.as_ref().map(|s| s.hwnd) {
                     return self.transfer(export, h);
@@ -1410,6 +1562,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         }),
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
+        WM_HOTKEY if wp.0 as i32 == HK_CLIPS => with(App::open_clips),
+        // Kurz warten: manche Programme kopieren in mehreren Schritten.
+        WM_CLIPBOARDUPDATE => {
+            unsafe {
+                SetTimer(Some(hwnd), T_CLIP, 100, None);
+            }
+            return LRESULT(0);
+        }
         WM_HOTKEY => with(|a| {
             a.insert_by_hotkey(wp.0 as i32 - HK_TEXT);
             Ok(())
@@ -1463,11 +1623,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 SetTimer(Some(hwnd), T_INDEX, 3_600_000, None);
             }
             with(|a| {
+                a.clips.prune(schedule::now());
+                a.clips.save();
                 a.files.refresh();
                 Ok(())
             })
         }
         WM_TIMER if wp.0 == T_SCHEDULE => with(|a| a.tick(false)),
+        WM_TIMER if wp.0 == T_CLIP || wp.0 == T_CLIP_SAVE => with(|a| {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), wp.0);
+            }
+            if wp.0 == T_CLIP_SAVE {
+                a.clips.save();
+            } else if a.cfg.clips {
+                clips::fetch(a.out.clone());
+            }
+            Ok(())
+        }),
+        // Windows faehrt herunter: gleich sichern.
+        WM_ENDSESSION if wp.0 != 0 => with(|a| {
+            a.clips.save();
+            Ok(())
+        }),
         WM_TIMER => with(|a| a.ui.timer(wp.0)),
         M_TRAY => {
             match (lp.0 & 0xFFFF) as u32 {
@@ -1482,6 +1660,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             return LRESULT(0);
         }
         WM_DESTROY => {
+            with(|a| a.clips.save());
             with(App::close_settings);
             tray::remove(hwnd);
             unsafe { PostQuitMessage(0) };
@@ -1514,13 +1693,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read()) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, settings, menu, files, closed, back, locating, hold, later };
+            let app = App { ui, taskbar_created, apps, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -1686,9 +1865,13 @@ fn run() -> Result<()> {
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
         let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };
+        let cfg = Config::load();
         let app = App {
             ui,
             taskbar_created,
+            clips: Clips::load(cfg.clip_days, schedule::now()),
+            listening: false,
+            cfg,
             apps: Vec::new(),
             usage: Usage::load(),
             pins: Pins::load(),
@@ -1697,7 +1880,6 @@ fn run() -> Result<()> {
             scanned: None,
             loading_icons: false,
             prev: None,
-            cfg: Config::load(),
             active: None,
             bound: None,
             busy: Vec::new(),

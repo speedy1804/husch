@@ -46,6 +46,12 @@ pub struct Config {
     /// Zeitpunkt des letzten ausgefuehrten Wechsels (Unix-Sekunden)
     pub applied: i64,
     pub snippets: Vec<Snippet>,
+    /// Kopierten Text merken
+    pub clips: bool,
+    /// So viele Tage, 0 = nur bis Husch beendet wird
+    pub clip_days: u32,
+    /// Eigener Hotkey fuer den Verlauf, (0, 0) = keiner
+    pub clip_key: (u32, u32),
 }
 
 impl Default for Config {
@@ -67,6 +73,9 @@ impl Default for Config {
             wall_dark: String::new(),
             applied: 0,
             snippets: Vec::new(),
+            clips: true,
+            clip_days: 7,
+            clip_key: (0, 0),
         }
     }
 }
@@ -96,12 +105,25 @@ pub fn parse_resume(s: &str) -> Option<u32> {
     s.trim().parse().ok().filter(|s| *s <= 120)
 }
 
+pub fn parse_days(s: &str) -> Option<u32> {
+    s.trim().parse().ok().filter(|d| *d <= 90)
+}
+
 /// Kurz und ohne Leerzeichen, denn die Leertaste schliesst das Kuerzel ab.
 pub fn valid_key(s: &str) -> bool {
     (1..=5).contains(&s.chars().count()) && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 impl Config {
+    /// Nimmt eine Kombination allen weg, die sie bisher hatten. Die neue Zuordnung gewinnt.
+    pub fn free(&mut self, hk: (u32, u32)) {
+        for k in self.snippets.iter_mut().map(|s| &mut s.hotkey).chain([&mut self.clip_key]) {
+            if *k == hk {
+                *k = (0, 0);
+            }
+        }
+    }
+
     /// Text hinter dem Kuerzel, wenn die Eingabe damit die Dateisuche oeffnet.
     pub fn file_search<'a>(&self, text: &'a str) -> Option<&'a str> {
         let key = crate::index::lower(&self.file_key);
@@ -119,14 +141,18 @@ impl Config {
 
     pub fn parse(text: &str) -> Self {
         let mut c = Self::default();
+        let keys = |v: &str| {
+            let hk = v.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)));
+            hk.filter(|h| valid_hotkey(*h))
+        };
         for l in text.lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             let v = v.trim();
             match k.trim() {
-                "hotkey" => {
-                    let hk = v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.trim().parse().ok()?)));
-                    c.hotkey = hk.filter(|h| valid_hotkey(*h)).unwrap_or(c.hotkey);
-                }
+                "hotkey" => c.hotkey = keys(v).unwrap_or(c.hotkey),
+                "clips" => c.clips = v != "0",
+                "clip_days" => c.clip_days = parse_days(v).unwrap_or(c.clip_days),
+                "clip_key" => c.clip_key = keys(v).unwrap_or((0, 0)),
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
@@ -165,9 +191,10 @@ impl Config {
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\n{snippets}",
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\n{snippets}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
-            deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied
+            deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
+            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1
         )
     }
 
@@ -279,10 +306,13 @@ mod tests {
             lon: Some(100.25),
             wall_dark: "D:\\Bilder\\a = b ü.jpg".into(),
             applied: 5,
+            clips: false,
+            clip_days: 0,
+            clip_key: (1, 0x56),
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);
-        let d = Config::parse("percent=900\nresume=121\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
+        let d = Config::parse("percent=900\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
         assert_eq!(d, Config::default());
         assert_eq!(parse_coord("48,137", 90.0), Some(48.137));
         assert_eq!(parse_coord("NaN", 90.0), None);
