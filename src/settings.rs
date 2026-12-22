@@ -926,7 +926,7 @@ impl Settings {
                 }
                 Tab::Games => {
                     row(nth(0.0), "Spiele automatisch erkennen", "Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox");
-                    row(nth(1.0), "Spiele direkt öffnen", "Eigene Tastenkombination, zum Beispiel Alt+G");
+                    row(nth(1.0), "Spieleliste öffnen", "Eigene Tastenkombination für die ganze Liste, zum Beispiel Alt+G");
                     row(nth(2.0), "Spiel hinzufügen", "Für alles, was Husch nicht von allein findet");
                     row(nth(3.0), "Eigene Markierungen", &marks_note);
                 }
