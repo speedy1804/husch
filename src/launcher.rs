@@ -74,6 +74,17 @@ pub enum Action {
     Clip(u64, Rc<str>, Rc<str>),
     Log(Log),
     Games(Games),
+    Names(Names),
+}
+
+/// Zeilen rund um eigene Namen
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Names {
+    /// Programm aussuchen
+    New,
+    Manage,
+    Save,
+    Drop,
 }
 
 /// Zeilen unter den Spielen
@@ -159,6 +170,8 @@ pub enum Next {
     Admin,
     /// Auswahl als Spiel behandeln oder nicht mehr
     Game,
+    /// Der Auswahl einen eigenen Namen geben
+    Name,
     /// Dateisuche oeffnen
     Files,
     /// Hintergrundbild entfernen
@@ -245,8 +258,14 @@ pub struct Launcher {
     pub clips: bool,
     /// Seite "Spiele"
     pub games: bool,
+    /// Seite "Eigene Namen"
+    pub names: bool,
+    /// Programm fuer einen eigenen Namen aussuchen
+    pub choose: bool,
     /// Textbaustein anlegen oder aendern: Hinweis im leeren Feld
     pub form: Option<&'static str>,
+    /// Das Formular fragt nach einem eigenen Namen
+    pub naming: bool,
     /// Tastenkombination aufnehmen statt Text eingeben
     pub record: bool,
     /// Rueckfrage zu einem Systembefehl
@@ -360,7 +379,10 @@ impl Launcher {
                 texts: false,
                 clips: false,
                 games: false,
+                names: false,
+                choose: false,
                 form: None,
+                naming: false,
                 record: false,
                 empty: "Keine Treffer",
                 compact: false,
@@ -449,7 +471,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.names || self.choose || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -734,6 +756,10 @@ impl Launcher {
             Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
             Some(Action::Log(Log::Switch | Log::Wipe)) => "Auswählen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
+            Some(Action::Names(Names::Save)) => "Speichern",
+            Some(Action::Names(Names::Drop)) => "Entfernen",
+            Some(Action::App(_) | Action::Cmd(_)) if self.choose => "Auswählen",
+            Some(Action::App(_) | Action::Cmd(_)) if self.names => "Namen ändern",
             Some(Action::App(_)) if self.games => "Spielen",
             Some(Action::Games(Games::Add)) => "Datei auswählen",
             Some(Action::Glass(Some(_))) => "Übernehmen",
@@ -753,7 +779,15 @@ impl Launcher {
         let mut v = Vec::new();
         let mut add = |label, keys: &str, next| v.push(Entry { label, keys: keys.into(), next });
         let item = self.items.get(self.sel);
-        if let Some(i) = item {
+        // Beim Verwalten der Namen geht es nur um diese, nicht ums Starten.
+        let manage = self.names || self.choose;
+        if let Some(i) = item.filter(|_| manage) {
+            add(self.run_label(), "↵", Next::Run);
+            if self.names && matches!(i.action, Action::App(_) | Action::Cmd(_)) {
+                add("Namen entfernen", "Strg+D", Next::Remove);
+            }
+        }
+        if let Some(i) = item.filter(|_| !manage) {
             add(self.run_label(), "↵", Next::Run);
             if let Action::File(..) = i.action {
                 add("Im Explorer zeigen", "Strg+↵", Next::Reveal);
@@ -771,6 +805,9 @@ impl Launcher {
                 let is = i.kind == GAME || self.games;
                 add(if is { "Nicht mehr als Spiel behandeln" } else { "Als Spiel behandeln" }, "Strg+G", Next::Game);
             }
+            if let Action::App(_) | Action::Cmd(_) = i.action {
+                add("Eigenen Namen geben", "Strg+N", Next::Name);
+            }
             match i.action {
                 Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
                 Action::App(_) | Action::Cmd(_) | Action::Snippet(..) => {
@@ -778,7 +815,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add("Nur kopieren", "Strg+↵", Next::CopyClip);
@@ -802,7 +839,8 @@ impl Launcher {
             add("Dateien suchen", &self.file_keys, Next::Files);
         }
         let esc = match (self.edit.text.is_empty(), self.sub()) {
-            _ if self.form.is_some() => "Einen Schritt zurück",
+            _ if self.form.is_some() && !self.naming => "Einen Schritt zurück",
+            _ if self.naming => "Abbrechen",
             (false, _) => "Eingabe löschen",
             (true, true) => "Zurück zur Startseite",
             (true, false) => "Husch schließen",
@@ -908,7 +946,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.choose { "Programm oder Befehl aussuchen …" } else if self.names { "Eigene Namen durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -945,7 +983,7 @@ impl Launcher {
         let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.choose || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1205,7 +1243,7 @@ impl Launcher {
                     self.select(0, false)?;
                     return Ok(Next::Nothing);
                 }
-                VK_P | VK_G if cmd => return Ok(Next::Nothing),
+                VK_P | VK_G | VK_N if cmd => return Ok(Next::Nothing),
                 _ => {}
             }
         }
@@ -1250,6 +1288,7 @@ impl Launcher {
             }
             VK_P if cmd => return Ok(Next::Pin),
             VK_G if cmd => return Ok(Next::Game),
+            VK_N if cmd => return Ok(Next::Name),
             VK_V if cmd => {
                 self.edit.paste(self.hwnd);
                 return Ok(Next::Search);

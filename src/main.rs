@@ -15,6 +15,7 @@ mod games;
 mod index;
 mod launcher;
 mod menu;
+mod names;
 mod pages;
 mod pictures;
 mod pins;
@@ -34,7 +35,7 @@ use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
 use games::{Marks, OWN};
-use launcher::{Action, GAME, Games, Item, Launcher, Log, Next, Plan, Texts, Yes};
+use launcher::{Action, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -102,6 +103,7 @@ struct App {
     busy: Vec<(u32, u32)>,
     /// Textbaustein, der gerade im Suchfenster entsteht
     draft: Option<snippets::Draft>,
+    naming: Option<Naming>,
     clips: Clips,
     /// Windows meldet uns gerade, wenn etwas kopiert wird.
     listening: bool,
@@ -124,6 +126,16 @@ thread_local! {
     // Alles laeuft in einem Thread. Trifft eine Nachricht ein, waehrend schon
     // eine bearbeitet wird, ist die App "geborgt" und Windows' Standard greift.
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Dieser Eintrag bekommt gerade einen eigenen Namen.
+struct Naming {
+    id: String,
+    title: String,
+    /// Hinterher auf die Seite "Eigene Namen", sonst zurueck zur Suche
+    page: bool,
+    /// Suchtext von vorher
+    text: String,
 }
 
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -199,7 +211,7 @@ impl App {
             // Wer weitertippt, will etwas anderes suchen.
             self.leave_sub();
         }
-        if self.draft.is_some() {
+        if self.draft.is_some() || self.naming.is_some() {
             // Der Text im Feld ist hier die Eingabe, keine Suche.
             return self.ui.typed();
         }
@@ -212,6 +224,27 @@ impl App {
         }
         if self.ui.clips {
             let items = self.clip_page(&q);
+            self.ui.set_items(items, keep)?;
+            self.load_icons();
+            return Ok(());
+        }
+        if self.ui.names || self.ui.choose {
+            let mut items = if self.ui.names {
+                self.name_page(q.trim())
+            } else if q.trim().is_empty() {
+                self.home()
+            } else {
+                self.find(&q)
+            };
+            if self.ui.choose {
+                items.retain(|i| matches!(i.action, Action::App(_) | Action::Cmd(_)));
+                if q.trim().is_empty() {
+                    // Meistens geht es um Programme, Befehle stehen deshalb am Ende.
+                    let cmd = |i: &Item| matches!(i.action, Action::Cmd(_));
+                    items.iter_mut().filter(|i| cmd(i)).for_each(|i| i.section = "Befehle");
+                    items.sort_by_key(cmd);
+                }
+            }
             self.ui.set_items(items, keep)?;
             self.load_icons();
             return Ok(());
@@ -247,7 +280,8 @@ impl App {
     fn app_item(&self, a: &apps::App, section: &'static str) -> Item {
         let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
         let kind = if a.game { GAME } else { "App" };
-        Item { section, title, sub: "".into(), kind, glyph: '\u{ECAA}', action, pinned }
+        let sub = self.own_name(&a.id, &a.name).map_or("", |n| &n.own).into();
+        Item { section, title, sub, kind, glyph: '\u{ECAA}', action, pinned }
     }
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
@@ -277,7 +311,140 @@ impl App {
             Cmd::Clips if self.cfg.clip_key != (0, 0) => hotkey_name(self.cfg.clip_key),
             _ => String::new(),
         };
+        let sub = match self.own_name(c.id, c.title) {
+            Some(n) if sub.is_empty() => n.own.clone(),
+            Some(n) => format!("{}  ·  {sub}", n.own),
+            None => sub,
+        };
         Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
+    }
+
+    fn own_name(&self, id: &str, title: &str) -> Option<&names::Name> {
+        names::find(&self.cfg.names, id, title, |x| self.apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some())
+    }
+
+    /// Guete des besseren Treffers: eigentlicher oder eigener Name
+    fn with_own(&self, q: &str, id: &str, title: &str, score: Option<f32>) -> Option<f32> {
+        let own = self.own_name(id, title).and_then(|n| n.score(q));
+        score.into_iter().chain(own).max_by(f32::total_cmp)
+    }
+
+    /// Zeilen der Seite "Eigene Namen"
+    fn name_page(&self, q: &str) -> Vec<Item> {
+        const S: &str = "Eigene Namen";
+        let item = |n: &names::Name| {
+            let app = self.apps.iter().find(|a| *a.id == *n.id).or_else(|| self.apps.iter().find(|a| *a.name == *n.title));
+            let i = app.map(|a| self.app_item(a, S)).or_else(|| commands::by_id(&n.id).map(|c| self.cmd_item(c, S)))?;
+            Some(Item { sub: n.own.as_str().into(), pinned: false, ..i })
+        };
+        let own = self.cfg.names.iter().filter(|n| !n.own.is_empty()).filter_map(item);
+        let new = simple("Verwalten", "Neuer eigener Name", "Programm oder Befehl aussuchen", '\u{E710}', Action::Names(Names::New));
+        let all = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Names(Names::Manage));
+        let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&format!("{} {}", i.title, i.sub))).is_some();
+        own.chain([new, all]).filter(fits).collect()
+    }
+
+    fn enter_names(&mut self, forward: bool) -> Result<()> {
+        self.leave_sub();
+        self.ui.names = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Programm fuer einen neuen Namen aussuchen lassen, auch von den Einstellungen aus
+    fn choose_named(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.choose = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        if self.ui.visible {
+            return self.ui.slide_page(true);
+        }
+        self.back = true;
+        self.open()
+    }
+
+    /// Fragt nach dem eigenen Namen der Auswahl.
+    fn start_naming(&mut self) -> Result<()> {
+        let title = match self.ui.selected() {
+            Some(Action::App(id)) => self.apps.iter().find(|a| a.id == id).map(|a| a.name.to_string()),
+            Some(Action::Cmd(c)) => commands::all().find(|x| x.cmd == c).map(|c| c.title.into()),
+            _ => None,
+        };
+        let (Some(id), Some(title)) = (self.selected_id(), title) else {
+            self.ui.flash = Some("Das geht nur bei Programmen und Befehlen");
+            return self.ui.paint();
+        };
+        let old = self.own_name(&id, &title).map(|n| n.own.clone());
+        if old.is_none() && self.cfg.names.len() >= names::MAX {
+            self.ui.flash = Some("Mehr als 100 eigene Namen gehen nicht");
+            return self.ui.paint();
+        }
+        let (page, text) = (self.ui.names || self.ui.choose, self.ui.edit.string());
+        self.leave_sub();
+        self.ui.form = Some("Eigener Name, zum Beispiel DC");
+        self.ui.naming = true;
+        self.ui.edit.set(old.as_deref().unwrap_or(""));
+        self.ui.edit.select_all();
+        let row = |name: &str, glyph, n| simple("Eigener Name", name, &title, glyph, Action::Names(n));
+        let mut rows = vec![row("Speichern", '\u{E74E}', Names::Save)];
+        if old.is_some() {
+            rows.push(row("Namen entfernen", '\u{E74D}', Names::Drop));
+        }
+        self.naming = Some(Naming { id, title, page, text });
+        self.ui.set_items(rows, false)?;
+        self.ui.slide_page(true)
+    }
+
+    /// Vergibt den Namen, leer entfernt ihn.
+    fn set_name(&mut self, id: &str, title: &str, own: &str) -> Result<()> {
+        let old = self.own_name(id, title).map(|n| n.id.clone());
+        let new = names::Name::new(id, title, own);
+        self.change(|c| {
+            let at = c.names.iter().position(|n| n.id == id || Some(&n.id) == old.as_ref());
+            match at {
+                Some(i) if new.own.is_empty() => drop(c.names.remove(i)),
+                Some(i) => c.names[i] = new,
+                None if new.own.is_empty() => {}
+                None => c.names.push(new),
+            }
+        })
+    }
+
+    fn finish_naming(&mut self, own: &str, saved: bool) -> Result<()> {
+        let Some(n) = self.naming.take() else { return Ok(()) };
+        self.leave_sub();
+        self.ui.names = n.page;
+        // Nach dem Speichern steht der neue Name gleich im Suchfeld, so sieht man, dass er wirkt.
+        self.ui.edit.set(if n.page { "" } else if saved && !own.is_empty() { own } else { &n.text });
+        if saved {
+            self.set_name(&n.id, &n.title, own)?;
+            self.ui.flash = Some(if own.is_empty() { "Name entfernt" } else { "Gespeichert" });
+        }
+        self.search(false)?;
+        self.ui.slide_page(saved)
+    }
+
+    fn run_names(&mut self, n: Names) -> Result<()> {
+        match n {
+            Names::New => self.choose_named(),
+            Names::Manage => {
+                self.ui.hide(true)?;
+                self.leave_sub();
+                self.open_settings(Some(Tab::Names));
+                Ok(())
+            }
+            Names::Save => {
+                let own = self.ui.edit.string().trim().to_string();
+                if own.is_empty() {
+                    self.ui.flash = Some("Bitte erst einen Namen eingeben");
+                    return self.ui.paint();
+                }
+                self.finish_naming(&own, true)
+            }
+            Names::Drop => self.finish_naming("", true),
+        }
     }
 
     fn text_item(&self, s: &snippets::Snippet) -> Item {
@@ -387,7 +554,8 @@ impl App {
             // Auch die Herkunft zaehlt: "steam" zeigt alles von Steam.
             let score = |a: &apps::App| {
                 let by = search::score(q, &search::normalize(&a.source)).filter(|s| *s > 50.0).map(|s| s - 30.0);
-                Some(search::score(q, &a.key).into_iter().chain(by).max_by(f32::total_cmp)? + self.usage.boost(&a.id))
+                let name = self.with_own(q, &a.id, &a.name, search::score(q, &a.key));
+                Some(name.into_iter().chain(by).max_by(f32::total_cmp)? + self.usage.boost(&a.id))
             };
             let mut hits: Vec<_> = all.filter_map(|a| Some((score(a)?, a))).collect();
             hits.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -970,7 +1138,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) => return None,
         })
     }
 
@@ -1005,7 +1173,7 @@ impl App {
             .apps
             .iter()
             .filter_map(|a| {
-                let mut s = search::score(q, &a.key)? + self.usage.boost(&a.id);
+                let mut s = self.with_own(q, &a.id, &a.name, search::score(q, &a.key))? + self.usage.boost(&a.id);
                 let n = a.name.to_lowercase();
                 if n.contains("uninstall") || n.contains("deinstall") {
                     s -= 40.0;
@@ -1016,10 +1184,10 @@ impl App {
         let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
             .iter()
             .chain(commands::SYSTEM)
-            .filter_map(|c| Some((c.score(q)? + self.usage.boost(c.id), c)))
+            .filter_map(|c| Some((self.with_own(q, c.id, c.title, c.score(q))? + self.usage.boost(c.id), c)))
             .collect();
         let mut pages: Vec<(f32, &commands::Command)> =
-            pages::ALL.iter().filter_map(|c| Some((pages::score(c, q)? + self.usage.boost(c.id), c))).collect();
+            pages::ALL.iter().filter_map(|c| Some((self.with_own(q, c.id, c.title, pages::score(c, q))? + self.usage.boost(c.id), c))).collect();
         apps.sort_by(|a, b| b.0.total_cmp(&a.0));
         cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
         pages.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1237,6 +1405,10 @@ impl App {
         self.ui.form = None;
         self.ui.edit.lines = false;
         self.draft = None;
+        self.naming = None;
+        self.ui.naming = false;
+        self.ui.names = false;
+        self.ui.choose = false;
         if std::mem::take(&mut self.ui.record) {
             self.hotkey();
         }
@@ -1320,7 +1492,7 @@ impl App {
         }
         self.prev = window::previous();
         // Ein halb fertiger Textbaustein soll nicht verloren gehen, wenn man kurz woanders etwas kopiert.
-        let limit = Duration::from_secs(if self.draft.is_some() { 120 } else { self.cfg.resume as u64 });
+        let limit = Duration::from_secs(if self.draft.is_some() || self.naming.is_some() { 120 } else { self.cfg.resume as u64 });
         let resume = std::mem::take(&mut self.back)
             | self.closed.take().is_some_and(|t| self.ui.sub() && self.ui.ask.is_none() && t.elapsed() < limit);
         if !resume {
@@ -1333,7 +1505,7 @@ impl App {
         }
         if resume {
             // Der alte Text ist markiert: weitertippen ersetzt ihn, die Treffer stehen noch da.
-            if self.draft.is_none() {
+            if self.draft.is_none() && self.naming.is_none() {
                 self.ui.edit.select_all();
             }
             if self.ui.record {
@@ -1393,6 +1565,8 @@ impl App {
                     _ => self.enter_texts(false),
                 }
             }
+            Next::Leave if self.naming.is_some() => self.finish_naming("", false),
+            Next::Leave if self.ui.choose => self.enter_names(false),
             Next::Leave => {
                 self.leave_sub();
                 self.search(false)?;
@@ -1424,6 +1598,8 @@ impl App {
                 self.ui.hide(true)
             }
             Next::Game => self.toggle_game(),
+            Next::Name if self.naming.is_some() => Ok(()),
+            Next::Name => self.start_naming(),
             Next::Clear => {
                 match self.ui.selected() {
                     Some(Action::Plan(Plan::Wall(dark))) => {
@@ -1454,6 +1630,13 @@ impl App {
                     self.search(true)?;
                     return self.ui.go_near(at);
                 }
+                if self.ui.names && let (Next::Remove, Some(id)) = (n, self.selected_id()) {
+                    let at = self.ui.index();
+                    let title = self.apps.iter().find(|a| *a.id == *id).map(|a| a.name.to_string());
+                    self.set_name(&id, &title.unwrap_or_default(), "")?;
+                    self.ui.flash = Some("Name entfernt");
+                    return self.ui.go_near(at);
+                }
                 let Some(Action::Snippet(text, id)) = self.ui.selected() else { return Ok(()) };
                 if let Next::Edit = n {
                     let old = self.find_text(&text, &id).map(|i| self.cfg.snippets[i].clone());
@@ -1468,6 +1651,16 @@ impl App {
             Next::Shift(up) => self.shift(up),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
+                if (self.ui.names || self.ui.choose) && matches!(a, Action::App(_) | Action::Cmd(_)) {
+                    return self.start_naming();
+                }
+                if let Action::Names(n) = a {
+                    return self.run_names(n);
+                }
+                if a == Action::Cmd(Cmd::Names) {
+                    self.usage.add("husch:names");
+                    return self.enter_names(true);
+                }
                 if let Action::Copy(text) = &a {
                     if text.is_empty() {
                         return Ok(());
@@ -1610,7 +1803,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1801,6 +1994,10 @@ impl App {
             Reply::Reindex => {
                 self.files.rebuild();
                 self.show_index();
+            }
+            Reply::NewName => {
+                self.save_settings();
+                let _ = self.choose_named();
             }
             Reply::AddGame => {
                 if let Some(s) = &self.settings {
@@ -2051,13 +2248,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read(), cfg.glass) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, clips, listening, settings, menu, files, closed, back, locating, hold, later };
+            let app = App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later };
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -2245,6 +2442,7 @@ fn run() -> Result<()> {
             bound: None,
             busy: Vec::new(),
             draft: None,
+            naming: None,
             settings: None,
             menu: None,
             files: Files::new(out.clone()),

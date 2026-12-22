@@ -18,6 +18,8 @@ pub enum Cmd {
     /// Seite mit allen Textbausteinen
     Texts,
     NewText,
+    /// Seite mit den eigenen Namen fuer Programme
+    Names,
     /// Seite mit dem Zwischenablage-Verlauf
     Clips,
     Settings,
@@ -128,6 +130,14 @@ pub const ALL: &[Command] = &[
         names: &["Snippets", "Search Snippets"],
         words: "text ersetzung kürzel vorlagen einfügen bearbeiten löschen",
         glyph: '\u{E8D2}',
+    },
+    Command {
+        cmd: Cmd::Names,
+        id: "husch:names",
+        title: "Eigene Namen",
+        names: &["Aliases", "Alias", "Spitznamen", "Kurznamen"],
+        words: "programme apps umbenennen kürzel abkürzung name",
+        glyph: '\u{E8EC}',
     },
     Command {
         cmd: Cmd::NewText,
@@ -304,6 +314,8 @@ mod tests {
             ("reindex", Cmd::Reindex),
             ("textbausteine", Cmd::Texts),
             ("snippets", Cmd::Texts),
+            ("eigene namen", Cmd::Names),
+            ("alias", Cmd::Names),
             ("neuer text", Cmd::NewText),
             ("create snippet", Cmd::NewText),
             ("zwischenablage", Cmd::Clips),

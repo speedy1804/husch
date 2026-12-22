@@ -8,6 +8,7 @@ use crate::{
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
     schedule,
+    names::Name,
     snippets::{self, Snippet},
     theme::{Theme, rgba},
 };
@@ -33,7 +34,7 @@ const ROW: f32 = 56.0;
 const STEP: f32 = ROW + 6.0;
 /// Hoehe der Zeile mit den Vorschaubildern
 const MODE_H: f32 = 110.0;
-const TAB_W: f32 = 96.0;
+const TAB_W: f32 = 89.0;
 /// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
 const SHOWN: usize = 7;
 const T_TOP: f32 = 106.0;
@@ -53,9 +54,10 @@ pub enum Tab {
     Texts,
     Clips,
     Games,
+    Names,
 }
 
-const TABS: [(Tab, char, &str); 7] = [
+const TABS: [(Tab, char, &str); 8] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
@@ -63,6 +65,7 @@ const TABS: [(Tab, char, &str); 7] = [
     (Tab::Texts, '\u{E8D2}', "Textbausteine"),
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
     (Tab::Games, '\u{E7FC}', "Spiele"),
+    (Tab::Names, '\u{E8EC}', "Namen"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,7 +119,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 67;
+    const COUNT: usize = 68;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -136,7 +139,7 @@ impl Ctl {
             Ctl::Export => 17,
             Ctl::Import => 18,
             Ctl::Tab(t) => 19 + t as usize,
-            Ctl::Latest => 26,
+            Ctl::Latest => 67,
             Ctl::Name(r) => 33 + r as usize * 4,
             Ctl::Text(r) => 34 + r as usize * 4,
             Ctl::Key(r) => 35 + r as usize * 4,
@@ -180,6 +183,12 @@ impl Ctl {
     }
 }
 
+/// Was Strg+Z zurueckholt
+enum Gone {
+    Text(Snippet),
+    Name(Name),
+}
+
 const MODES: [(Auto, &str); 3] = [(Auto::Off, "Aus"), (Auto::Times, "Uhrzeiten"), (Auto::Sun, "Sonne")];
 
 fn mode_index(a: Auto) -> usize {
@@ -204,6 +213,8 @@ pub enum Reply {
     /// Datei fuer ein Spiel aussuchen
     AddGame,
     ResetGames,
+    /// Im Suchfenster ein Programm fuer einen eigenen Namen aussuchen
+    NewName,
     Close,
 }
 
@@ -247,12 +258,14 @@ pub struct Settings {
     b: Edit,
     /// Name und Text je Textbaustein, in der Reihenfolge von `cfg.snippets`
     texts: Vec<(Edit, Edit)>,
-    /// Erste sichtbare Zeile davon
+    /// Eigene Namen, in der Reihenfolge von `cfg.names`
+    names: Vec<Edit>,
+    /// Erste sichtbare Zeile der Tabelle
     first: usize,
     /// Hotkeys, die schon ein anderes Programm hat
     pub busy: Vec<(u32, u32)>,
-    /// Zuletzt geloeschter Textbaustein und sein Platz
-    gone: Option<(usize, Snippet)>,
+    /// Zuletzt geloeschte Zeile und ihr Platz
+    gone: Option<(usize, Gone)>,
     /// Zuletzt gezeigte Art der Felder; bleibt beim Ausblenden stehen.
     shown: Auto,
     hover: Option<Ctl>,
@@ -377,7 +390,7 @@ impl Settings {
                 target.SetRoot(&layer.visual)?;
                 let f = w!("Segoe UI Variable Text");
                 let center = gfx.format(f, 13.0, 400)?;
-                let label = gfx.format(f, 12.0, 400)?;
+                let label = gfx.format(f, 11.5, 400)?;
                 let icon = gfx.format(w!("Segoe Fluent Icons"), 20.0, 400)?;
                 for f in [&center, &label, &icon] {
                     f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -428,6 +441,7 @@ impl Settings {
                     ring: false,
                     recording: None,
                     texts: Vec::new(),
+                    names: Vec::new(),
                     first: 0,
                     busy: Vec::new(),
                     gone: None,
@@ -526,7 +540,8 @@ impl Settings {
         };
         let both = |s: &Snippet| (edit(&s.name, false), edit(&s.text.replace('\n', &snippets::BREAK.to_string()), true));
         self.texts = self.cfg.snippets.iter().map(both).collect();
-        self.first = self.first.min(self.texts.len().saturating_sub(SHOWN));
+        self.names = self.cfg.names.iter().map(|n| edit(&n.own, false)).collect();
+        self.first = self.first.min(self.count().saturating_sub(SHOWN));
     }
 
     fn field(&mut self, c: Ctl) -> Option<&mut Edit> {
@@ -537,6 +552,7 @@ impl Settings {
             Ctl::ClipDays => Some(&mut self.days),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
+            Ctl::Name(r) if self.tab == Tab::Names => self.names.get_mut(self.first + r as usize),
             Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
             Ctl::Text(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.1),
             _ => None,
@@ -584,18 +600,26 @@ impl Settings {
             s.name = n.string().trim().into();
             s.text = t.string().replace(snippets::BREAK, "\n");
         }
+        for (n, e) in self.cfg.names.iter_mut().zip(&self.names) {
+            n.own = e.string().trim().into();
+        }
         self.cfg != old
     }
 
-    /// Sichtbare Zeilen der Textbausteine
+    /// Zeilen in der Tabelle der gezeigten Seite
+    fn count(&self) -> usize {
+        if self.tab == Tab::Names { self.names.len() } else { self.texts.len() }
+    }
+
+    /// Sichtbare Zeilen davon
     fn lines(&self) -> usize {
-        self.texts.len().saturating_sub(self.first).min(SHOWN)
+        self.count().saturating_sub(self.first).min(SHOWN)
     }
 
     /// Zeigt die Textbausteine ab `first`. Der Fokus haengt an der Zeile und wird deshalb vorher geloest.
     fn scroll(&mut self, first: usize) -> Reply {
         let r = self.move_focus(None);
-        self.first = first.min(self.texts.len().saturating_sub(SHOWN));
+        self.first = first.min(self.count().saturating_sub(SHOWN));
         r
     }
 
@@ -608,9 +632,9 @@ impl Settings {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Reply {
-        let max = self.texts.len().saturating_sub(SHOWN);
+        let max = self.count().saturating_sub(SHOWN);
         let to = if delta > 0 { self.first.saturating_sub(1) } else { (self.first + 1).min(max) };
-        if self.tab != Tab::Texts || to == self.first || self.recording.is_some() {
+        if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() {
             return Reply::None;
         }
         self.pressed = None;
@@ -636,10 +660,19 @@ impl Settings {
     fn remove(&mut self, line: usize) -> Reply {
         self.commit();
         let i = self.first + line;
+        if self.tab == Tab::Names {
+            if i < self.cfg.names.len() {
+                self.gone = Some((i, Gone::Name(self.cfg.names.remove(i))));
+                self.message = "Gelöscht. Strg+Z holt den Namen zurück.";
+                self.fill_fields();
+                self.move_focus(None);
+            }
+            return Reply::Changed;
+        }
         if i < self.cfg.snippets.len() {
             let s = self.cfg.snippets.remove(i);
             if !s.is_empty() {
-                self.gone = Some((i, s));
+                self.gone = Some((i, Gone::Text(s)));
                 self.message = "Gelöscht. Strg+Z holt den Textbaustein zurück.";
             }
             self.fill_fields();
@@ -651,8 +684,18 @@ impl Settings {
     fn undo(&mut self) -> Reply {
         let Some((i, s)) = self.gone.take() else { return Reply::None };
         self.commit();
-        let i = i.min(self.cfg.snippets.len());
-        self.cfg.snippets.insert(i, s);
+        let i = match s {
+            Gone::Text(s) => {
+                let i = i.min(self.cfg.snippets.len());
+                self.cfg.snippets.insert(i, s);
+                i
+            }
+            Gone::Name(n) => {
+                let i = i.min(self.cfg.names.len());
+                self.cfg.names.insert(i, n);
+                i
+            }
+        };
         self.fill_fields();
         self.go_to(i, Ctl::Name(0));
         Reply::Changed
@@ -721,6 +764,16 @@ impl Settings {
                 v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
                 v
             }
+            Tab::Names => {
+                let mut v = Vec::new();
+                for n in 0..SHOWN as u8 {
+                    let y = T_TOP + T_STEP * n as f32;
+                    v.push((Ctl::Name(n), rect(M + 344.0, y, M + 632.0, y + 32.0)));
+                    v.push((Ctl::Drop(n), rect(M + 640.0, y, M + 672.0, y + 32.0)));
+                }
+                v.push((Ctl::New, rect(W - M - 168.0, H - 40.0, W - M, H - 10.0)));
+                v
+            }
             Tab::Clips => vec![
                 switch(Ctl::ClipsOn, row(0.0)),
                 wide(Ctl::ClipKey, row(1.0), 208.0, 0.0),
@@ -761,6 +814,7 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View => return String::new(),
+            Tab::Names => return "Im Suchfenster geht es auch: Programm auswählen und Strg+N drücken.".into(),
             Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
             Tab::Games => {
                 return match self.recording {
@@ -813,7 +867,8 @@ impl Settings {
         let expand = self.a_expand.get();
         let mut ctl = Self::places(self.tab, expand);
         ctl.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
-        let (texts, from, busy) = (&self.texts, self.first, &self.busy);
+        let (texts, names, from, busy) = (&self.texts, &self.names, self.first, &self.busy);
+        let count = self.count();
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let status = self.status();
         let ok = |c| self.valid(c);
@@ -873,7 +928,7 @@ impl Settings {
                 let hl = t.select();
                 c.fill(*r, 6.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
                 c.text(&glyph.to_string(), icon, rect(r.left, r.top + 5.0, r.right, r.top + 33.0), mix(t.text2(), t.accent, near));
-                c.text(name, label, rect(r.left, r.top + 34.0, r.right, r.top + 54.0), mix(t.text2(), t.text(), near));
+                c.text(name, label, rect(r.left - 4.0, r.top + 34.0, r.right + 4.0, r.top + 54.0), mix(t.text2(), t.text(), near));
                 if ring && focus == Some(*k) {
                     c.stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 6.0, 2.0, t.text());
                 }
@@ -937,10 +992,18 @@ impl Settings {
                     for (x, s) in [(0.0, "Name"), (148.0, "Text"), (464.0, "Tasten")] {
                         c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 140.0, T_TOP - 4.0), t.text2());
                     }
-                    if texts.len() > SHOWN {
-                        let (all, room) = (texts.len() as f32, T_STEP * SHOWN as f32 - 6.0);
-                        let y = T_TOP + room * from as f32 / all;
-                        c.fill(rect(W - 11.0, y, W - 8.0, y + room * SHOWN as f32 / all), 1.5, t.text3());
+                }
+                Tab::Names if names.is_empty() => {
+                    row(TOP, "Noch keine eigenen Namen", "Zum Beispiel DC für Discord, dann findet die Suche es auch damit");
+                }
+                Tab::Names => {
+                    for (x, s) in [(0.0, "Programm"), (344.0, "Eigener Name")] {
+                        c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 200.0, T_TOP - 4.0), t.text2());
+                    }
+                    for (i, n) in cfg.names.iter().skip(from).take(SHOWN).enumerate() {
+                        let y = T_TOP + T_STEP * i as f32;
+                        let r = rect(M + 2.0, y, M + 332.0, y + 32.0);
+                        c.clip(r, || c.text(&n.title, body, r, t.text()));
                     }
                 }
                 Tab::Design => {
@@ -961,9 +1024,14 @@ impl Settings {
                     row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
                 }
             }
+            if matches!(tab, Tab::Texts | Tab::Names) && count > SHOWN {
+                let (all, room) = (count as f32, T_STEP * SHOWN as f32 - 6.0);
+                let y = T_TOP + room * from as f32 / all;
+                c.fill(rect(W - 11.0, y, W - 8.0, y + room * SHOWN as f32 / all), 1.5, t.text3());
+            }
             let end = match tab {
                 Tab::General => W - M - 232.0,
-                Tab::Texts => W - M - 176.0,
+                Tab::Texts | Tab::Names => W - M - 176.0,
                 _ => W - M,
             };
             c.text(&status, small, rect(M + 2.0, H - 38.0, end, H - 12.0), t.text2());
@@ -1008,7 +1076,7 @@ impl Settings {
                     }
                     Ctl::New => {
                         button(*r, border);
-                        c.text("Neuer Textbaustein", center, *r, ink);
+                        c.text(if tab == Tab::Names { "Neuer Name …" } else { "Neuer Textbaustein" }, center, *r, ink);
                     }
                     Ctl::Mode(compact) => {
                         let on = if *compact { mode } else { 1.0 - mode };
@@ -1125,6 +1193,7 @@ impl Settings {
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::Resume => (er, valid[4]),
                             Ctl::ClipDays => (ed, valid[5]),
+                            Ctl::Name(n) if tab == Tab::Names => (&names[from + *n as usize], true),
                             Ctl::Name(n) => (&texts[from + *n as usize].0, true),
                             Ctl::Text(n) => (&texts[from + *n as usize].1, true),
                             Ctl::FieldA => (ea, valid[1]),
@@ -1317,6 +1386,8 @@ impl Settings {
         }
         self.side = if t as i32 > self.tab as i32 { 1.0 } else { -1.0 };
         self.tab = t;
+        self.first = 0;
+        self.gone = None;
         let n = self.secs(NORMAL);
         self.a_tab.go(t as i32 as f32, n);
         self.a_page.restart(0.0, 1.0, n);
@@ -1336,6 +1407,7 @@ impl Settings {
                 Reply::Record
             }
             Ctl::Drop(r) => self.remove(r as usize),
+            Ctl::New if self.tab == Tab::Names => Reply::NewName,
             Ctl::New => self.add(),
             Ctl::Autostart => {
                 autostart::set(!self.autostart);
@@ -1510,6 +1582,7 @@ impl Settings {
             Ctl::ClipDays => &self.days,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
+            Ctl::Name(r) if self.tab == Tab::Names => self.names.get(self.first + r as usize)?,
             Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
             Ctl::Text(r) => &self.texts.get(self.first + r as usize)?.1,
             _ => return None,
@@ -1709,7 +1782,7 @@ impl Settings {
         if let Some(n) = jump {
             return self.show_tab(TABS[n].0);
         }
-        if self.tab == Tab::Texts {
+        if matches!(self.tab, Tab::Texts | Tab::Names) {
             if vk == VK_Z && cmd && self.gone.is_some() {
                 return self.undo();
             }
@@ -1721,7 +1794,7 @@ impl Settings {
             }
             // In der Tabelle fuehren die Pfeile zur selben Spalte der naechsten Zeile, Tab der Reihe nach.
             if let Some((f, line)) = self.focus.and_then(|f| Some((f, self.first + f.line()?))) {
-                let last = self.texts.len() - 1;
+                let last = self.count().saturating_sub(1);
                 let to = match vk {
                     VK_DOWN if line < last => Some((line + 1, f)),
                     VK_UP if line > 0 => Some((line - 1, f)),
@@ -1804,8 +1877,15 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games];
-        let mut seen: Vec<usize> = all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).map(|c| c.0.index()).collect();
+        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names];
+        // Die beiden Tabellen teilen sich ihre Zeilen, zu sehen ist immer nur eine.
+        let mut ctls: Vec<Ctl> = Vec::new();
+        for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()) {
+            if !ctls.contains(&c) {
+                ctls.push(c);
+            }
+        }
+        let mut seen: Vec<usize> = ctls.iter().map(|c| c.index()).collect();
         let n = seen.len();
         seen.sort();
         seen.dedup();

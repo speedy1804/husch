@@ -1,6 +1,6 @@
 //! Einstellungen als einfache Textdatei (`name = wert`) in %APPDATA%\Husch.
 //! Unbekanntes oder Kaputtes wird durch den Standardwert ersetzt.
-use crate::{snippets::{self, Snippet}, store};
+use crate::{names::{self, Name}, snippets::{self, Snippet}, store};
 
 /// Transparenz, mit der Husch ausgeliefert wird
 pub const GLASS: u32 = 50;
@@ -51,6 +51,8 @@ pub struct Config {
     /// Zeitpunkt des letzten ausgefuehrten Wechsels (Unix-Sekunden)
     pub applied: i64,
     pub snippets: Vec<Snippet>,
+    /// Eigene Namen fuer Programme und Befehle
+    pub names: Vec<Name>,
     /// Kopierten Text merken
     pub clips: bool,
     /// So viele Tage, 0 = nur bis Husch beendet wird
@@ -83,6 +85,7 @@ impl Default for Config {
             wall_dark: String::new(),
             applied: 0,
             snippets: Vec::new(),
+            names: Vec::new(),
             clips: true,
             clip_days: 7,
             clip_key: (0, 0),
@@ -192,6 +195,7 @@ impl Config {
                 "wall_light" => c.wall_light = v.into(),
                 "wall_dark" => c.wall_dark = v.into(),
                 "snippet" if c.snippets.len() < snippets::MAX => c.snippets.extend(Snippet::parse(v)),
+                "name" if c.names.len() < names::MAX => c.names.extend(Name::parse(v)),
                 "applied" => c.applied = v.parse().unwrap_or(0),
                 _ => {}
             }
@@ -209,8 +213,9 @@ impl Config {
         let path = |s: &str| s.replace(['\n', '\r'], "");
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
+        let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\n{snippets}",
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\n{snippets}{names}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1
@@ -237,9 +242,15 @@ impl Config {
             return None;
         }
         let lines: Vec<&str> = lines.filter(|l| shared(l)).collect();
-        // Bringt die Datei Textbausteine mit, ersetzen sie die eigenen.
-        let brings = lines.iter().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "snippet"));
-        let own = Self { snippets: if brings { Vec::new() } else { self.snippets.clone() }, ..self.clone() };
+        // Bringt die Datei Textbausteine oder Namen mit, ersetzen sie die eigenen.
+        let brings = |key: &str| lines.iter().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key));
+        let mut own = self.clone();
+        if brings("snippet") {
+            own.snippets.clear();
+        }
+        if brings("name") {
+            own.names.clear();
+        }
         let (mut all, mut pins, mut games) = (own.text(), Vec::new(), Vec::new());
         for l in lines {
             match l.split_once('=') {
@@ -275,10 +286,10 @@ mod tests {
     use super::*;
     #[test]
     fn export_and_import() {
-        let there = Config { percent: 80, compact: true, file_key: "=".into(), auto: Auto::Sun, lat: Some(1.0), lon: Some(2.0), wall_dark: "C:\\a.jpg".into(), applied: 5, ..Default::default() };
+        let there = Config { percent: 80, compact: true, file_key: "=".into(), auto: Auto::Sun, lat: Some(1.0), lon: Some(2.0), wall_dark: "C:\\a.jpg".into(), applied: 5, names: vec![Name::new("a=b!App", "A", "DC")], ..Default::default() };
         let text = there.export(["husch:center", "a=b!App"].into_iter(), ["+a=b\tA".to_string()].into_iter());
         assert!(!text.contains("a.jpg") && !text.contains("lat") && !text.contains("applied"), "{text}");
-        let here = Config { lat: Some(9.0), wall_light: "D:\\b.png".into(), applied: 7, percent: 70, ..Default::default() };
+        let here = Config { lat: Some(9.0), wall_light: "D:\\b.png".into(), applied: 7, percent: 70, names: vec![Name::new("x", "X", "weg")], ..Default::default() };
         let (new, pins, games) = here.import(&format!("\u{FEFF}{}", text.replace('\n', "\r\n"))).unwrap();
         let want = Config { lat: Some(9.0), lon: None, wall_light: "D:\\b.png".into(), wall_dark: String::new(), applied: 7, ..there };
         assert_eq!(games, ["+a=b\tA"]);
