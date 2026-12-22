@@ -27,8 +27,9 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 ## Installieren
 
 `Husch-Setup.exe` von der Seite „Releases“ laden und starten. Husch landet nur im eigenen
-Benutzerkonto (`%LOCALAPPDATA%\Programs\Husch`), ohne Adminrechte. Zum Aktualisieren einfach die
-neue Setup-Datei starten. Entfernen geht in Windows unter „Installierte Apps“.
+Benutzerkonto (`%LOCALAPPDATA%\Programs\Husch`). Zum Aktualisieren einfach die
+neue Setup-Datei starten. Fehlt der Fenster-Helfer (siehe unten), richtet das Setup ihn mit ein und
+fragt dafür einmal nach Adminrechten. Entfernen geht in Windows unter „Installierte Apps“.
 
 Die Datei ist nicht mit einem gekauften Zertifikat unterschrieben, deshalb warnt Windows beim
 ersten Start. Setup und Programm sind dieselbe Exe: heißt sie `Husch-Setup`, richtet sie sich ein.
@@ -45,17 +46,18 @@ Projektpfad sehr lang, hilft ein kurzer Zielordner über `CARGO_TARGET_DIR`.
 `tools/install.ps1 -Exe <Pfad>` kopiert sie nach `%LOCALAPPDATA%\Programs\Husch`.
 Beim ersten Start von dort schaltet Husch den Autostart ein.
 
-### Fenster-Helfer (freiwillig)
+### Fenster-Helfer
 
 Fenster von Programmen mit Adminrechten, etwa den Task-Manager, darf Husch nicht verschieben.
 Dafür gibt es `husch-fenster.exe` mit der Windows-Erlaubnis „UIAccess“. Er kann nur zentrieren und
-fast maximieren und endet danach. `tools/helfer.ps1` legt ihn mit einmaligen Adminrechten in den
+fast maximieren und endet danach. Das Setup legt ihn über `tools/helfer.ps1` mit einmaligen Adminrechten in den
 Programmordner und unterschreibt ihn mit einem Zertifikat, das nur auf diesem PC gilt und dessen
 geheimer Schlüssel sofort gelöscht wird. `-Entfernen` macht beides rückgängig.
 
 ## Sicherheit
 
-- läuft ohne Adminrechte, auch mit dem Fenster-Helfer
+- läuft ohne Adminrechte, auch mit dem Fenster-Helfer. Nur das Setup braucht sie einmal kurz, um den
+  Helfer einzurichten oder zu entfernen
 - enthält keinen eigenen Netzwerkcode, keine Telemetrie, keine Updates
 - den Standort holt Husch nur auf Knopfdruck vom Standortdienst von Windows (der dafür selbst
   Microsoft fragen kann) und speichert ihn nur auf diesem PC, auf rund 10 km gerundet

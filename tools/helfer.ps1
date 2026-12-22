@@ -8,9 +8,10 @@ Was sich aendert:
      Stammzertifikaten dieses PCs. Es gilt nur zum Unterschreiben von Programmen.
      Sein geheimer Schluessel wird nach dem Unterschreiben sofort geloescht.
 Mit -Entfernen verschwindet beides wieder.
+-Still wartet am Ende nicht auf Enter, so ruft das Setup es auf.
 -Probe uebt ohne Adminrechte: eigener Ordner, eigener Zertifikatsspeicher, kein Vertrauen.
 #>
-param([string]$Exe, [string]$Sha256, [switch]$Entfernen, [string]$Probe)
+param([string]$Exe, [string]$Sha256, [switch]$Entfernen, [switch]$Still, [string]$Probe)
 $ErrorActionPreference = 'Stop'
 $name = 'CN=Husch Fenster-Helfer (nur dieser PC)'
 $ort = if ($Probe) { 'CurrentUser' } else { 'LocalMachine' }
@@ -24,6 +25,7 @@ function Remove-Trust {
 }
 
 function Install-Helper {
+    if (-not $Sha256) { $Sha256 = (Get-FileHash $Exe -Algorithm SHA256).Hash }
     if ((Get-FileHash $Exe -Algorithm SHA256).Hash -ne $Sha256) { throw 'Die Datei ist nicht die erwartete.' }
     New-Item -ItemType Directory -Force $dir | Out-Null
     Copy-Item $Exe $ziel -Force
@@ -35,7 +37,7 @@ function Install-Helper {
     $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
     # Windows legt jeden Schluessel als Datei ab. Daran laesst sich das Loeschen pruefen.
     $datei = $key.Key.UniqueName
-    $crypto = Join-Path $(if ($Probe) { $env:APPDATA } else { $env:ProgramData }) 'Microsoft\Crypto'
+    $crypto = Join-Path ([Environment]::GetFolderPath($(if ($Probe) { 'ApplicationData' } else { 'CommonApplicationData' }))) 'Microsoft\Crypto'
     $da = { [bool](Get-ChildItem $crypto -Recurse -Force -Filter $datei -ErrorAction Ignore) }
     $gefunden = & $da
     $key.Dispose()
@@ -69,5 +71,5 @@ try {
     if (-not $Entfernen) { 'Alles wird zurueckgenommen.'; Uninstall-Helper }
     $fehler = $true
 }
-if (-not $Probe) { Read-Host 'Fertig. Enter schliesst dieses Fenster' | Out-Null }
+if (-not $Probe -and -not $Still) { Read-Host 'Fertig. Enter schliesst dieses Fenster' | Out-Null }
 exit [int][bool]$fehler

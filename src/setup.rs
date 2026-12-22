@@ -1,10 +1,12 @@
-//! Installieren und Entfernen, nur im eigenen Benutzerkonto und ohne Adminrechte.
+//! Installieren und Entfernen im eigenen Benutzerkonto. Nur fuer den Fenster-Helfer
+//! startet sich das Setup einmal kurz mit Adminrechten, Husch selbst laeuft nie damit.
 //!
 //! Heisst die Exe "Husch-Setup", richtet sie sich selbst ein: Kopie in den festen
 //! Programmordner, Eintrag im Startmenue und unter "Installierte Apps".
 use crate::{autostart, config::Config, settings::hotkey_name};
 use std::{
     fs, io,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     thread::sleep,
@@ -21,6 +23,12 @@ use windows::{
 
 /// Eintrag unter "Installierte Apps". Tests nehmen einen eigenen Namen.
 const KEY: &str = if cfg!(feature = "dry") { "Husch-Test" } else { "Husch" };
+/// Der fertige Fenster-Helfer, leer in Entwicklungsversionen
+const HELPER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/helper.bin"));
+const SCRIPT: &str = include_str!("../tools/helfer.ps1");
+const HELPER_INFO: &str = "Der Helfer liegt in „Programme\\Husch“ und kann nur Fenster zentrieren und fast maximieren.\n\n\
+    Damit Windows ihm das erlaubt, erstellt das Setup ein Zertifikat, das nur auf diesem PC als vertrauenswürdig gilt, und \
+    unterschreibt ihn damit. Der geheime Schlüssel dazu wird sofort gelöscht.";
 /// Alles, was Husch unter %APPDATA%\Husch anlegt
 const DATA: [&str; 6] = ["settings.ini", "pins.txt", "usage.txt", "files.new", "files.idx", "vor-import.ini"];
 
@@ -30,6 +38,10 @@ pub fn handled(args: &[String]) -> bool {
     let name = exe.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
     if args.first().is_some_and(|a| a == "--uninstall") {
         uninstall();
+    } else if let [a, what] = args
+        && a == "--helper"
+    {
+        std::process::exit(!helper_admin(what == "install") as i32);
     } else if args.is_empty() && name.contains("setup") {
         install(&exe);
     } else {
@@ -48,14 +60,19 @@ fn install(from: &Path) {
     let to = home.join("husch.exe");
     let version = env!("CARGO_PKG_VERSION");
     let update = to.is_file();
-    let about = "Husch wird nur für dein Benutzerkonto eingerichtet und braucht keine Adminrechte.";
-    let (title, text, button) = if update {
-        ("Husch aktualisieren?", format!("Version {version}. Deine Einstellungen bleiben erhalten."), "Aktualisieren")
+    let wanted = !HELPER.is_empty() && crate::apps::fit_helper().is_none();
+    let more = if wanted {
+        "\n\nFür Fenster mit Adminrechten wie den Task-Manager kommt ein kleiner Helfer dazu. Dafür fragt Windows gleich einmal nach deiner Erlaubnis."
     } else {
-        ("Husch installieren?", format!("Version {version}. {about}"), "Installieren")
+        ""
+    };
+    let (title, text, button) = if update {
+        ("Husch aktualisieren?", format!("Version {version}. Deine Einstellungen bleiben erhalten.{more}"), "Aktualisieren")
+    } else {
+        ("Husch installieren?", format!("Version {version}. Husch wird nur für dein Benutzerkonto eingerichtet.{more}"), "Installieren")
     };
     let check = if update { None } else { Some(("Husch mit Windows starten", true)) };
-    let Some(auto) = ask(title, &text, button, check) else { return };
+    let Some(auto) = ask(title, &text, button, check, wanted.then_some(HELPER_INFO)) else { return };
     let done = close_running().and_then(|_| put(from, &home, &to)).and_then(|_| {
         // Gibt es schon Einstellungen, schaltet Husch den Autostart beim ersten Start nicht selbst ein.
         if Config::is_first_run() {
@@ -69,10 +86,15 @@ fn install(from: &Path) {
     });
     match done {
         Ok(_) => {
+            let helper = if !wanted || elevate(&to, "install") {
+                ""
+            } else {
+                "\n\nDer Helfer für Fenster mit Adminrechten fehlt noch. Alles andere geht. Zum Nachholen das Setup noch einmal starten."
+            };
             let key = hotkey_name(Config::load().hotkey);
             tell(
                 if update { "Husch ist aktualisiert" } else { "Husch ist installiert" },
-                &format!("Du öffnest es mit {key}. Ist diese Kombination schon belegt, nimm Strg+Alt+Leertaste."),
+                &format!("Du öffnest es mit {key}. Ist diese Kombination schon belegt, nimm Strg+Alt+Leertaste.{helper}"),
             );
         }
         Err(e) => tell("Das hat nicht geklappt", &format!("{e}")),
@@ -81,9 +103,11 @@ fn install(from: &Path) {
 
 fn uninstall() {
     let Some(home) = home() else { return };
-    let text = "Das Programm, der Autostart und der Eintrag im Startmenü werden entfernt.";
+    let helper = crate::apps::fit_helper().is_some();
+    let more = if helper { " Für den Fenster-Helfer fragt Windows dabei einmal nach deiner Erlaubnis." } else { "" };
+    let text = &format!("Das Programm, der Autostart und der Eintrag im Startmenü werden entfernt.{more}");
     let check = Some(("Auch meine Einstellungen löschen", false));
-    let Some(wipe) = ask("Husch entfernen?", text, "Entfernen", check) else { return };
+    let Some(wipe) = ask("Husch entfernen?", text, "Entfernen", check, None) else { return };
     if let Err(e) = close_running() {
         return tell("Das hat nicht geklappt", &format!("{e}"));
     }
@@ -98,6 +122,8 @@ fn uninstall() {
     if wipe {
         delete_data();
     }
+    // Vor dem Umzug, denn dafuer startet sich diese Datei noch einmal selbst.
+    let left = helper && !elevate(&exe, "remove");
     // Ein laufendes Programm kann sich nicht loeschen, aber in den Ordner fuer Temporaeres umziehen.
     let temp = std::env::temp_dir();
     let _ = std::env::set_current_dir(&temp);
@@ -107,8 +133,8 @@ fn uninstall() {
         Ok(()) => String::from("Danke fürs Ausprobieren."),
         Err(_) => format!("Diese Datei kannst du noch selbst löschen:\n{}", exe.display()),
     };
-    if crate::apps::fit_helper().is_some() {
-        text += "\n\nDer Fenster-Helfer im Ordner „Programme“ bleibt. Zum Entfernen braucht er Adminrechte, siehe README.";
+    if left {
+        text += "\n\nDer Fenster-Helfer ist noch da. Zum Entfernen Husch noch einmal installieren, wieder entfernen und dabei die Windows-Abfrage bestätigen.";
     }
     tell("Husch ist entfernt", &text);
     if wipe {
@@ -127,6 +153,61 @@ fn delete_data() {
         });
     }
     let _ = fs::remove_dir(dir);
+}
+
+/// Startet dieses Programm kurz mit Adminrechten, nur fuer den Helfer. `false` = abgelehnt oder misslungen.
+/// Immer die installierte Datei: die heruntergeladene wuerde Windows noch einmal pruefen und nachfragen.
+fn elevate(exe: &Path, what: &str) -> bool {
+    let (exe, args) = (HSTRING::from(exe.as_os_str()), HSTRING::from(format!("--helper {what}")));
+    unsafe {
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: if cfg!(feature = "dry") { w!("open") } else { w!("runas") },
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
+            return false;
+        }
+        let mut code = 1;
+        let done = WaitForSingleObject(i.hProcess, 120_000) == WAIT_OBJECT_0 && GetExitCodeProcess(i.hProcess, &mut code).is_ok();
+        let _ = CloseHandle(i.hProcess);
+        done && code == 0
+    }
+}
+
+/// Der Teil mit Adminrechten. Skript und Helfer kommen aus dieser Exe und liegen nur im
+/// geschuetzten Programmordner, damit sie unterwegs niemand austauschen kann.
+fn helper_admin(install: bool) -> bool {
+    let Some(dir) = crate::apps::fit_dir() else { return false };
+    let (script, exe) = (dir.join("einrichten.ps1"), dir.join("neu.exe"));
+    let run = || -> io::Result<bool> {
+        fs::create_dir_all(&dir)?;
+        fs::write(&script, SCRIPT)?;
+        let windows = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+        let mut c = Command::new(Path::new(&windows).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).arg("-Still");
+        if install {
+            fs::write(&exe, HELPER)?;
+            c.arg("-Exe").arg(&exe);
+        } else {
+            c.arg("-Entfernen");
+        }
+        if cfg!(feature = "dry") {
+            c.arg("-Probe").arg(&dir);
+        }
+        // Sonst sucht PowerShell seine Module bei einer anderen Version.
+        c.env_remove("PSModulePath").creation_flags(CREATE_NO_WINDOW.0);
+        Ok(c.status()?.success())
+    };
+    let ok = run().unwrap_or(false);
+    let _ = fs::remove_file(&script);
+    let _ = fs::remove_file(&exe);
+    let _ = fs::remove_dir(&dir);
+    ok && crate::apps::fit_helper().is_some() == install
 }
 
 /// Beendet ein laufendes Husch und wartet, bis es wirklich zu ist.
@@ -213,19 +294,20 @@ fn register(home: &Path, exe: &Path) -> Result<()> {
 }
 
 fn tell(title: &str, text: &str) {
-    dialog(title, text, None, None);
+    dialog(title, text, None, None, None);
 }
 
 /// Fragt nach, `None` = abgebrochen, sonst ob das Haekchen gesetzt ist.
-fn ask(title: &str, text: &str, button: &str, check: Option<(&str, bool)>) -> Option<bool> {
-    let (b, checked) = dialog(title, text, Some(button), check);
+fn ask(title: &str, text: &str, button: &str, check: Option<(&str, bool)>, info: Option<&str>) -> Option<bool> {
+    let (b, checked) = dialog(title, text, Some(button), check, info);
     (b == 100).then_some(checked)
 }
 
-fn dialog(title: &str, text: &str, button: Option<&str>, check: Option<(&str, bool)>) -> (i32, bool) {
+fn dialog(title: &str, text: &str, button: Option<&str>, check: Option<(&str, bool)>, info: Option<&str>) -> (i32, bool) {
     type Show = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut BOOL) -> HRESULT;
     let (title, text) = (HSTRING::from(title), HSTRING::from(text));
     let (label, note) = (HSTRING::from(button.unwrap_or_default()), HSTRING::from(check.map_or("", |c| c.0)));
+    let info = info.map(HSTRING::from);
     let own = [TASKDIALOG_BUTTON { nButtonID: 100, pszButtonText: PCWSTR(label.as_ptr()) }];
     let mut c = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
@@ -245,6 +327,11 @@ fn dialog(title: &str, text: &str, button: Option<&str>, check: Option<(&str, bo
         if on {
             c.dwFlags = { c.dwFlags } | TDF_VERIFICATION_FLAG_CHECKED;
         }
+    }
+    if let Some(i) = &info {
+        c.pszExpandedInformation = PCWSTR(i.as_ptr());
+        c.pszCollapsedControlText = w!("Was macht der Helfer?");
+        c.pszExpandedControlText = w!("Weniger anzeigen");
     }
     let (mut hit, mut checked) = (0, BOOL(0));
     unsafe {

@@ -395,8 +395,15 @@ pub fn launch_file_admin(path: &str) {
 
 /// Der installierte Helfer fuer Admin-Fenster. Gesucht wird nur im geschuetzten Programmordner.
 pub fn fit_helper() -> Option<PathBuf> {
+    Some(fit_dir()?.join("husch-fenster.exe")).filter(|p| p.is_file())
+}
+
+pub fn fit_dir() -> Option<PathBuf> {
+    if cfg!(feature = "dry") {
+        return Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Probe"));
+    }
     let dir = unsafe { take(SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?) };
-    Some(Path::new(&dir).join("Husch").join("husch-fenster.exe")).filter(|p| p.is_file())
+    Some(Path::new(&dir).join("Husch"))
 }
 
 /// Verschiebt ein Admin-Fenster ueber den Helfer.
