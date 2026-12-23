@@ -538,7 +538,7 @@ impl App {
             (false, false) => format!("{keys}  ·  {}", s.preview()),
         };
         Item {
-            section: tr("Textbausteine"),
+            section: tr("Snippets"),
             title: s.title().into(),
             sub: sub.into(),
             kind: "Text",
@@ -551,7 +551,7 @@ impl App {
     /// Zeilen der Seite "Textbausteine"
     fn text_page(&self) -> Vec<Item> {
         let own = self.texts().map(|s| self.text_item(s));
-        let new = simple(tr("Verwalten"), tr("Neuer Textbaustein"), "", '\u{E710}', Action::Texts(Texts::New));
+        let new = simple(tr("Verwalten"), tr("Neues Snippet"), "", '\u{E710}', Action::Texts(Texts::New));
         let all = simple(tr("Verwalten"), tr("In den Einstellungen verwalten"), "", '\u{E713}', Action::Texts(Texts::Manage));
         own.chain([new, all]).collect()
     }
@@ -839,7 +839,7 @@ impl App {
     /// Beginnt mit dem Anlegen oder Aendern.
     fn start_draft(&mut self, old: Option<snippets::Snippet>) -> Result<()> {
         if old.is_none() && self.cfg.snippets.len() >= snippets::MAX {
-            self.ui.flash = Some(tr("Mehr als 50 Textbausteine gehen nicht"));
+            self.ui.flash = Some(tr("Mehr als 50 Snippets gehen nicht"));
             return self.ui.paint();
         }
         self.leave_sub();
@@ -1813,7 +1813,7 @@ impl App {
                     let old = self.find_text(&text, &id).map(|i| self.cfg.snippets[i].clone());
                     return if old.is_some() { self.start_draft(old) } else { Ok(()) };
                 }
-                self.ask(Yes::Drop(text, id), (tr("Textbaustein löschen?"), tr("Ja, löschen")))
+                self.ask(Yes::Drop(text, id), (tr("Snippet löschen?"), tr("Ja, löschen")))
             }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),

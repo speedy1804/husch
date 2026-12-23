@@ -36,7 +36,7 @@ use windows::{
 
 pub const CLASS: PCWSTR = w!("HuschSettings");
 /// Leiste mit den Kategorien links
-const SIDE: f32 = 180.0;
+const SIDE: f32 = 204.0;
 /// Rand rechts und links vom Inhalt
 const EDGE: f32 = 24.0;
 const W: f32 = SIDE + 720.0;
@@ -69,6 +69,7 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMI
 pub enum Tab {
     General,
     View,
+    Windows,
     Files,
     Design,
     Texts,
@@ -78,12 +79,13 @@ pub enum Tab {
     Acts,
 }
 
-const TABS: [(Tab, char, &str); 9] = [
+const TABS: [(Tab, char, &str); 10] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
+    (Tab::Windows, '\u{E7C4}', "Fenstermanagement"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
     (Tab::Design, '\u{E793}', "Dark Mode"),
-    (Tab::Texts, '\u{E8D2}', "Textbausteine"),
+    (Tab::Texts, '\u{E8D2}', "Snippets"),
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
     (Tab::Games, '\u{E7FC}', "Spiele"),
     (Tab::Names, '\u{E8EC}', "Kürzel"),
@@ -146,7 +148,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 99;
+    const COUNT: usize = 100;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -167,7 +169,7 @@ impl Ctl {
             Ctl::Import => 18,
             Ctl::Tab(t) => 89 + t as usize,
             Ctl::Act(n) => 19 + n as usize,
-            Ctl::Lang => 98,
+            Ctl::Lang => 99,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -819,7 +821,7 @@ impl Settings {
 
     fn add(&mut self) -> Reply {
         if self.cfg.snippets.len() >= snippets::MAX {
-            self.message = tr("Mehr als 50 Textbausteine gehen nicht.");
+            self.message = tr("Mehr als 50 Snippets gehen nicht.");
             return Reply::None;
         }
         self.commit();
@@ -850,7 +852,7 @@ impl Settings {
             let s = self.cfg.snippets.remove(i);
             if !s.is_empty() {
                 self.gone = Some((i, Gone::Text(s)));
-                self.message = tr("Gelöscht. Strg+Z holt den Textbaustein zurück.");
+                self.message = tr("Gelöscht. Strg+Z holt das Snippet zurück.");
             }
             self.fill_fields();
             self.move_focus(None);
@@ -913,12 +915,12 @@ impl Settings {
             Tab::General => vec![
                 wide(Ctl::Hotkey, row(0.0), 208.0, 0.0),
                 switch(Ctl::Autostart, row(1.0)),
-                wide(Ctl::Percent, row(2.0), 64.0, 0.0),
-                wide(Ctl::Export, row(3.0), 208.0, 108.0),
-                wide(Ctl::Import, row(3.0), 100.0, 0.0),
-                wide(Ctl::Lang, row(4.0), 270.0, 0.0),
+                wide(Ctl::Export, row(2.0), 208.0, 108.0),
+                wide(Ctl::Import, row(2.0), 100.0, 0.0),
+                wide(Ctl::Lang, row(3.0), 270.0, 0.0),
                 (Ctl::Latest, rect(r - 208.0, H - 40.0, r, H - 10.0)),
             ],
+            Tab::Windows => vec![wide(Ctl::Percent, row(0.0), 64.0, 0.0)],
             Tab::View => {
                 let below = TOP + MODE_H + STEP - ROW;
                 vec![
@@ -995,7 +997,7 @@ impl Settings {
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
-            Tab::View => return String::new(),
+            Tab::View | Tab::Windows => return String::new(),
             Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
             Tab::Names => return tr("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.").into(),
             Tab::Files => return tr("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.").into(),
@@ -1141,10 +1143,10 @@ impl Settings {
                 Tab::General => {
                     row(nth(0.0), tr("Husch öffnen"), if note.is_empty() { tr("Tastenkombination, gilt überall in Windows") } else { note });
                     row(nth(1.0), tr("Mit Windows starten"), tr("Wartet dann unsichtbar neben der Uhr"));
-                    row(nth(2.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100"));
-                    row(nth(3.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
-                    row(nth(4.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
+                    row(nth(2.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
+                    row(nth(3.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
                 }
+                Tab::Windows => row(nth(0.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100")),
                 Tab::View => {
                     row_h(TOP, MODE_H, tr("Fenstermodus"), tr("Ansicht beim Öffnen von Husch"));
                     let y = TOP + MODE_H + STEP - ROW;
@@ -1179,7 +1181,7 @@ impl Settings {
                     }
                 }
                 Tab::Texts if texts.is_empty() => {
-                    row(TOP, tr("Noch keine Textbausteine"), tr("Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt"));
+                    row(TOP, tr("Noch keine Snippets"), tr("Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt"));
                 }
                 Tab::Texts => {
                     for (x, s) in [(0.0, "Name"), (148.0, "Text"), (464.0, tr("Tasten"))] {
@@ -1273,7 +1275,7 @@ impl Settings {
                     }
                     Ctl::New => {
                         button(*r, border);
-                        c.text(tr("Neuer Textbaustein"), center, *r, ink);
+                        c.text(tr("Neues Snippet"), center, *r, ink);
                     }
                     Ctl::Mode(compact) => {
                         let on = if *compact { mode } else { 1.0 - mode };
@@ -2050,6 +2052,8 @@ impl Settings {
             VK_TAB if cmd => Some((now + if shift { TABS.len() - 1 } else { 1 }) % TABS.len()),
             VK_UP if matches!(self.focus, Some(Ctl::Tab(_))) => Some(now.saturating_sub(1)),
             VK_DOWN if matches!(self.focus, Some(Ctl::Tab(_))) => Some((now + 1).min(TABS.len() - 1)),
+            // Die Null steht auf der Tastatur hinter der Neun.
+            VK_0 if cmd && !shift => Some(9),
             _ if cmd && !shift => (vk.0 as usize).checked_sub(VK_1.0 as usize).filter(|n| *n < TABS.len()),
             _ => None,
         };
@@ -2172,7 +2176,7 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
+        let all = [Tab::General, Tab::View, Tab::Windows, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
         // Die beiden Tabellen teilen sich ihre Zeilen, zu sehen ist immer nur eine.
         let mut ctls: Vec<Ctl> = Vec::new();
         for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()) {

@@ -137,8 +137,8 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Texts,
         id: "husch:texts",
-        de: "Textbausteine",
-        names: &["Snippets", "Search Snippets"],
+        de: "Snippets",
+        names: &["Textbausteine", "Search Snippets"],
         words: "text ersetzung kürzel vorlagen einfügen bearbeiten löschen",
         glyph: '\u{E8D2}',
     },
@@ -153,8 +153,8 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::NewText,
         id: "husch:new-text",
-        de: "Neuer Textbaustein",
-        names: &["Create Snippet", "New Snippet", "Textbaustein anlegen"],
+        de: "Neues Snippet",
+        names: &["Create Snippet", "Neuer Textbaustein", "Textbaustein anlegen", "Snippet anlegen"],
         words: "text ersetzung hinzufügen erstellen",
         glyph: '\u{E710}',
     },
