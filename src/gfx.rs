@@ -27,7 +27,7 @@ pub struct Gfx {
     dc: ID2D1DeviceContext,
 }
 
-pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+pub const fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: l, top: t, right: r, bottom: b }
 }
 

@@ -51,6 +51,11 @@ const STEP: f32 = ROW + 6.0;
 const MODE_H: f32 = 110.0;
 /// Abstand der Kategorien in der Leiste
 const TAB_H: f32 = 40.0;
+/// Suchfeld ueber den Kategorien, dahinter beginnt die Leiste.
+const FIND: D2D_RECT_F = rect(10.0, 10.0, SIDE - 4.0, 42.0);
+const TABS_TOP: f32 = 52.0;
+/// So viele Treffer passen auf die Seite.
+const HITS: usize = 8;
 /// Zeilen der Textbausteine: so viele passen auf die Seite, der Rest laesst sich scrollen.
 const SHOWN: usize = 12;
 const T_TOP: f32 = BAR + 28.0;
@@ -95,6 +100,10 @@ const TABS: [(Tab, char, &str); 10] = [
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Ctl {
     Tab(Tab),
+    /// Suche nach Einstellungen
+    Find,
+    /// Treffer der Suche
+    Hit(u8),
     Hotkey,
     Autostart,
     Percent,
@@ -148,7 +157,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 100;
+    const COUNT: usize = 101 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -170,6 +179,8 @@ impl Ctl {
             Ctl::Tab(t) => 89 + t as usize,
             Ctl::Act(n) => 19 + n as usize,
             Ctl::Lang => 99,
+            Ctl::Find => 100,
+            Ctl::Hit(n) => 101 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -192,7 +203,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter)
+        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
     }
 
     /// Zeile der Textbausteine
@@ -215,6 +226,71 @@ impl Ctl {
     }
 }
 
+/// Eine Einstellung, die sich ueber das Suchfeld finden laesst
+struct Spot {
+    ctl: Ctl,
+    tab: Tab,
+    de: &'static str,
+    /// Weitere Suchworte in beiden Sprachen
+    words: &'static str,
+}
+
+const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot {
+    Spot { ctl, tab, de, words }
+}
+
+const SPOTS: [Spot; 27] = [
+    spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
+    spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
+    spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
+    spot(Tab::General, Ctl::Lang, "Sprache", "deutsch englisch english german übersetzung translation"),
+    spot(Tab::General, Ctl::Latest, "Neueste Version ansehen", "update aktualisieren download github"),
+    spot(Tab::View, Ctl::Mode(true), "Fenstermodus", "kompakt erweitert compact expanded größe layout"),
+    spot(Tab::View, Ctl::Favorites, "Favoriten im Kompakt-Modus", "angepinnt pins symbole pinned icons"),
+    spot(Tab::View, Ctl::Glass, "Transparenz des Suchfensters", "durchsichtig acryl glas deckkraft acrylic opacity blur"),
+    spot(Tab::View, Ctl::Resume, "Nach dem Schließen im Untermenü bleiben", "sekunden zurück startseite merken seconds timeout"),
+    spot(Tab::Windows, Ctl::Percent, "Größe bei „Fast maximieren“", "prozent fenster percent window size"),
+    spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
+    spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
+    spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
+    spot(Tab::Design, Ctl::Auto, "Automatischer Wechsel", "dunkel hell dark light auto uhrzeit sonne sonnenaufgang sonnenuntergang zeitplan theme sunrise sunset schedule times"),
+    spot(Tab::Design, Ctl::Here, "Standort holen", "breitengrad längengrad koordinaten ort location latitude longitude"),
+    spot(Tab::Design, Ctl::Wall(false), "Hintergrundbild hell", "wallpaper bild light picture background"),
+    spot(Tab::Design, Ctl::Wall(true), "Hintergrundbild dunkel", "wallpaper bild dark picture background"),
+    spot(Tab::Texts, Ctl::New, "Neues Snippet", "textbaustein text vorlage e-mail hinzufügen anlegen template add create"),
+    spot(Tab::Clips, Ctl::ClipsOn, "Kopiertes merken", "zwischenablage verlauf clipboard history copy"),
+    spot(Tab::Clips, Ctl::ClipKey, "Verlauf direkt öffnen", "hotkey tastenkombination tasten shortcut zwischenablage clipboard"),
+    spot(Tab::Clips, Ctl::ClipDays, "Aufbewahren", "tage dauer zwischenablage clipboard days duration"),
+    spot(Tab::Clips, Ctl::Wipe, "Verlauf löschen", "leeren entfernen zwischenablage clipboard delete remove"),
+    spot(Tab::Games, Ctl::GamesOn, "Spiele automatisch erkennen", "steam epic gog ubisoft ea riot rockstar battle.net xbox launcher"),
+    spot(Tab::Games, Ctl::GamesKey, "Spieleliste öffnen", "hotkey tastenkombination tasten shortcut games"),
+    spot(Tab::Games, Ctl::AddGame, "Spiel hinzufügen", "datei auswählen exe add"),
+    spot(Tab::Games, Ctl::ResetGames, "Eigene Markierungen", "zurücksetzen ausgeblendet reset hidden"),
+    spot(Tab::Names, Ctl::Filter, "Kürzel für Programme", "alias eigener name umbenennen spitzname abkürzung rename shortcut"),
+];
+
+/// Alle Einstellungen samt den Schaltern der Aktionen
+fn spots() -> impl Iterator<Item = Spot> {
+    let acts = GROUPS.iter().enumerate().map(|(n, g)| spot(Tab::Acts, Ctl::Act(n as u8), g.2, g.3));
+    SPOTS.into_iter().chain(acts)
+}
+
+impl Spot {
+    fn score(&self, q: &str) -> Option<f32> {
+        let s = |t: &str, less: f32| search::score(q, &search::normalize(t)).map(|v| v - less);
+        let page = TABS[self.tab as usize].2;
+        let all = [
+            s(self.de, 0.0),
+            s(lang::english(self.de), 0.0),
+            s(self.words, 10.0),
+            s(lang::english(self.words), 10.0),
+            s(page, 20.0),
+            s(lang::english(page), 20.0),
+        ];
+        all.into_iter().flatten().max_by(f32::total_cmp)
+    }
+}
+
 /// Was Strg+Z zurueckholt
 enum Gone {
     Text(Snippet),
@@ -233,7 +309,7 @@ fn lang_index(l: Lang) -> usize {
 
 #[cfg(test)]
 pub fn all_texts() -> impl Iterator<Item = &'static str> {
-    TABS.iter().map(|t| t.2).chain(MODES.iter().map(|m| m.1))
+    TABS.iter().map(|t| t.2).chain(MODES.iter().map(|m| m.1)).chain(SPOTS.iter().map(|s| s.de))
 }
 
 /// Was die App nach einer Eingabe tun soll.
@@ -300,6 +376,10 @@ pub struct Settings {
     /// Alle Programme und Befehle: Kennung und Name
     programs: Vec<(String, String)>,
     filter: Edit,
+    /// Suche nach Einstellungen: Eingabe, Treffer und der gewaehlte davon
+    find: Edit,
+    hits: Vec<Spot>,
+    pick: usize,
     icons: RefCell<HashMap<Rc<str>, Icon>>,
     /// Bestellte Symbole
     asked: HashSet<String>,
@@ -511,6 +591,9 @@ impl Settings {
                     texts: Vec::new(),
                     programs: Vec::new(),
                     filter: Edit::default(),
+                    find: Edit::default(),
+                    hits: Vec::new(),
+                    pick: 0,
                     rows: Vec::new(),
                     names: Vec::new(),
                     first: 0,
@@ -625,7 +708,7 @@ impl Settings {
             return false;
         }
         // Nur die Tabelle mit den Kuerzeln ordnet sich neu, anderswo bleibt die Auswahl.
-        if self.tab == Tab::Names {
+        if self.tab == Tab::Names && !self.searching() {
             self.move_focus(None);
         }
         self.programs = list;
@@ -699,6 +782,7 @@ impl Settings {
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
             Ctl::Filter => Some(&mut self.filter),
+            Ctl::Find => Some(&mut self.find),
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get_mut(self.first + r as usize),
             Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
             Ctl::Text(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.1),
@@ -769,6 +853,7 @@ impl Settings {
     /// Zeigt die Textbausteine ab `first`. Der Fokus haengt an der Zeile und wird deshalb vorher geloest.
     fn bar(&self) -> Option<Bar> {
         let top = match self.tab {
+            _ if self.searching() => return None,
             Tab::Names => N_TOP,
             Tab::Texts => T_TOP,
             _ => return None,
@@ -812,7 +897,7 @@ impl Settings {
         // Die Liste der Programme ist lang.
         let step = if self.tab == Tab::Names && delta.unsigned_abs() >= 120 { 3 } else { 1 };
         let to = if delta > 0 { self.first.saturating_sub(step) } else { (self.first + step).min(max) };
-        if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() || self.grab.is_some() {
+        if !matches!(self.tab, Tab::Texts | Tab::Names) || to == self.first || self.recording.is_some() || self.grab.is_some() || self.searching() {
             return Reply::None;
         }
         self.pressed = None;
@@ -887,7 +972,12 @@ impl Settings {
     /// Bedienelemente von oben nach unten; die Reihenfolge gilt auch fuer Tab.
     fn controls(&self) -> Vec<(Ctl, D2D_RECT_F)> {
         let open = self.cfg.auto != Auto::Off;
-        let mut v = Self::tabs();
+        let mut v = vec![(Ctl::Find, FIND)];
+        v.extend(Self::tabs());
+        if self.searching() {
+            v.extend(Self::hit_places(self.hits.len()));
+            return v;
+        }
         v.extend(Self::places(self.tab, if open { 1.0 } else { 0.0 }));
         v.retain(|c| open || !matches!(c.0, Ctl::FieldA | Ctl::FieldB));
         v.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
@@ -900,8 +990,58 @@ impl Settings {
     }
 
     fn tabs() -> Vec<(Ctl, D2D_RECT_F)> {
-        let at = |i: usize| 10.0 + TAB_H * i as f32;
+        let at = |i: usize| TABS_TOP + TAB_H * i as f32;
         TABS.iter().enumerate().map(|(i, t)| (Ctl::Tab(t.0), rect(10.0, at(i), SIDE - 4.0, at(i) + TAB_H - 4.0))).collect()
+    }
+
+    fn hit_places(n: usize) -> impl Iterator<Item = (Ctl, D2D_RECT_F)> {
+        let at = |i: usize| TOP + STEP * i as f32;
+        (0..n.min(HITS)).map(move |i| (Ctl::Hit(i as u8), rect(M, at(i), W - EDGE, at(i) + ROW)))
+    }
+
+    /// Steht etwas im Suchfeld, zeigt die Seite Treffer statt der Kategorie.
+    fn searching(&self) -> bool {
+        !self.find.string().trim().is_empty()
+    }
+
+    /// Nach jeder Aenderung im Suchfeld. `was` = vorher waren schon Treffer zu sehen.
+    fn seek(&mut self, was: bool) {
+        let q = self.find.string();
+        let mut all: Vec<_> = if q.trim().is_empty() { Vec::new() } else { spots().filter_map(|s| Some((s.score(&q)?, s))).collect() };
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.hits = all.into_iter().map(|x| x.1).take(HITS).collect();
+        self.pick = 0;
+        if self.searching() != was {
+            self.side = 1.0;
+            let n = self.secs(NORMAL);
+            self.a_page.restart(0.0, 1.0, n);
+        }
+    }
+
+    fn end_search(&mut self) {
+        let was = self.searching();
+        self.find.set("");
+        self.seek(was);
+        if let Some(o) = self.hover.take_if(|h| matches!(h, Ctl::Hit(_))) {
+            self.a_hover[o.index()] = Anim::new(0.0);
+        }
+    }
+
+    /// Springt zur gefundenen Einstellung und rahmt sie ein.
+    fn open_hit(&mut self, n: usize) -> Reply {
+        let Some(s) = self.hits.get(n) else { return Reply::None };
+        let (tab, ctl) = (s.tab, s.ctl);
+        let a = self.show_tab(tab);
+        // Manches gibt es nur zusammen mit einer anderen Einstellung, dann dorthin.
+        let other = match ctl {
+            Ctl::Favorites => Ctl::Mode(true),
+            Ctl::Here => Ctl::Auto,
+            c => c,
+        };
+        let there = self.controls().iter().any(|c| c.0 == ctl);
+        let b = self.move_focus(Some(if there { ctl } else { other }));
+        self.ring = true;
+        if let Reply::None = a { b } else { a }
     }
 
     /// `expand`: wie weit die Zeile mit den Feldern aufgeklappt ist (0 bis 1).
@@ -996,6 +1136,7 @@ impl Settings {
         }
         let place = self.cfg.lat.is_some() && self.cfg.lon.is_some();
         match self.tab {
+            _ if self.searching() => return if self.hits.is_empty() { "" } else { tr("Enter öffnet die Einstellung, Esc leert die Suche.") }.into(),
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View | Tab::Windows => return String::new(),
             Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
@@ -1050,9 +1191,12 @@ impl Settings {
         self.moving = self.animating();
         let (w, h) = (self.px(W), self.px(H));
         let expand = self.a_expand.get();
-        let mut ctl = Self::places(self.tab, expand);
+        let searching = self.searching();
+        let mut ctl = if searching { Self::hit_places(self.hits.len()).collect() } else { Self::places(self.tab, expand) };
         ctl.retain(|c| c.0.line().is_none_or(|r| r < self.lines()));
         ctl.retain(|c| !matches!(c.0, Ctl::Drop(r) if self.tab == Tab::Names && !self.filled(r as usize)));
+        // Zuletzt, denn das Suchfeld bewegt sich nicht mit der Seite.
+        ctl.push((Ctl::Find, FIND));
         let (texts, names, rows, from, busy) = (&self.texts, &self.names, &self.rows, self.first, &self.busy);
         let (tab, at_tab, page, side) = (self.tab, self.a_tab.get(), self.a_page.get(), self.side);
         let (bar, grab, on_bar) = (self.bar(), self.grab, self.on_bar);
@@ -1108,11 +1252,13 @@ impl Settings {
             // Die Markierung gleitet zur neuen Kategorie.
             let first = tabs[0].1;
             let y = first.top + TAB_H * at_tab;
-            c.fill(rect(first.left, y, first.right, y + first.bottom - first.top), 5.0, t.select());
-            c.fill(rect(first.left, y + 10.0, first.left + 3.0, y + 26.0), 1.5, t.accent);
+            if !searching {
+                c.fill(rect(first.left, y, first.right, y + first.bottom - first.top), 5.0, t.select());
+                c.fill(rect(first.left, y + 10.0, first.left + 3.0, y + 26.0), 1.5, t.accent);
+            }
             for (n, ((k, r), (_, glyph, name))) in tabs.iter().zip(TABS).enumerate() {
                 let i = k.index();
-                let near = (1.0 - (at_tab - n as f32).abs()).clamp(0.0, 1.0);
+                let near = if searching { 0.0 } else { (1.0 - (at_tab - n as f32).abs()).clamp(0.0, 1.0) };
                 let hl = t.select();
                 c.fill(*r, 5.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
                 c.text(&glyph.to_string(), icon, rect(r.left + 8.0, r.top, r.left + 40.0, r.bottom), mix(t.text2(), t.accent, near));
@@ -1122,7 +1268,7 @@ impl Settings {
                 }
             }
             c.page(side * 16.0 * (1.0 - page), page);
-            c.text(tr(TABS[tab as usize].2), head, rect(M, 14.0, W - EDGE, BAR - 6.0), t.text());
+            c.text(if searching { tr("Suchergebnisse") } else { tr(TABS[tab as usize].2) }, head, rect(M, 14.0, W - EDGE, BAR - 6.0), t.text());
             let row_h = |y: f32, h: f32, title: &str, sub: &str| {
                 let r = rect(M, y, W - EDGE, y + h);
                 c.fill(r, 6.0, card);
@@ -1140,6 +1286,11 @@ impl Settings {
             // Beim Aufklappen nur zeigen, was schon Platz hat, sonst ueberlappen sich Zeilen.
             let gap = rect(0.0, nth(1.0) - 3.0, W, nth(1.0) - 3.0 + STEP * expand);
             match tab {
+                _ if searching => {
+                    if self.hits.is_empty() {
+                        c.text(tr("Keine Treffer"), body, rect(M + 2.0, TOP, W - EDGE, TOP + 32.0), t.text2());
+                    }
+                }
                 Tab::General => {
                     row(nth(0.0), tr("Husch öffnen"), if note.is_empty() { tr("Tastenkombination, gilt überall in Windows") } else { note });
                     row(nth(1.0), tr("Mit Windows starten"), tr("Wartet dann unsichtbar neben der Uhr"));
@@ -1229,6 +1380,7 @@ impl Settings {
                 c.fill(rect(W - 9.5 - half, y, W - 9.5 + half, y + b.len), half, ink);
             }
             let end = match tab {
+                _ if searching => W - EDGE,
                 Tab::General => W - EDGE - 232.0,
                 Tab::Texts => W - EDGE - 176.0,
                 _ => W - EDGE,
@@ -1237,6 +1389,9 @@ impl Settings {
 
             for (k, r) in &ctl {
                 let i = k.index();
+                if *k == Ctl::Find {
+                    c.page(0.0, 1.0);
+                }
                 let state = mix(mix(fill[0], fill[1], hov[i]), fill[2], prs[i]);
                 let ink = mix(t.text(), t.text2(), prs[i]);
                 let button = |r: D2D_RECT_F, edge: D2D1_COLOR_F| {
@@ -1245,6 +1400,21 @@ impl Settings {
                 };
                 match k {
                     Ctl::Tab(_) => {}
+                    Ctl::Hit(n) => {
+                        let Some(s) = self.hits.get(*n as usize) else { continue };
+                        let on = focus == Some(Ctl::Find) && self.pick == *n as usize;
+                        c.fill(*r, 6.0, card);
+                        let hl = t.select();
+                        c.fill(*r, 6.0, D2D1_COLOR_F { a: hl.a * if on { 1.0 } else { 0.6 * hov[i] * (1.0 - 0.4 * prs[i]) }, ..hl });
+                        c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
+                        if on {
+                            c.fill(rect(r.left, r.top + 18.0, r.left + 3.0, r.bottom - 18.0), 1.5, t.accent);
+                        }
+                        let (_, glyph, page) = TABS[s.tab as usize];
+                        c.text(&glyph.to_string(), icon, rect(r.left + 10.0, r.top, r.left + 42.0, r.bottom), t.text2());
+                        c.text(tr(s.de), body, rect(r.left + 52.0, r.top + 7.0, r.right - 40.0, r.top + 29.0), t.text());
+                        c.text(tr(page), small, rect(r.left + 52.0, r.top + 28.0, r.right - 40.0, r.top + 48.0), t.text2());
+                    }
                     Ctl::Hotkey => {
                         let rec = rec == Some(Ctl::Hotkey);
                         button(*r, if rec { t.accent } else { border });
@@ -1387,7 +1557,7 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter => {
+                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
@@ -1395,6 +1565,7 @@ impl Settings {
                             Ctl::Resume => (er, valid[4]),
                             Ctl::ClipDays => (ed, valid[5]),
                             Ctl::Filter => (&self.filter, true),
+                            Ctl::Find => (&self.find, true),
                             Ctl::Name(n) if tab == Tab::Names => (&names[from + *n as usize], true),
                             Ctl::Name(n) => (&texts[from + *n as usize].0, true),
                             Ctl::Text(n) => (&texts[from + *n as usize].1, true),
@@ -1402,7 +1573,8 @@ impl Settings {
                             _ => (eb, valid[2]),
                         };
                         let fade = if folds { expand } else { 1.0 };
-                        let (l, x) = text_line(g, body, e, r)?;
+                        let inner = room(*k, r);
+                        let (l, x) = text_line(g, body, e, &inner)?;
                         if folds {
                             c.push_clip(gap);
                         }
@@ -1423,10 +1595,14 @@ impl Settings {
                         }
                         let hint = match k {
                             Ctl::Filter => tr("Programme durchsuchen …"),
+                            Ctl::Find => tr("Einstellung suchen …"),
                             Ctl::Name(_) if tab == Tab::Names => if lang::en() { "Alias" } else { "Kürzel" },
                             _ => "",
                         };
-                        c.clip(rect(r.left + 4.0, r.top, r.right - 4.0, r.bottom - 2.0), || {
+                        if *k == Ctl::Find {
+                            c.text("\u{E721}", icon, rect(inner.right, r.top, r.right - 2.0, r.bottom), t.text2());
+                        }
+                        c.clip(rect(r.left + 4.0, r.top, inner.right - 4.0, r.bottom - 2.0), || {
                             if e.text.is_empty() && !hint.is_empty() {
                                 c.text(hint, body, rect(x, r.top, r.right, r.bottom), t.text3());
                             }
@@ -1606,8 +1782,10 @@ impl Settings {
 
     /// Wechselt die Kategorie. Gueltige Eingaben gelten, ungueltige verfallen.
     pub fn show_tab(&mut self, t: Tab) -> Reply {
+        let was = self.searching();
+        self.end_search();
         if t == self.tab {
-            return Reply::None;
+            return if was { self.move_focus(Some(Ctl::Tab(t))) } else { Reply::None };
         }
         let r = self.move_focus(Some(Ctl::Tab(t)));
         self.sure = None;
@@ -1632,6 +1810,8 @@ impl Settings {
     fn activate(&mut self, c: Ctl) -> Reply {
         match c {
             Ctl::Tab(t) => self.show_tab(t),
+            Ctl::Hit(n) => self.open_hit(n as usize),
+            Ctl::Find => self.open_hit(self.pick),
             Ctl::Hotkey => {
                 self.recording = Some(c);
                 Reply::Record
@@ -1832,13 +2012,14 @@ impl Settings {
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
             Ctl::Filter => &self.filter,
+            Ctl::Find => &self.find,
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get(self.first + r as usize)?,
             Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
             Ctl::Text(r) => &self.texts.get(self.first + r as usize)?.1,
             _ => return None,
         };
         let r = self.controls().into_iter().find(|k| k.0 == c)?.1;
-        let (l, x0) = text_line(&self.gfx, &self.body, e, &r).ok()?;
+        let (l, x0) = text_line(&self.gfx, &self.body, e, &room(c, &r)).ok()?;
         let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
         unsafe { l.HitTestPoint(x as f32 / self.scale - x0, 16.0, &mut trail, &mut inside, &mut m).ok()? };
         Some((m.textPosition + if trail.as_bool() { m.length } else { 0 }) as usize)
@@ -1977,18 +2158,21 @@ impl Settings {
     }
 
     pub fn char(&mut self, c: u16) {
-        // Wer im Bereich "Kürzel" einfach lostippt, sucht.
-        if self.tab == Tab::Names && c > 32 && !self.focus.is_some_and(Ctl::is_field) {
-            self.move_focus(Some(Ctl::Filter));
+        // Wer einfach lostippt, sucht: im Bereich "Kürzel" nach Programmen, sonst nach Einstellungen.
+        if c > 32 && self.recording.is_none() && !self.focus.is_some_and(Ctl::is_field) {
+            self.move_focus(Some(if self.tab == Tab::Names && !self.searching() { Ctl::Filter } else { Ctl::Find }));
         }
-        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter));
+        let was = self.searching();
+        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find));
         if (c > 32 || c == 32 && free)
             && let Some(e) = self.focus.and_then(|f| self.field(f))
         {
             e.insert(&[c]);
             self.blink();
-            if self.focus == Some(Ctl::Filter) {
-                self.arrange();
+            match self.focus {
+                Some(Ctl::Filter) => self.arrange(),
+                Some(Ctl::Find) => self.seek(was),
+                _ => {}
             }
         }
     }
@@ -2059,6 +2243,19 @@ impl Settings {
         };
         if let Some(n) = jump {
             return self.show_tab(TABS[n].0);
+        }
+        if cmd && !shift && vk == VK_F {
+            return self.move_focus(Some(Ctl::Find));
+        }
+        let was = self.searching();
+        if was && self.focus == Some(Ctl::Find) && matches!(vk, VK_UP | VK_DOWN) {
+            let last = self.hits.len().saturating_sub(1);
+            self.pick = if vk == VK_UP { self.pick.saturating_sub(1) } else { (self.pick + 1).min(last) };
+            return Reply::None;
+        }
+        if was && vk == VK_ESCAPE {
+            self.end_search();
+            return self.move_focus(Some(Ctl::Find));
         }
         if matches!(self.tab, Tab::Texts | Tab::Names) {
             if vk == VK_Z && cmd && self.gone.is_some() {
@@ -2152,6 +2349,9 @@ impl Settings {
         if f == Ctl::Filter && matches!(vk, VK_BACK | VK_DELETE | VK_V) {
             self.arrange();
         }
+        if f == Ctl::Find && matches!(vk, VK_BACK | VK_DELETE | VK_V) {
+            self.seek(was);
+        }
         Reply::None
     }
 }
@@ -2162,6 +2362,11 @@ fn text_x(l: &IDWriteTextLayout, i: usize) -> f32 {
         let _ = l.HitTestTextPosition(i as u32, false, &mut x, &mut y, &mut m);
     }
     x
+}
+
+/// Platz fuer den Text in einem Feld: im Suchfeld steht rechts die Lupe.
+fn room(c: Ctl, r: &D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F { right: r.right - if c == Ctl::Find { 30.0 } else { 0.0 }, ..*r }
 }
 
 /// Textzeile eines Felds samt linker Kante; langer Text wird zum Cursor hin verschoben.
@@ -2179,7 +2384,7 @@ mod tests {
         let all = [Tab::General, Tab::View, Tab::Windows, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
         // Die beiden Tabellen teilen sich ihre Zeilen, zu sehen ist immer nur eine.
         let mut ctls: Vec<Ctl> = Vec::new();
-        for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()) {
+        for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).chain(Settings::hit_places(HITS)).chain([(Ctl::Find, FIND)]) {
             if !ctls.contains(&c) {
                 ctls.push(c);
             }
@@ -2189,6 +2394,29 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!((seen.len(), seen.last()), (n, Some(&(Ctl::COUNT - 1))));
+    }
+    /// Eine neue Einstellung soll man auch suchen koennen, und zwar in ihrer Kategorie.
+    #[test]
+    fn everything_can_be_found() {
+        for t in TABS.map(|t| t.0) {
+            for (c, _) in Settings::places(t, 1.0) {
+                // Zweite Haelfte einer Zeile oder Teil einer Tabelle
+                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_)) || c.line().is_some();
+                assert!(part || spots().any(|s| s.ctl == c && s.tab == t), "{c:?} fehlt in SPOTS");
+            }
+        }
+    }
+    #[test]
+    fn finds_settings() {
+        for (q, want) in [
+            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fast max", Ctl::Percent),
+            ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest),
+        ] {
+            let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");
+        }
+        assert!(!spots().any(|s| s.score("qqxyz").is_some()));
     }
     #[test]
     fn slider() {

@@ -90,6 +90,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - File search with `'` and Space (shortcut configurable): finds files and folders on all fixed drives in milliseconds
   and can stay open for up to 2 minutes after closing. The index refreshes itself daily, or
   immediately with "Rebuild file index"
+- Settings window with its own search (just start typing, or Ctrl+F) that jumps straight to the setting you need
 - Export and import settings, for example for a second device (without location and wallpapers)
 - Tray icon with its own menu, and autostart (can be turned off)
 
