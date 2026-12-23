@@ -1,9 +1,50 @@
+<div align="center">
+
+<img src="docs/logo.png" width="96" alt="">
+
 # Husch
 
-Schlanker, nativer Launcher für Windows 11, geschrieben in Rust. Die Oberfläche
-nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
+**Schlanker, nativer Launcher für Windows 11**
+
+Programme, Dateien und Befehle mit ein paar Tasten. Geschrieben in Rust, ohne WebView, Konto oder Telemetrie.
+
+[**Herunterladen**](https://github.com/speedy1804/husch/releases/latest) · [Funktionen](#funktionen) · [Installieren](#installieren) · [Sicherheit](#sicherheit)
+
+<img src="docs/start.png" width="820" alt="Das Suchfenster von Husch mit angepinnten Programmen und Befehlen">
+
+</div>
+
+## Warum Husch
+
+- **Schlank:** in eigenen Messungen meist rund 20 MB Arbeitsspeicher, eine einzige Datei von etwa 1,4 MB
+- **Nativ:** gezeichnet mit Direct2D, DirectWrite und DirectComposition, passend zu Windows 11 in hell und dunkel
+- **Privat:** kein eigener Netzwerkcode, keine Telemetrie, läuft ohne Adminrechte
+- **Ganz mit der Tastatur bedienbar:** Alt+Leertaste öffnet Husch, Strg+K zeigt, was mit der Auswahl geht
+
+## Einblicke
+
+| Aktionen mit Strg+K | Zwischenablage-Verlauf |
+|:---:|:---:|
+| <img src="docs/aktionen.png" alt="Liste der Aktionen zu Excel"> | <img src="docs/zwischenablage.png" alt="Verlauf der Zwischenablage mit Beispieltexten"> |
+| **Heller Modus** | **Einstellungen** |
+| <img src="docs/hell.png" alt="Das Suchfenster im hellen Modus"> | <img src="docs/einstellungen.png" alt="Einstellungen mit den Aktionen für Programme"> |
+
+<sub>Die Bilder zeigen Beispieldaten und das Fenster ohne Transparenz.</sub>
 
 ## Funktionen
+
+- **Suchen und starten:** Apps, Dateien, Ordner und Seiten der Windows-Einstellungen, mit eigenen Kürzeln wie „DC“ für Discord
+- **Aktionen für Programme:** neues Word-Dokument, privates Browserfenster, Aufnahme mit ShareX, Ordner in VS Code öffnen
+- **Fenster anordnen:** zentrieren oder fast maximieren
+- **Zwischenablage-Verlauf und Textbausteine:** Kopiertes wiederfinden, eigene Texte per Hotkey eintippen
+- **Rechner und Umrechner** direkt im Suchfeld
+- **Auto Dark Mode:** wechselt nach Uhrzeit oder Sonnenstand, samt Hintergrundbild
+- **Spiele** aus Steam, Epic, GOG, Xbox und weiteren an einem Ort
+
+<details>
+<summary><b>Alle Funktionen im Detail</b></summary>
+
+<br>
 
 - Suchfenster per Hotkey (Standard Alt+Leertaste, änderbar)
 - Apps aus Startmenü und Store suchen und starten, häufig genutzte oben
@@ -42,6 +83,8 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
   sofort mit „Datei-Index neu aufbauen“
 - Einstellungen exportieren und importieren, etwa für ein zweites Gerät (ohne Standort und Hintergrundbilder)
 - Tray-Symbol mit eigenem Menü und Autostart (abschaltbar)
+
+</details>
 
 ## Installieren
 
@@ -93,7 +136,3 @@ geheimer Schlüssel sofort gelöscht wird. `-Entfernen` macht beides rückgängi
 - Autostart steht in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 - Einstellungen, Nutzungszähler und Datei-Index liegen nur in `%APPDATA%\Husch`. Der Index
   enthält Namen, Ordner und Änderungsdatum, keine Inhalte
-
-## Geplant
-
-- eigene Hotkeys für einzelne Befehle
