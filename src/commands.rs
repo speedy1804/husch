@@ -1,6 +1,6 @@
 //! Alle Befehle an einer Stelle. Die feste `id` steht in Nutzungsdaten und kann
 //! spaeter auch in den Einstellungen einem Hotkey zugeordnet werden.
-use crate::{search, system::Sys};
+use crate::{lang, search, system::Sys};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
@@ -10,6 +10,8 @@ pub enum Cmd {
     AutoDark,
     /// Seite mit der Transparenz des Suchfensters
     Glass,
+    /// Seite mit der Sprache von Husch
+    Lang,
     Files,
     /// Seite mit allen Spielen
     Games,
@@ -36,7 +38,8 @@ pub enum Cmd {
 pub struct Command {
     pub cmd: Cmd,
     pub id: &'static str,
-    pub title: &'static str,
+    /// Deutscher Titel, zum Anzeigen `title()`
+    pub de: &'static str,
     /// Weitere volle Namen, auch englische wie in anderen Launchern; zaehlen so viel wie der Titel.
     pub names: &'static [&'static str],
     /// Weitere Suchwoerter.
@@ -45,10 +48,15 @@ pub struct Command {
 }
 
 impl Command {
+    pub fn title(&self) -> &'static str {
+        lang::tr(self.de)
+    }
+
+    /// Gesucht wird immer in beiden Sprachen.
     pub fn score(&self, q: &str) -> Option<f32> {
         let s = |t: &str| search::score(q, &search::normalize(t));
         let names = self.names.iter().filter_map(|n| s(n));
-        names.chain(s(self.title)).chain(s(self.words).map(|v| v - 10.0)).max_by(f32::total_cmp)
+        names.chain([s(self.de), s(lang::english(self.de))].into_iter().flatten()).chain(s(self.words).map(|v| v - 10.0)).max_by(f32::total_cmp)
     }
 }
 
@@ -56,7 +64,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Center,
         id: "husch:center",
-        title: "Zentrieren",
+        de: "Zentrieren",
         names: &["Center Window"],
         words: "fenster mitte centre",
         glyph: '\u{E9A6}',
@@ -64,7 +72,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::AlmostMax,
         id: "husch:almost-max",
-        title: "Fast maximieren",
+        de: "Fast maximieren",
         names: &["Almost Maximize"],
         words: "fenster gross window maximise",
         glyph: '\u{E740}',
@@ -72,7 +80,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::ToggleTheme,
         id: "husch:toggle-theme",
-        title: "Dark/Light Mode umschalten",
+        de: "Dark/Light Mode umschalten",
         names: &["Toggle System Appearance"],
         words: "dunkel hell theme design nacht tag dunkelmodus hellmodus switch",
         glyph: '\u{E793}',
@@ -80,7 +88,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::AutoDark,
         id: "husch:auto-dark",
-        title: "Auto Dark Mode",
+        de: "Auto Dark Mode",
         names: &["Automatischer Dark Mode"],
         words: "zeitplan schedule sonne sunrise sunset uhrzeit wallpaper hintergrundbild automatisch dunkel hell",
         glyph: '\u{E706}',
@@ -88,7 +96,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Glass,
         id: "husch:glass",
-        title: "Transparenz",
+        de: "Transparenz",
         names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
         words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
         glyph: '\u{E790}',
@@ -96,7 +104,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Games,
         id: "husch:games",
-        title: "Spiele",
+        de: "Spiele",
         names: &["Games", "Game Launcher", "Search Games", "Spielebibliothek"],
         words: "steam epic gog ubisoft ea riot rockstar xbox gaming zocken bibliothek library",
         glyph: '\u{E7FC}',
@@ -105,7 +113,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Files,
         id: "husch:files",
-        title: "Dateien suchen",
+        de: "Dateien suchen",
         names: &["Search Files", "File Search", "Dateisuche"],
         words: "ordner find explorer folder",
         glyph: '\u{EC50}',
@@ -113,7 +121,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Reindex,
         id: "husch:reindex",
-        title: "Datei-Index neu aufbauen",
+        de: "Datei-Index neu aufbauen",
         names: &["Rebuild File Index", "Reindex Files", "Index neu aufbauen", "Dateiindex neu aufbauen"],
         words: "dateisuche ordner aktualisieren erstellen refresh",
         glyph: '\u{E72C}',
@@ -121,7 +129,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Clips,
         id: "husch:clips",
-        title: "Zwischenablage-Verlauf",
+        de: "Zwischenablage-Verlauf",
         names: &["Clipboard History", "Zwischenablage", "Verlauf der Zwischenablage"],
         words: "kopiert kopieren einfügen copy paste clipboard bilder screenshots dateien",
         glyph: '\u{F0E3}',
@@ -129,7 +137,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Texts,
         id: "husch:texts",
-        title: "Textbausteine",
+        de: "Textbausteine",
         names: &["Snippets", "Search Snippets"],
         words: "text ersetzung kürzel vorlagen einfügen bearbeiten löschen",
         glyph: '\u{E8D2}',
@@ -137,7 +145,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Names,
         id: "husch:names",
-        title: "Kürzel",
+        de: "Kürzel",
         names: &["Eigene Namen", "Shortcuts", "Aliases", "Alias", "Spitznamen", "Kurznamen"],
         words: "programme apps umbenennen abkürzung name",
         glyph: '\u{E8EC}',
@@ -145,7 +153,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::NewText,
         id: "husch:new-text",
-        title: "Neuer Textbaustein",
+        de: "Neuer Textbaustein",
         names: &["Create Snippet", "New Snippet", "Textbaustein anlegen"],
         words: "text ersetzung hinzufügen erstellen",
         glyph: '\u{E710}',
@@ -153,15 +161,23 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Settings,
         id: "husch:settings",
-        title: "Husch-Einstellungen",
+        de: "Husch-Einstellungen",
         names: &["Settings", "Einstellungen", "Husch Settings"],
         words: "optionen preferences hotkey autostart",
         glyph: '\u{E713}',
     },
     Command {
+        cmd: Cmd::Lang,
+        id: "husch:language",
+        de: "Sprache",
+        names: &["Change Language", "Sprache ändern", "Husch-Sprache"],
+        words: "deutsch german english englisch",
+        glyph: '\u{F2B7}',
+    },
+    Command {
         cmd: Cmd::Export,
         id: "husch:export",
-        title: "Husch-Einstellungen exportieren",
+        de: "Husch-Einstellungen exportieren",
         names: &["Export Settings"],
         words: "sichern speichern backup sync",
         glyph: '\u{EDE1}',
@@ -169,7 +185,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Import,
         id: "husch:import",
-        title: "Husch-Einstellungen importieren",
+        de: "Husch-Einstellungen importieren",
         names: &["Import Settings"],
         words: "laden wiederherstellen restore sync",
         glyph: '\u{E8B5}',
@@ -177,7 +193,7 @@ pub const ALL: &[Command] = &[
     Command {
         cmd: Cmd::Quit,
         id: "husch:quit",
-        title: "Husch beenden",
+        de: "Husch beenden",
         names: &["Quit Husch"],
         words: "exit close schliessen",
         glyph: '\u{E7E8}',
@@ -189,7 +205,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Lock),
         id: "system:lock",
-        title: "Sperren",
+        de: "Sperren",
         names: &["Lock Screen", "PC sperren"],
         words: "bildschirm abschliessen",
         glyph: '\u{E72E}',
@@ -197,7 +213,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Sleep),
         id: "system:sleep",
-        title: "Energie sparen",
+        de: "Energie sparen",
         names: &["Sleep", "Standby"],
         words: "schlafen schlafmodus pc",
         glyph: '\u{E708}',
@@ -205,7 +221,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Hibernate),
         id: "system:hibernate",
-        title: "Ruhezustand",
+        de: "Ruhezustand",
         names: &["Hibernate"],
         words: "schlafen pc",
         glyph: '\u{E708}',
@@ -213,7 +229,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Restart),
         id: "system:restart",
-        title: "Neu starten",
+        de: "Neu starten",
         names: &["Restart", "Neustart", "Reboot"],
         words: "pc computer windows",
         glyph: '\u{E777}',
@@ -221,7 +237,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Shutdown),
         id: "system:shutdown",
-        title: "Herunterfahren",
+        de: "Herunterfahren",
         names: &["Shut Down", "Shutdown", "Ausschalten"],
         words: "pc computer windows power off",
         glyph: '\u{E7E8}',
@@ -229,7 +245,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::LogOff),
         id: "system:logoff",
-        title: "Abmelden",
+        de: "Abmelden",
         names: &["Log Out", "Sign Out", "Logoff"],
         words: "benutzer konto windows",
         glyph: '\u{F3B1}',
@@ -237,7 +253,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::EmptyBin),
         id: "system:empty-bin",
-        title: "Papierkorb leeren",
+        de: "Papierkorb leeren",
         names: &["Empty Recycle Bin", "Empty Trash"],
         words: "müll löschen",
         glyph: '\u{E74D}',
@@ -245,7 +261,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Mute),
         id: "system:mute",
-        title: "Ton an/aus",
+        de: "Ton an/aus",
         names: &["Mute", "Stummschalten"],
         words: "lautstärke lautlos sound unmute",
         glyph: '\u{E74F}',
@@ -253,7 +269,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Louder),
         id: "system:louder",
-        title: "Lauter",
+        de: "Lauter",
         names: &["Volume Up"],
         words: "lautstärke ton sound",
         glyph: '\u{E995}',
@@ -261,7 +277,7 @@ pub const SYSTEM: &[Command] = &[
     Command {
         cmd: Cmd::Sys(Sys::Quieter),
         id: "system:quieter",
-        title: "Leiser",
+        de: "Leiser",
         names: &["Volume Down"],
         words: "lautstärke ton sound",
         glyph: '\u{E993}',
@@ -340,6 +356,15 @@ mod tests {
             ("mute", Cmd::Sys(Sys::Mute)),
             ("lauter", Cmd::Sys(Sys::Louder)),
             ("leiser", Cmd::Sys(Sys::Quieter)),
+            ("sprache", Cmd::Lang),
+            ("language", Cmd::Lang),
+            ("english", Cmd::Lang),
+            ("clipboard history", Cmd::Clips),
+            ("aliases", Cmd::Names),
+            ("rebuild", Cmd::Reindex),
+            ("transparency", Cmd::Glass),
+            ("volume up", Cmd::Sys(Sys::Louder)),
+            ("empty recycle", Cmd::Sys(Sys::EmptyBin)),
         ] {
             let best = ALL.iter().chain(SYSTEM).filter_map(|c| c.score(q).map(|s| (s, c.cmd))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");

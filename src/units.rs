@@ -27,25 +27,25 @@ const GROUPS: &[Group] = &[
         units: &[
             u("nm", 1e-9, &["nm", "nanometer"]),
             u("µm", 1e-6, &["µm", "um", "mikrometer", "micrometer"]),
-            u("mm", 1e-3, &["mm", "millimeter"]),
-            u("cm", 1e-2, &["cm", "zentimeter", "centimeter"]),
-            u("dm", 1e-1, &["dm", "dezimeter"]),
+            u("mm", 1e-3, &["mm", "millimeter", "millimeters"]),
+            u("cm", 1e-2, &["cm", "zentimeter", "centimeter", "centimeters"]),
+            u("dm", 1e-1, &["dm", "dezimeter", "decimeter", "decimeters"]),
             u("m", 1.0, &["m", "meter", "metern", "meters"]),
             u("km", 1e3, &["km", "kilometer", "kilometern", "kilometers"]),
             u("Zoll", 0.0254, &["zoll", "in", "inch", "inches", "\""]),
             u("Fuß", 0.3048, &["fuss", "ft", "foot", "feet"]),
             u("Yard", 0.9144, &["yard", "yards", "yd"]),
             u("Meilen", 1609.344, &["meilen", "meile", "mi", "mile", "miles"]),
-            u("Seemeilen", 1852.0, &["seemeilen", "seemeile", "sm", "nmi"]),
+            u("Seemeilen", 1852.0, &["seemeilen", "seemeile", "sm", "nmi", "nautical miles", "nautical mile"]),
         ],
     },
     Group {
         usual: &["g", "kg", "Pfund (lb)", "Unzen"],
         units: &[
-            u("mg", 1e-6, &["mg", "milligramm"]),
+            u("mg", 1e-6, &["mg", "milligramm", "milligram", "milligrams"]),
             u("g", 1e-3, &["g", "gramm", "gram", "grams"]),
-            u("kg", 1.0, &["kg", "kilo", "kilos", "kilogramm", "kilogram"]),
-            u("t", 1e3, &["t", "tonne", "tonnen", "tons"]),
+            u("kg", 1.0, &["kg", "kilo", "kilos", "kilogramm", "kilogram", "kilograms"]),
+            u("t", 1e3, &["t", "tonne", "tonnen", "tons", "tonnes"]),
             u("Pfund (lb)", 0.45359237, &["pfund", "lb", "lbs", "pound", "pounds"]),
             u("Unzen", 0.028349523125, &["unzen", "unze", "oz", "ounce", "ounces"]),
         ],
@@ -66,12 +66,12 @@ const GROUPS: &[Group] = &[
     Group {
         usual: &["ml", "l", "m³", "Gallonen (US)"],
         units: &[
-            u("ml", 1e-3, &["ml", "milliliter"]),
-            u("cl", 1e-2, &["cl", "zentiliter"]),
-            u("dl", 1e-1, &["dl", "deziliter"]),
+            u("ml", 1e-3, &["ml", "milliliter", "milliliters"]),
+            u("cl", 1e-2, &["cl", "zentiliter", "centiliters"]),
+            u("dl", 1e-1, &["dl", "deziliter", "deciliters"]),
             u("l", 1.0, &["l", "liter", "litern", "liters", "litre"]),
-            u("cm³", 1e-3, &["cm³", "cm3", "kubikzentimeter", "ccm"]),
-            u("m³", 1e3, &["m³", "m3", "kubikmeter", "cbm"]),
+            u("cm³", 1e-3, &["cm³", "cm3", "kubikzentimeter", "ccm", "cubic centimeters"]),
+            u("m³", 1e3, &["m³", "m3", "kubikmeter", "cbm", "cubic meters"]),
             u("Gallonen (US)", 3.785411784, &["gallonen", "gallone", "gal", "gallon", "gallons"]),
             u("Pints (US)", 0.473176473, &["pint", "pints", "pt"]),
             u("Cups (US)", 0.2365882365, &["cups", "cup"]),
@@ -81,12 +81,12 @@ const GROUPS: &[Group] = &[
         usual: &["m²", "km²", "ha", "Quadratfuß"],
         units: &[
             u("mm²", 1e-6, &["mm²", "mm2", "quadratmillimeter"]),
-            u("cm²", 1e-4, &["cm²", "cm2", "qcm", "quadratzentimeter"]),
-            u("m²", 1.0, &["m²", "m2", "qm", "quadratmeter"]),
-            u("km²", 1e6, &["km²", "km2", "qkm", "quadratkilometer"]),
-            u("ha", 1e4, &["ha", "hektar"]),
+            u("cm²", 1e-4, &["cm²", "cm2", "qcm", "quadratzentimeter", "square centimeters"]),
+            u("m²", 1.0, &["m²", "m2", "qm", "quadratmeter", "square meters"]),
+            u("km²", 1e6, &["km²", "km2", "qkm", "quadratkilometer", "square kilometers"]),
+            u("ha", 1e4, &["ha", "hektar", "hectares"]),
             u("Acres", 4046.8564224, &["acres", "acre"]),
-            u("Quadratfuß", 0.09290304, &["quadratfuss", "sqft", "ft²", "ft2"]),
+            u("Quadratfuß", 0.09290304, &["quadratfuss", "square feet", "sqft", "ft²", "ft2"]),
         ],
     },
     Group {
@@ -134,7 +134,7 @@ const GROUPS: &[Group] = &[
             u("J", 1.0, &["j", "joule"]),
             u("kJ", 1e3, &["kj", "kilojoule"]),
             u("cal", 4.184, &["cal"]),
-            u("kcal", 4184.0, &["kcal", "kalorien", "kilokalorien"]),
+            u("kcal", 4184.0, &["kcal", "kalorien", "kilokalorien", "calories"]),
             u("Wh", 3600.0, &["wh", "wattstunden"]),
             u("kWh", 3.6e6, &["kwh", "kilowattstunden"]),
         ],
@@ -158,6 +158,11 @@ const GROUPS: &[Group] = &[
         ],
     },
 ];
+
+#[cfg(test)]
+pub fn all_texts() -> impl Iterator<Item = &'static str> {
+    GROUPS.iter().flat_map(|g| g.units).map(|u| u.label)
+}
 
 pub struct Hit {
     pub value: calc::Num,
@@ -185,11 +190,11 @@ pub fn convert(s: &str) -> Option<(Vec<Hit>, bool)> {
     }
     let s = s.replace("->", " → ").replace('=', " = ");
     let words: Vec<&str> = s.split_whitespace().collect();
-    let link = |w: &&str| matches!(w.to_lowercase().as_str(), "in" | "nach" | "zu" | "als" | "to" | "→" | "=");
+    let link = |w: &&str| matches!(w.to_lowercase().as_str(), "in" | "into" | "nach" | "zu" | "als" | "to" | "→" | "=");
     let hit = |v: f64, from: &Unit, to: &'static Unit| {
         let base = v * from.factor + from.shift;
         // Rundungsreste wie 0,30000000000000004 fallen beim Anzeigen weg.
-        Hit { value: calc::Num::real((base - to.shift) / to.factor), unit: to.label }
+        Hit { value: calc::Num::real((base - to.shift) / to.factor), unit: crate::lang::tr(to.label) }
     };
     // Das letzte Bindewort zaehlt, denn "in" ist auch die Abkuerzung fuer Zoll.
     if let Some(p) = words.iter().rposition(link)
@@ -257,6 +262,13 @@ mod tests {
                 assert!(seen.insert(n), "doppelt: {n}");
                 assert_eq!(normalize(n).into_iter().collect::<String>(), *n, "nicht normalisiert");
             }
+        }
+    }
+    #[test]
+    fn english() {
+        crate::lang::set(crate::lang::Lang::En);
+        for (q, want) in [("10 cm to inches", "3.937007874 inches"), ("6 feet in cm", "182.88 cm"), ("5 nautical miles in km", "9.26 km"), ("2 kilograms to pounds", "4.409245244 pounds (lb)"), ("1,500 m into km", "1.5 km"), ("90 minutes in hours", "1.5 hours")] {
+            assert_eq!(show(q), want, "Umrechnung: {q}");
         }
     }
 }

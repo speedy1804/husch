@@ -3,6 +3,7 @@
 //! Statt zu fragen "ist es jetzt Zeit?", wird der letzte faellige Wechsel gesucht.
 //! Wurde er noch nicht ausgefuehrt, wird er nachgeholt, egal ob der PC
 //! ausgeschaltet war oder schlief.
+use crate::{lang::tr, say};
 use crate::config::{Auto, Config};
 use windows::Win32::{
     Foundation::SYSTEMTIME,
@@ -179,11 +180,11 @@ pub fn now() -> i64 {
 pub fn ago(s: i64) -> String {
     const DAY: i64 = 86400;
     match s {
-        ..60 => "gerade eben".into(),
-        60..3600 => format!("vor {} Min.", s / 60),
-        3600..DAY => format!("vor {} Std.", s / 3600),
-        _ if s < 2 * DAY => "vor 1 Tag".into(),
-        _ => format!("vor {} Tagen", s / DAY),
+        ..60 => tr("gerade eben").into(),
+        60..3600 => say!("vor {} Min.", "{} min ago", s / 60),
+        3600..DAY => say!("vor {} Std.", "{} h ago", s / 3600),
+        _ if s < 2 * DAY => tr("vor 1 Tag").into(),
+        _ => say!("vor {} Tagen", "{} days ago", s / DAY),
     }
 }
 

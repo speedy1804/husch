@@ -1,4 +1,5 @@
 //! Tray-Menue im Stil von Windows 11: Acrylic, runde Ecken, Symbole.
+use crate::lang::tr;
 use crate::{
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -39,6 +40,11 @@ const ENTRIES: [(Entry, char, &str); 4] = [
     (Entry::Settings, '\u{E713}', "Einstellungen"),
     (Entry::Quit, '\u{E7E8}', "Beenden"),
 ];
+
+#[cfg(test)]
+pub fn all_texts() -> impl Iterator<Item = &'static str> {
+    ENTRIES.iter().map(|e| e.2)
+}
 
 pub enum Pick {
     Nothing,
@@ -176,7 +182,7 @@ impl Menu {
                 let col = if pressed && sel == Some(i) { t.text2() } else { t.text() };
                 let mut b = [0u8; 4];
                 c.text(glyph.encode_utf8(&mut b), icon, rect(12.0, y, 36.0, y + ITEM), col);
-                c.text(name, body, rect(46.0, y, W, y + ITEM), col);
+                c.text(tr(name), body, rect(46.0, y, W, y + ITEM), col);
                 if *e == Entry::Open {
                     c.text(hotkey, small, rect(100.0, y, W - 16.0, y + ITEM), t.text2());
                 }

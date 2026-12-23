@@ -1,8 +1,8 @@
 //! Seiten der Windows-Einstellungen. Die Adressen (`ms-settings:`) gehoeren zu Windows 11.
 use crate::commands::{Cmd, Command};
 
-const fn page(uri: &'static str, title: &'static str, names: &'static [&'static str], words: &'static str, glyph: char) -> Command {
-    Command { cmd: Cmd::Page(uri), id: uri, title, names, words, glyph }
+const fn page(uri: &'static str, de: &'static str, names: &'static [&'static str], words: &'static str, glyph: char) -> Command {
+    Command { cmd: Cmd::Page(uri), id: uri, de, names, words, glyph }
 }
 
 pub const ALL: &[Command] = &[
@@ -114,6 +114,11 @@ mod tests {
             ("lautstärkemixer", "apps-volume"),
             ("wallpaper", "personalization-background"),
             ("zeitzone", "dateandtime"),
+            ("printers", "printers"),
+            ("refresh rate", "display-advanced"),
+            ("uninstall", "installed-apps"),
+            ("volume mixer", "apps-volume"),
+            ("wi-fi", "network-wifi"),
         ] {
             let best = ALL.iter().filter_map(|c| score(c, q).map(|s| (s, c.id))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(format!("ms-settings:{want}").as_str()), "Suche: {q}");

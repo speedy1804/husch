@@ -1,5 +1,6 @@
 //! Systembefehle: sperren, ausschalten, Papierkorb, Lautstaerke. Laufen im Hilfsprozess.
 //! Husch erzwingt dabei nichts: Programme duerfen wie sonst auch nach Ungespeichertem fragen.
+use crate::lang::tr;
 use windows::{
     Win32::{
         Foundation::*,
@@ -48,10 +49,10 @@ impl Sys {
     /// Was sich nicht zuruecknehmen laesst, fragt vorher nach: Frage und Text der Zustimmung.
     pub fn question(self) -> Option<(&'static str, &'static str)> {
         Some(match self {
-            Self::LogOff => ("Wirklich abmelden?", "Ja, abmelden"),
-            Self::Restart => ("Wirklich neu starten?", "Ja, neu starten"),
-            Self::Shutdown => ("Wirklich herunterfahren?", "Ja, herunterfahren"),
-            Self::EmptyBin => ("Papierkorb endgültig leeren?", "Ja, endgültig leeren"),
+            Self::LogOff => (tr("Wirklich abmelden?"), tr("Ja, abmelden")),
+            Self::Restart => (tr("Wirklich neu starten?"), tr("Ja, neu starten")),
+            Self::Shutdown => (tr("Wirklich herunterfahren?"), tr("Ja, herunterfahren")),
+            Self::EmptyBin => (tr("Papierkorb endgültig leeren?"), tr("Ja, endgültig leeren")),
             _ => return None,
         })
     }

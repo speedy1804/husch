@@ -1,6 +1,7 @@
 //! Zwischenablage-Verlauf: merkt sich kopierte Texte, Bilder und die Pfade kopierter Dateien. Windows meldet jede Aenderung von selbst,
 //! es laeuft also nichts im Hintergrund mit. Gespeichert wird nur verschluesselt (DPAPI),
 //! lesbar ist die Datei nur fuer das eigene Windows-Konto auf diesem PC.
+use crate::{lang::tr, say};
 use crate::{
     apps::{Event, Out},
     index::lower,
@@ -78,20 +79,24 @@ impl Clip {
     }
 
     pub fn label(&self) -> &'static str {
+        tr(self.what())
+    }
+
+    fn what(&self) -> &'static str {
         match self.kind {
             Kind::Text if self.is_link() => "Link",
             Kind::Text => "Text",
-            Kind::Image => "Bild",
+            Kind::Image => tr("Bild"),
             Kind::Files => match self.file() {
-                Some((_, true)) => "Ordner",
-                Some(_) => "Datei",
-                None => "Dateien",
+                Some((_, true)) => tr("Ordner"),
+                Some(_) => tr("Datei"),
+                None => tr("Dateien"),
             },
         }
     }
 
     pub fn glyph(&self) -> char {
-        match self.label() {
+        match self.what() {
             "Link" => '\u{E71B}',
             "Text" => '\u{E8C8}',
             "Bild" => '\u{E8B9}',
@@ -104,14 +109,14 @@ impl Clip {
     pub fn title(&self) -> String {
         match self.kind {
             Kind::Text => {}
-            Kind::Image => return "Bild".into(),
+            Kind::Image => return tr("Bild").into(),
             Kind::Files => {
                 let first = bare(self.text.lines().next().unwrap_or(""));
                 let name = first.rsplit('\\').find(|n| !n.is_empty()).unwrap_or(first);
                 return match self.text.lines().count() {
                     0 | 1 => name.into(),
-                    2 => format!("{name} und 1 weitere"),
-                    n => format!("{name} und {} weitere", n - 1),
+                    2 => say!("{name} und 1 weitere", "{name} and 1 more"),
+                    n => say!("{name} und {} weitere", "{name} and {} more", n - 1),
                 };
             }
         }
@@ -135,7 +140,7 @@ impl Clip {
         match self.kind {
             Kind::Text => match self.text.trim().lines().count() {
                 0 | 1 => ago,
-                n => format!("{ago}  ·  {n} Zeilen"),
+                n => say!("{ago}  ·  {n} Zeilen", "{ago}  ·  {n} lines"),
             },
             Kind::Image => match picture(&self.text) {
                 Some((_, w, h, _)) => format!("{w} × {h}  ·  {ago}"),
@@ -156,7 +161,7 @@ impl Clip {
     /// Alle Woerter der Suche kommen irgendwo im Text vor.
     pub fn has(&self, words: &[String]) -> bool {
         let text = match (self.kind, picture(&self.text)) {
-            (Kind::Image, Some((_, w, h, _))) => format!("bild foto screenshot {w} × {h} {w}x{h}"),
+            (Kind::Image, Some((_, w, h, _))) => format!("bild foto image picture photo screenshot {w} × {h} {w}x{h}"),
             _ => lower(&self.text),
         };
         words.iter().all(|w| text.contains(w.as_str()))

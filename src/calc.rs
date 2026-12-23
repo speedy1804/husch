@@ -1,5 +1,7 @@
 //! Taschenrechner im Suchfeld. Ganze Zahlen werden exakt gerechnet, alles andere als f64.
 
+use crate::lang::tr;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Num {
     pub f: f64,
@@ -32,8 +34,9 @@ impl Num {
         exact.map_or_else(|| Num::real(f(self.f, o.f)), Num::int)
     }
 
-    /// `digits`: gueltige Stellen, `group`: Tausenderpunkte
+    /// `digits`: gueltige Stellen, `group`: Tausendertrennung. Deutsch 1.234,5 und englisch 1,234.5
     pub fn format(&self, digits: usize, group: bool) -> String {
+        let en = crate::lang::en();
         let (s, exp) = match self.int {
             Some(i) => (i.to_string(), None),
             None if self.f != 0.0 && !(1e-6..1e15).contains(&self.f.abs()) => {
@@ -52,12 +55,12 @@ impl Num {
         let mut out = String::from(if whole == "0" && frac.is_empty() { "" } else { sign });
         for (i, c) in whole.chars().enumerate() {
             if group && i > 0 && (whole.len() - i) % 3 == 0 {
-                out.push('.');
+                out.push(if en { ',' } else { '.' });
             }
             out.push(c);
         }
         if !frac.is_empty() {
-            out.push(',');
+            out.push(if en { '.' } else { ',' });
             out += frac;
         }
         if let Some(e) = exp {
@@ -75,12 +78,14 @@ enum Tok {
     Op(char),
 }
 
-/// "1.234,5", "1,234.5", "3,14" und "3.14". Ein einzelner Punkt ist ein Dezimalpunkt.
+/// "1.234,5", "1,234.5", "3,14" und "3.14". Ein einzelner Punkt ist ein Dezimalpunkt,
+/// ein einzelnes Komma auch, ausser auf Englisch vor drei Ziffern wie in "1,234".
 fn number(s: &str) -> Option<Num> {
     let seps: Vec<char> = s.chars().filter(|c| matches!(c, '.' | ',')).collect();
     let mixed = seps.contains(&'.') && seps.contains(&',');
     let decimal = match seps.as_slice() {
         [] => None,
+        [','] if crate::lang::en() && s.split_once(',').is_some_and(|(a, b)| b.len() == 3 && !a.is_empty() && !a.starts_with('0')) => None,
         [c] => Some(*c),
         [.., c] if mixed => Some(*c),
         _ => None,
@@ -174,11 +179,11 @@ fn lex(s: &str) -> Res<Vec<Tok>> {
                     "plus" => '+',
                     "minus" => '-',
                     "x" | "mal" | "von" | "of" | "times" => '*',
-                    "durch" | "geteilt" => '/',
+                    "durch" | "geteilt" | "divided" | "by" => '/',
                     "hoch" => '^',
                     "mod" | "modulo" => 'm',
                     "div" => 'd',
-                    "wurzel" | "sqrt" => 'r',
+                    "wurzel" | "sqrt" | "root" => 'r',
                     "pi" => {
                         v.push(Tok::Num(Num::real(std::f64::consts::PI)));
                         continue;
@@ -190,7 +195,7 @@ fn lex(s: &str) -> Res<Vec<Tok>> {
         };
         // "geteilt durch" und "Wurzel von" sind je nur ein Rechenzeichen.
         match (v.last(), op) {
-            (Some(Tok::Op('/')), '/') if c[at] == 'd' => {}
+            (Some(Tok::Op('/')), '/') if matches!(c[at], 'd' | 'b') => {}
             (Some(Tok::Op('r')), '*') if c[at] == 'v' || c[at] == 'o' => {}
             _ => v.push(Tok::Op(op)),
         }
@@ -237,7 +242,7 @@ impl Parser {
             percent = false;
             let b = self.sign()?.0;
             if c != '*' && b.f == 0.0 {
-                return Err(Error::Math("Durch 0 kann man nicht teilen"));
+                return Err(Error::Math(tr("Durch 0 kann man nicht teilen")));
             }
             // Wie in Python: abgerundet, der Rest hat das Vorzeichen des Teilers.
             let floor = |a: i128, b: i128| Some(a.checked_div(b)? - (a % b != 0 && (a < 0) != (b < 0)) as i128);
@@ -273,7 +278,7 @@ impl Parser {
             // Von rechts nach links: 2^3^2 = 2^9
             let b = self.sign()?.0;
             if a.f == 0.0 && b.f < 0.0 {
-                return Err(Error::Math("Durch 0 kann man nicht teilen"));
+                return Err(Error::Math(tr("Durch 0 kann man nicht teilen")));
             }
             a = a.with(b, |a, b| a.checked_pow(b.try_into().ok()?), f64::powf);
         }
@@ -305,7 +310,7 @@ impl Parser {
             Tok::Op('r') => {
                 let n = self.atom()?;
                 if n.f < 0.0 {
-                    return Err(Error::Math("Keine Wurzel aus negativen Zahlen"));
+                    return Err(Error::Math(tr("Keine Wurzel aus negativen Zahlen")));
                 }
                 Ok(Num::real(n.f.sqrt()))
             }
@@ -320,7 +325,7 @@ fn run(t: Vec<Tok>) -> Res<Num> {
     if p.i != p.t.len() {
         return Err(Error::Syntax);
     }
-    if n.f.is_finite() { Ok(n) } else { Err(Error::Math("Das Ergebnis ist zu groß")) }
+    if n.f.is_finite() { Ok(n) } else { Err(Error::Math(tr("Das Ergebnis ist zu groß"))) }
 }
 
 /// Zahl oder Rechnung, etwa vor einer Einheit.
@@ -424,5 +429,14 @@ mod tests {
         for q in ["(-2^126*2)//-1", "(-2^126*2) % -1", "(-2^126*2)/-1", "-(-2^126*2)", "2^127", "2^126*4"] {
             assert_ne!(show(q), "-", "{q}");
         }
+    }
+    #[test]
+    fn english_numbers() {
+        crate::lang::set(crate::lang::Lang::En);
+        let show = |s: &str| eval(s).map(|n| n.format(12, true));
+        for (q, want) in [("1,234*2", "2,468"), ("1,234.5+1", "1,235.5"), ("0,125*2", "0.25"), ("1,5+1", "2.5"), ("10/4", "2.5"), ("1000*1000", "1,000,000"), ("10 divided by 4", "2.5"), ("root of 9 + 1", "4")] {
+            assert_eq!(show(q), Ok(want.to_string()), "Rechnung: {q}");
+        }
+        assert_eq!(eval("1/0"), Err(Error::Math("Cannot divide by 0")));
     }
 }

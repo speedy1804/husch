@@ -1,4 +1,5 @@
 //! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
+use crate::lang::{Lang, tr};
 use crate::{
     actions::{Group, Needs},
     bar::Bar,
@@ -68,6 +69,7 @@ pub enum Action {
     Plan(Plan),
     /// Transparenz in Prozent; `None` = in den Einstellungen einstellen
     Glass(Option<u32>),
+    Lang(Lang),
     /// Textbaustein: Text und Kennung
     Snippet(Rc<str>, Rc<str>),
     /// Antwort auf eine Rueckfrage; `None` = abbrechen
@@ -281,6 +283,7 @@ pub struct Launcher {
     pub auto: bool,
     /// Seite "Transparenz"
     pub sheer: bool,
+    pub langs: bool,
     /// Seite "Textbausteine"
     pub texts: bool,
     /// Seite "Zwischenablage-Verlauf"
@@ -408,6 +411,7 @@ impl Launcher {
                 files: false,
                 auto: false,
                 sheer: false,
+                langs: false,
                 ask: None,
                 texts: false,
                 clips: false,
@@ -418,7 +422,7 @@ impl Launcher {
                 form: None,
                 naming: false,
                 record: false,
-                empty: "Keine Treffer",
+                empty: tr("Keine Treffer"),
                 compact: false,
                 favorites: false,
                 browse: false,
@@ -505,7 +509,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.langs || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -836,25 +840,25 @@ impl Launcher {
 
     fn run_label(&self) -> &'static str {
         match self.selected() {
-            Some(Action::Copy(_)) => "Kopieren",
-            Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
-            Some(Action::Log(Log::Switch | Log::Wipe) | Action::Acts(Acts::Switch(_))) => "Auswählen",
-            Some(Action::Plan(Plan::Set(_))) => "Auswählen",
-            Some(Action::Names(Names::Save)) => "Speichern",
-            Some(Action::Names(Names::Drop)) => "Entfernen",
-            Some(Action::App(_) | Action::Cmd(_) | Action::Act(..)) if self.names => "Kürzel eingeben",
-            Some(Action::Act(..)) => "Ausführen",
-            Some(Action::App(_)) if self.games => "Spielen",
-            Some(Action::Games(Games::Add)) => "Datei auswählen",
-            Some(Action::Glass(Some(_))) => "Übernehmen",
-            Some(Action::Plan(Plan::Wall(_))) => "Bild auswählen",
-            Some(Action::Plan(Plan::Here)) => "Standort ermitteln",
-            Some(Action::Sure(_)) => "Auswählen",
-            Some(Action::Texts(Texts::Next)) => "Weiter",
-            Some(Action::Texts(Texts::Keep | Texts::NoKeys)) => "Speichern",
-            Some(Action::Cmd(Cmd::Page(_))) => "Öffnen",
-            _ if self.sub() => "Öffnen",
-            _ => "Ausführen",
+            Some(Action::Copy(_)) => tr("Kopieren"),
+            Some(Action::Snippet(..) | Action::Clip(..)) => tr("Einfügen"),
+            Some(Action::Log(Log::Switch | Log::Wipe) | Action::Acts(Acts::Switch(_))) => tr("Auswählen"),
+            Some(Action::Plan(Plan::Set(_))) => tr("Auswählen"),
+            Some(Action::Names(Names::Save)) => tr("Speichern"),
+            Some(Action::Names(Names::Drop)) => tr("Entfernen"),
+            Some(Action::App(_) | Action::Cmd(_) | Action::Act(..)) if self.names => tr("Kürzel eingeben"),
+            Some(Action::Act(..)) => tr("Ausführen"),
+            Some(Action::App(_)) if self.games => tr("Spielen"),
+            Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
+            Some(Action::Glass(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
+            Some(Action::Plan(Plan::Wall(_))) => tr("Bild auswählen"),
+            Some(Action::Plan(Plan::Here)) => tr("Standort ermitteln"),
+            Some(Action::Sure(_)) => tr("Auswählen"),
+            Some(Action::Texts(Texts::Next)) => tr("Weiter"),
+            Some(Action::Texts(Texts::Keep | Texts::NoKeys)) => tr("Speichern"),
+            Some(Action::Cmd(Cmd::Page(_))) => tr("Öffnen"),
+            _ if self.sub() => tr("Öffnen"),
+            _ => tr("Ausführen"),
         }
     }
 
@@ -868,13 +872,13 @@ impl Launcher {
         if let Some(i) = item.filter(|_| manage) {
             add(self.run_label(), "↵", Next::Run);
             if matches!(i.action, Action::App(_) | Action::Cmd(_) | Action::Act(..)) {
-                add("Kürzel entfernen", "Strg+D", Next::Remove);
+                add(tr("Kürzel entfernen"), tr("Strg+D"), Next::Remove);
             }
         }
         if let Some(i) = item.filter(|_| !manage) {
             add(self.run_label(), "↵", Next::Run);
             if let Action::File(..) = i.action {
-                add("Im Explorer zeigen", "Strg+↵", Next::Reveal);
+                add(tr("Im Explorer zeigen"), tr("Strg+↵"), Next::Reveal);
             }
             // Was dieses Programm kann, oder was andere mit dieser Datei koennen
             for (n, x) in self.extras.iter().enumerate() {
@@ -889,7 +893,7 @@ impl Launcher {
                 };
                 if fits {
                     let ask = matches!(i.action, Action::App(_)) && x.needs != Needs::Nothing;
-                    add(if ask { "Ordner öffnen …" } else { x.label }, "", Next::Act(n));
+                    add(if ask { tr("Ordner öffnen …") } else { x.label }, "", Next::Act(n));
                 }
             }
             let program = match &i.action {
@@ -898,52 +902,52 @@ impl Launcher {
                 _ => false,
             };
             if program {
-                add("Als Administrator ausführen", "Strg+Umschalt+↵", Next::Admin);
+                add(tr("Als Administrator ausführen"), tr("Strg+Umschalt+↵"), Next::Admin);
             }
             // Ordner sind keine Spiele, alles andere darf man selbst dazu erklaeren.
             if matches!(&i.action, Action::App(_)) || matches!(&i.action, Action::File(_, k) if **k != *"F|:") {
-                let is = i.kind == GAME || self.games;
-                add(if is { "Nicht mehr als Spiel behandeln" } else { "Als Spiel behandeln" }, "Strg+G", Next::Game);
+                let is = i.kind == tr(GAME) || self.games;
+                add(if is { tr("Nicht mehr als Spiel behandeln") } else { tr("Als Spiel behandeln") }, tr("Strg+G"), Next::Game);
             }
             if let Action::App(_) | Action::Cmd(_) | Action::Act(..) = i.action {
-                add("Kürzel festlegen", "Strg+N", Next::Name);
+                add(tr("Kürzel festlegen"), tr("Strg+N"), Next::Name);
             }
             match i.action {
-                Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
+                Action::File(..) => add(tr("Pfad kopieren"), tr("Strg+Umschalt+C"), Next::CopyPath),
                 Action::App(_) | Action::Cmd(_) | Action::Snippet(..) | Action::Act(..) => {
-                    add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
+                    add(if i.pinned { tr("Nicht mehr anpinnen") } else { tr("Anpinnen") }, tr("Strg+P"), Next::Pin)
                 }
-                Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
-                Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
+                Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
+                Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
             }
             if let Action::Clip(..) = i.action {
-                add("Nur kopieren", "Strg+↵", Next::CopyClip);
-                add("Löschen", "Strg+D", Next::Remove);
+                add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
+                add(tr("Löschen"), tr("Strg+D"), Next::Remove);
             }
             if let Action::Snippet(..) = i.action {
-                add("Bearbeiten", "Strg+E", Next::Edit);
-                add("Löschen", "Strg+D", Next::Remove);
+                add(tr("Bearbeiten"), tr("Strg+E"), Next::Edit);
+                add(tr("Löschen"), tr("Strg+D"), Next::Remove);
             }
             if self.sortable() {
                 let pins = self.items.iter().filter(|i| i.pinned).count();
                 if self.sel > 0 {
-                    add("Nach oben schieben", "Strg+↑", Next::Shift(true));
+                    add(tr("Nach oben schieben"), tr("Strg+↑"), Next::Shift(true));
                 }
                 if self.sel + 1 < pins {
-                    add("Nach unten schieben", "Strg+↓", Next::Shift(false));
+                    add(tr("Nach unten schieben"), tr("Strg+↓"), Next::Shift(false));
                 }
             }
         }
         if !self.sub() && item.is_none_or(|i| i.action != Action::Cmd(Cmd::Files)) {
-            add("Dateien suchen", &self.file_keys, Next::Files);
+            add(tr("Dateien suchen"), &self.file_keys, Next::Files);
         }
         let esc = match (self.edit.text.is_empty(), self.sub()) {
-            _ if self.form.is_some() && !self.naming => "Einen Schritt zurück",
-            _ if self.naming => "Abbrechen",
-            (false, _) => "Eingabe löschen",
-            (true, true) => "Zurück zur Startseite",
-            (true, false) => "Husch schließen",
+            _ if self.form.is_some() && !self.naming => tr("Einen Schritt zurück"),
+            _ if self.naming => tr("Abbrechen"),
+            (false, _) => tr("Eingabe löschen"),
+            (true, true) => tr("Zurück zur Startseite"),
+            (true, false) => tr("Husch schließen"),
         };
         add(esc, "Esc", Next::Hide);
         v
@@ -1057,7 +1061,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.names { "Programme durchsuchen …" } else if self.acts { "Aktionen durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Textbausteine suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1095,7 +1099,7 @@ impl Launcher {
         let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.langs { "\u{F2B7}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1182,7 +1186,7 @@ impl Launcher {
             let fy = H - FOOT;
             c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
             let mut x = W - 14.0;
-            let keys: &[(&str, &str)] = &[("Aktionen", "Strg+K"), (run, "↵")];
+            let keys: &[(&str, &str)] = &[(tr("Aktionen"), tr("Strg+K")), (run, "↵")];
             for &(label, key) in keys {
                 if label == run && items.is_empty() {
                     continue;
@@ -1194,7 +1198,7 @@ impl Launcher {
                 let lw = g.width(label, &f.small);
                 c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, H), t.text2());
                 x = k.left - 7.0 - lw - 18.0;
-                if key == "Strg+K" {
+                if key == tr("Strg+K") {
                     more.set(rect(x + 10.0, fy, W, H));
                 }
             }

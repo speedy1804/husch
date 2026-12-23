@@ -33,7 +33,16 @@ impl Fit {
 }
 
 /// Meldung, wenn Windows das Verschieben wegen Adminrechten verbietet
+/// Meldungen von `apply`; uebersetzt wird erst beim Anzeigen.
+pub const NONE: &str = "Es ist kein passendes Fenster offen.";
 pub const ADMIN: &str = "Dieses Programm läuft mit Adminrechten. Dafür braucht Husch den Fenster-Helfer.";
+const GONE: &str = "Das Fenster gibt es nicht mehr.";
+const HUNG: &str = "Das Programm reagiert gerade nicht.";
+const UNREADABLE: &str = "Das Fenster lässt sich nicht lesen.";
+const NO_MONITOR: &str = "Der Monitor lässt sich nicht lesen.";
+const REFUSED: &str = "Windows hat das Verschieben abgelehnt.";
+#[cfg(test)]
+pub const TEXTS: [&str; 7] = [NONE, ADMIN, GONE, HUNG, UNREADABLE, NO_MONITOR, REFUSED];
 
 pub fn suitable(h: HWND) -> bool {
     unsafe {
@@ -97,17 +106,17 @@ fn place(cur: RECT, wa: RECT, fit: Fit) -> RECT {
 pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
     unsafe {
         if !IsWindow(Some(h)).as_bool() {
-            return Err("Das Fenster gibt es nicht mehr.");
+            return Err(GONE);
         }
         if IsHungAppWindow(h).as_bool() {
-            return Err("Das Programm reagiert gerade nicht.");
+            return Err(HUNG);
         }
         if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
         }
         let (mut outer, mut seen) = (RECT::default(), RECT::default());
         if GetWindowRect(h, &mut outer).is_err() {
-            return Err("Das Fenster lässt sich nicht lesen.");
+            return Err(UNREADABLE);
         }
         // Windows 11 hat unsichtbare Raender zum Anfassen. Ohne Ausgleich saesse
         // das Fenster einige Pixel daneben.
@@ -118,7 +127,7 @@ pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
         let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(mon, &mut mi).as_bool() {
-            return Err("Der Monitor lässt sich nicht lesen.");
+            return Err(NO_MONITOR);
         }
         let resizable = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
         let to = place(seen, mi.rcWork, if resizable { fit } else { Fit::Center });
@@ -131,7 +140,7 @@ pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
         match SetWindowPos(h, None, l, t, r - l, b - t, flags) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == E_ACCESSDENIED => Err(ADMIN),
-            Err(_) => Err("Windows hat das Verschieben abgelehnt."),
+            Err(_) => Err(REFUSED),
         }
     }
 }

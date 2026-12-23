@@ -1,6 +1,6 @@
 //! Einstellungen als einfache Textdatei (`name = wert`) in %APPDATA%\Husch.
 //! Unbekanntes oder Kaputtes wird durch den Standardwert ersetzt.
-use crate::{actions::{GROUPS, Group}, names::{self, Name}, snippets::{self, Snippet}, store};
+use crate::{actions::{GROUPS, Group}, lang::{LANGS, Lang}, names::{self, Name}, snippets::{self, Snippet}, store};
 
 /// Transparenz, mit der Husch ausgeliefert wird
 pub const GLASS: u32 = 50;
@@ -25,6 +25,7 @@ pub enum Auto {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
+    pub lang: Lang,
     /// Umschalttasten (MOD_*) und virtuelle Taste
     pub hotkey: (u32, u32),
     pub percent: i32,
@@ -70,6 +71,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            lang: Lang::Auto,
             hotkey: (1, 0x20), // Alt+Leertaste
             percent: 90,
             compact: false,
@@ -176,6 +178,7 @@ impl Config {
             let v = v.trim();
             match k.trim() {
                 "hotkey" => c.hotkey = keys(v).unwrap_or(c.hotkey),
+                "language" => c.lang = LANGS.iter().find(|l| l.1 == v).map_or(Lang::Auto, |l| l.0),
                 "clips" => c.clips = v != "0",
                 "clip_days" => c.clip_days = parse_days(v).unwrap_or(c.clip_days),
                 "clip_key" => c.clip_key = keys(v).unwrap_or((0, 0)),
@@ -221,13 +224,14 @@ impl Config {
             Auto::Sun => "sun",
         };
         let off: Vec<&str> = GROUPS.iter().filter(|g| !self.shows(g.0)).map(|g| g.1).collect();
+        let lang = LANGS.iter().find(|l| l.0 == self.lang).map_or("auto", |l| l.1);
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nactions_off = {}\n{snippets}{names}",
+            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nactions_off = {}\n{snippets}{names}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, off.join(",")
@@ -366,5 +370,14 @@ mod tests {
         assert_eq!(parse_coord("NaN", 90.0), None);
         assert_eq!(parse_time("7:05"), Some(425));
         assert_eq!((parse_glass("30 %"), parse_glass("100"), parse_glass("101"), parse_glass("-1")), (Some(30), Some(100), None, None));
+    }
+    #[test]
+    fn language() {
+        assert_eq!(Config::parse("").lang, Lang::Auto);
+        assert_eq!(Config::parse("language = klingonisch").lang, Lang::Auto);
+        for (l, ..) in LANGS {
+            let c = Config { lang: l, ..Default::default() };
+            assert_eq!(Config::parse(&c.text()).lang, l);
+        }
     }
 }

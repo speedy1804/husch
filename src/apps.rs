@@ -3,6 +3,7 @@
 //! Dafuer startet Husch kurz sich selbst als Hilfsprozess (`--worker`). Windows
 //! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
 //! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
+use crate::lang::tr;
 use crate::{actions, clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize};
 use std::{
     io::{Read, Write},
@@ -407,20 +408,21 @@ fn pick(kind: &str, owner: HWND) -> Result<String> {
         let class = if kind == "export" { &FileSaveDialog } else { &FileOpenDialog };
         let d: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
         let (title, name, spec) = match kind {
-            "export" => (w!("Husch-Einstellungen exportieren"), w!("Husch-Einstellungen"), w!("*.ini")),
-            "import" => (w!("Husch-Einstellungen importieren"), w!("Husch-Einstellungen"), w!("*.ini")),
-            "folder" => (w!("Ordner auswählen"), w!(""), w!("")),
-            "game" => (w!("Spiel auswählen"), w!("Programme und Verknüpfungen"), w!("*.exe;*.lnk;*.url;*.bat;*.cmd")),
-            _ => (w!("Hintergrundbild auswählen"), w!("Bilder"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl")),
+            "export" => (tr("Husch-Einstellungen exportieren"), tr("Husch-Einstellungen"), w!("*.ini")),
+            "import" => (tr("Husch-Einstellungen importieren"), tr("Husch-Einstellungen"), w!("*.ini")),
+            "folder" => (tr("Ordner auswählen"), "", w!("")),
+            "game" => (tr("Spiel auswählen"), tr("Programme und Verknüpfungen"), w!("*.exe;*.lnk;*.url;*.bat;*.cmd")),
+            _ => (tr("Hintergrundbild auswählen"), tr("Bilder"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl")),
         };
-        d.SetTitle(title)?;
+        let (title, name) = (HSTRING::from(title), HSTRING::from(name));
+        d.SetTitle(&title)?;
         if kind == "folder" {
             d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
         } else {
-            d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }])?;
+            d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: spec }])?;
         }
         if kind == "export" {
-            d.SetFileName(w!("Husch-Einstellungen.ini"))?;
+            d.SetFileName(&HSTRING::from(tr("Husch-Einstellungen.ini")))?;
             d.SetDefaultExtension(w!("ini"))?;
         }
         if kind == "game" {
@@ -664,8 +666,8 @@ fn admin(file: &HSTRING, dir: Option<&Path>) {
         let Err(e) = execute(file, "", dir, Some(owner)) else { return };
         // Wer die Abfrage ablehnt, braucht keine Meldung.
         if e.code() != ERROR_CANCELLED.to_hresult() {
-            let text = w!("Das lässt sich nicht als Administrator starten.");
-            MessageBoxW(Some(owner), text, w!("Husch"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+            let text = HSTRING::from(tr("Das lässt sich nicht als Administrator starten."));
+            MessageBoxW(Some(owner), &text, w!("Husch"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
         }
     }
 }

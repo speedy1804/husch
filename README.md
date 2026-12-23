@@ -34,7 +34,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 </tr>
 </table>
 
-<sub>The screenshots show sample data and the window without transparency. The interface is currently in German only.</sub>
+<sub>The screenshots show sample data and the window without transparency.</sub>
 
 ## Features
 
@@ -45,6 +45,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - **Calculator and unit converter** right in the search box
 - **Auto Dark Mode:** switches by time of day or position of the sun, wallpaper included
 - **Games** from Steam, Epic, GOG, Xbox and more in one place
+- **English and German**, picked automatically or in the settings
 
 <details>
 <summary><b>All features in detail</b></summary>
@@ -59,35 +60,36 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   keeps running without admin rights)
 - Ctrl+K shows all actions for the selected entry along with their keys
 - "Auto Dark Mode" submenu: switch by position of the sun or at fixed times, wallpaper included.
-  "Aktuellen Standort verwenden" (use current location, also in the settings) asks the Windows location service once
+  "Use current location" (also in the settings) asks the Windows location service once
 - Pin up to 5 apps or commands (Ctrl+P) and reorder them (Ctrl+↑/↓)
 - Compact mode: starts as just the search box, optionally with pinned entries as icons
-- Search window transparency from 0 to 100 %, as the command "Transparenz" (with a live preview as you move through the
+- Search window transparency from 0 to 100 %, as the command "Transparency" (with a live preview as you move through the
   steps) or as a slider in the settings
-- Commands can also be found by their English names, such as "Center" or "Almost Maximize"
-- Open Windows settings pages directly, such as "Bluetooth", "Bildschirm" (display) or "Standardbrowser" (default browser)
+- Interface in English or German: follows the language of Windows, or pick one in the settings under "General" or with the
+  "Language" command. The search understands both languages either way, and numbers follow the chosen one (1,234.5 or 1.234,5)
+- Open Windows settings pages directly, such as "Bluetooth", "Display" or "Default apps"
 - System commands: lock, sleep, hibernate, restart, shut down, sign out, empty recycle bin, volume.
   Anything that cannot be undone asks for confirmation first
-- "Spiele" (games) page: everything from Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox and Google Play
+- "Games" page: everything from Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox and Google Play
   Games in one place, optionally with its own hotkey. Ctrl+G treats any app or file as a game or removes it again.
   Husch only reads what the launchers store on the PC
-- App actions: "Neues Word-Dokument" (new Word document), new Excel spreadsheet or presentation, new or private browser
+- App actions: new Word document, new Excel spreadsheet or presentation, new or private browser
   window, ShareX captures, new email, open a folder in VS Code or in the terminal. Available through the search,
-  with Ctrl+K on the app (or on a folder you found) and on the "Aktionen für Programme" page.
+  with Ctrl+K on the app (or on a folder you found) and on the "App actions" page.
   Husch simply starts the app with the right command-line arguments
 - Aliases for apps and commands: "DC" then finds Discord. The settings list all apps with a field next to each one,
-  in the search window it works with Ctrl+N or on the "Kürzel" (aliases) page
+  in the search window it works with Ctrl+N or on the "Aliases" page
 - Snippets (create, edit and delete them in the search window or in the settings): your own texts, such as your email
   address, typed via a hotkey of your choice or through the search. They are stored unencrypted in the settings and in
   the export, so don't use them for passwords
 - Clipboard history: find and paste copied texts, images (with preview) and files, optionally with its own hotkey.
   At most 200 entries, including 50 images totaling 100 MB, kept for 0 to 90 days, can be turned off.
   For files, Husch only remembers the path, not the contents
-- Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `wurzel()` (square root), parentheses, percentages
-- Unit converter, such as `10 cm in Zoll` (inches) or `20 °C in F` (no currencies, that would require internet access)
+- Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages
+- Unit converter, such as `10 cm to inches` or `20 °C in F` (no currencies, that would require internet access)
 - File search with `'` and Space (shortcut configurable): finds files and folders on all fixed drives in milliseconds
   and can stay open for up to 2 minutes after closing. The index refreshes itself daily, or
-  immediately with "Datei-Index neu aufbauen" (rebuild file index)
+  immediately with "Rebuild file index"
 - Export and import settings, for example for a second device (without location and wallpapers)
 - Tray icon with its own menu, and autostart (can be turned off)
 
@@ -97,7 +99,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 
 Download `Husch-Setup.exe` from the [Releases](https://github.com/speedy1804/husch/releases/latest) page and run it. Husch is installed
 only for your own user account (`%LOCALAPPDATA%\Programs\Husch`). To update, just run the
-new setup file. In the settings, "Neueste Version ansehen" (view latest version) opens the download page in your
+new setup file. In the settings, "View latest version" opens the download page in your
 browser, Husch itself does not check anything. If the window helper (see below) is missing, the setup installs it as well and
 asks for admin rights once. To uninstall, use "Installed apps" in Windows.
 

@@ -15,6 +15,7 @@ mod gfx;
 mod files;
 mod games;
 mod index;
+mod lang;
 mod launcher;
 mod menu;
 mod names;
@@ -37,6 +38,7 @@ use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
 use games::{Marks, OWN};
+use lang::{Lang, tr};
 use launcher::{Action, Acts, Extra, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
@@ -179,7 +181,7 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
         action: Action::Copy(copy.into()),
         pinned: false,
     };
-    let sum = |title, copy| item("Rechner", "Ergebnis", '\u{E8EF}', title, copy);
+    let sum = |title, copy| item(tr("Rechner"), tr("Ergebnis"), '\u{E8EF}', title, copy);
     match calc::eval(q) {
         Ok(n) => found.insert(0, sum(format!("= {}", n.format(12, true)), n.format(12, false))),
         Err(calc::Error::Math(m)) => found.insert(0, sum(m.into(), String::new())),
@@ -187,7 +189,7 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
             let Some((hits, asked)) = units::convert(q) else { return found };
             let row = |h: &units::Hit| {
                 let title = format!("{} {}", h.value.format(10, true), h.unit);
-                item("Umrechner", "Umrechnung", '\u{E8AB}', title, h.value.format(10, false))
+                item(tr("Umrechner"), tr("Umrechnung"), '\u{E8AB}', title, h.value.format(10, false))
             };
             // Ohne genanntes Ziel koennte auch eine App gemeint sein, die bleibt dann oben.
             let at = if asked { 0 } else { found.len() };
@@ -262,6 +264,10 @@ impl App {
             }
             return self.ui.set_items(items, keep);
         }
+        if self.ui.langs {
+            let items = self.lang_page(q.trim());
+            return self.ui.set_items(items, keep);
+        }
         if self.ui.sheer {
             let items = self.glass_page(q.trim());
             self.ui.set_items(items, keep)?;
@@ -279,39 +285,40 @@ impl App {
 
     fn app_item(&self, a: &apps::App, section: &'static str) -> Item {
         let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
-        let kind = if a.game { GAME } else { "App" };
+        let kind = if a.game { tr(GAME) } else { "App" };
         let sub = self.own_name(&a.id, &a.name).map_or("", |n| &n.own).into();
         Item { section, title, sub, kind, glyph: '\u{ECAA}', action, pinned }
     }
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
-        let (title, action, pinned) = (c.title.into(), Action::Cmd(c.cmd), self.pins.has(c.id));
+        let (title, action, pinned) = (c.title().into(), Action::Cmd(c.cmd), self.pins.has(c.id));
         let kind = match c.cmd {
             Cmd::Sys(_) => "System",
-            Cmd::Page(_) => "Einstellung",
-            _ => "Befehl",
+            Cmd::Page(_) => tr("Einstellung"),
+            _ => tr("Befehl"),
         };
         // Das Kuerzel steht gleich dabei, so muss man es sich nicht merken.
         let sub = match c.cmd {
             commands::Cmd::Files => self.file_keys(),
             Cmd::Reindex => match self.files.stamp {
-                _ if self.files.building() => "Läuft gerade".into(),
-                Some(t) => format!("Zuletzt {}", schedule::ago(schedule::now() - t)),
+                _ if self.files.building() => tr("Läuft gerade").into(),
+                Some(t) => say!("Zuletzt {}", "Last built {}", schedule::ago(schedule::now() - t)),
                 None => String::new(),
             },
             commands::Cmd::AutoDark => match self.cfg.auto {
-                Auto::Off => "Aus",
-                Auto::Times => "Uhrzeiten",
-                Auto::Sun => "Sonnenauf- und -untergang",
+                Auto::Off => tr("Aus"),
+                Auto::Times => tr("Uhrzeiten"),
+                Auto::Sun => tr("Sonnenauf- und -untergang"),
             }
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
+            Cmd::Lang => tr(lang::LANGS.iter().find(|l| l.0 == self.cfg.lang).map_or("", |l| l.2)).into(),
             Cmd::Games if self.cfg.games_key != (0, 0) => hotkey_name(self.cfg.games_key),
-            Cmd::Clips if !self.cfg.clips => "Aus".into(),
+            Cmd::Clips if !self.cfg.clips => tr("Aus").into(),
             Cmd::Clips if self.cfg.clip_key != (0, 0) => hotkey_name(self.cfg.clip_key),
             _ => String::new(),
         };
-        let sub = match self.own_name(c.id, c.title) {
+        let sub = match self.own_name(c.id, c.title()) {
             Some(n) if sub.is_empty() => n.own.clone(),
             Some(n) => format!("{}  ·  {sub}", n.own),
             None => sub,
@@ -322,7 +329,7 @@ impl App {
     fn act_item(&self, a: &actions::Act, section: &'static str) -> Item {
         let sub = self.own_name(&a.id, &a.title).map_or("", |n| &n.own).into();
         let action = Action::Act(a.id.clone(), a.app.clone());
-        Item { section, title: a.title.clone(), sub, kind: "Aktion", glyph: a.spec.glyph, action, pinned: self.pins.has(&a.id) }
+        Item { section, title: a.title.clone(), sub, kind: tr("Aktion"), glyph: a.spec.glyph, action, pinned: self.pins.has(&a.id) }
     }
 
     /// Eingeschaltete Aktionen
@@ -340,19 +347,19 @@ impl App {
     /// Seite "Aktionen für Programme"
     fn act_page(&self, q: &str) -> Vec<Item> {
         let mut items: Vec<Item> = if q.is_empty() {
-            self.shown_acts().map(|a| self.act_item(a, actions::GROUPS[a.spec.group as usize].2)).collect()
+            self.shown_acts().map(|a| self.act_item(a, tr(actions::GROUPS[a.spec.group as usize].2))).collect()
         } else {
-            self.rated_acts(q).iter().map(|x| self.act_item(x.1, "Aktionen")).collect()
+            self.rated_acts(q).iter().map(|x| self.act_item(x.1, tr("Aktionen"))).collect()
         };
-        let row = |title: &str, sub, glyph, a| simple("Verwalten", title, sub, glyph, Action::Acts(a));
+        let row = |title: &str, sub, glyph, a| simple(tr("Verwalten"), title, sub, glyph, Action::Acts(a));
         let there = actions::GROUPS.iter().filter(|g| self.acts.iter().any(|a| a.spec.group == g.0));
         let mut more: Vec<Item> = there
             .map(|g| match self.cfg.shows(g.0) {
-                true => row(&format!("{} ausblenden", g.2), "Aktionen nicht mehr zeigen", '\u{ED1A}', Acts::Switch(g.0)),
-                false => row(&format!("{} einblenden", g.2), g.3, '\u{E7B3}', Acts::Switch(g.0)),
+                true => row(&say!("{} ausblenden", "Hide {}", tr(g.2)), tr("Aktionen nicht mehr zeigen"), '\u{ED1A}', Acts::Switch(g.0)),
+                false => row(&say!("{} einblenden", "Show {}", tr(g.2)), tr(g.3), '\u{E7B3}', Acts::Switch(g.0)),
             })
             .collect();
-        more.push(row("In den Einstellungen verwalten", "", '\u{E713}', Acts::Manage));
+        more.push(row(tr("In den Einstellungen verwalten"), "", '\u{E713}', Acts::Manage));
         more.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
         items.extend(more);
         items
@@ -389,7 +396,7 @@ impl App {
 
     /// Gibt dem Suchfenster die Aktionen fuer Strg+K.
     fn show_acts(&mut self) {
-        let extra = |a: &actions::Act| Extra { app: a.app.clone(), id: a.id.clone(), label: a.spec.label, needs: a.spec.needs };
+        let extra = |a: &actions::Act| Extra { app: a.app.clone(), id: a.id.clone(), label: tr(a.spec.label), needs: a.spec.needs };
         self.ui.extras = self.shown_acts().map(extra).collect();
     }
 
@@ -410,32 +417,32 @@ impl App {
         let mut items: Vec<Item> = all.into_iter().filter(|i| cmd(i) || matches!(i.action, Action::App(_))).collect();
         let short = |i: &Item| match &i.action {
             Action::App(id) | Action::Act(id, _) => self.own_name(id, &i.title),
-            Action::Cmd(c) => commands::all().find(|x| x.cmd == *c).and_then(|c| self.own_name(c.id, c.title)),
+            Action::Cmd(c) => commands::all().find(|x| x.cmd == *c).and_then(|c| self.own_name(c.id, c.title())),
             _ => None,
         };
         for i in &mut items {
             let own = short(i).map(|n| n.own.as_str());
             i.section = match (own, cmd(i)) {
-                _ if !q.is_empty() => "Treffer",
-                (Some(_), _) => "Mit Kürzel",
-                (_, true) => "Befehle",
-                _ => "Programme",
+                _ if !q.is_empty() => tr("Treffer"),
+                (Some(_), _) => tr("Mit Kürzel"),
+                (_, true) => tr("Befehle"),
+                _ => tr("Programme"),
             };
             i.sub = own.unwrap_or("").into();
             i.pinned = false;
         }
         if q.is_empty() {
             // Seiten der Windows-Einstellungen stehen sonst nur in der Suche, ihre Kuerzel gehoeren trotzdem hierher.
-            let pages = pages::ALL.iter().filter(|c| self.own_name(c.id, c.title).is_some());
-            items.extend(pages.map(|c| self.cmd_item(c, "Mit Kürzel")));
+            let pages = pages::ALL.iter().filter(|c| self.own_name(c.id, c.title()).is_some());
+            items.extend(pages.map(|c| self.cmd_item(c, tr("Mit Kürzel"))));
             let acts = self.shown_acts().filter(|a| self.own_name(&a.id, &a.title).is_some());
-            items.extend(acts.map(|a| Item { pinned: false, ..self.act_item(a, "Mit Kürzel") }));
+            items.extend(acts.map(|a| Item { pinned: false, ..self.act_item(a, tr("Mit Kürzel")) }));
             items.sort_by_cached_key(|i| {
-                let group = ["Mit Kürzel", "Programme"].iter().position(|s| *s == i.section).unwrap_or(2);
+                let group = [tr("Mit Kürzel"), tr("Programme")].iter().position(|s| *s == i.section).unwrap_or(2);
                 (group, if cmd(i) && group == 2 { Vec::new() } else { search::normalize(&i.title) })
             });
         }
-        let manage = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Names(Names::Manage));
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen verwalten"), "", '\u{E713}', Action::Names(Names::Manage));
         if q.is_empty() || search::score(q, &search::normalize(&manage.title)).is_some() {
             items.push(manage);
         }
@@ -454,29 +461,29 @@ impl App {
     fn start_naming(&mut self) -> Result<()> {
         let title = match self.ui.selected() {
             Some(Action::App(id)) => self.apps.iter().find(|a| a.id == id).map(|a| a.name.to_string()),
-            Some(Action::Cmd(c)) => commands::all().find(|x| x.cmd == c).map(|c| c.title.into()),
+            Some(Action::Cmd(c)) => commands::all().find(|x| x.cmd == c).map(|c| c.title().into()),
             Some(Action::Act(id, _)) => self.acts.iter().find(|a| a.id == id).map(|a| a.title.to_string()),
             _ => None,
         };
         let (Some(id), Some(title)) = (self.selected_id(), title) else {
-            self.ui.flash = Some("Das geht nur bei Programmen und Befehlen");
+            self.ui.flash = Some(tr("Das geht nur bei Programmen und Befehlen"));
             return self.ui.paint();
         };
         let old = self.own_name(&id, &title).map(|n| n.own.clone());
         if old.is_none() && self.cfg.names.len() >= names::MAX {
-            self.ui.flash = Some("Mehr als 300 Kürzel gehen nicht");
+            self.ui.flash = Some(tr("Mehr als 300 Kürzel gehen nicht"));
             return self.ui.paint();
         }
         let (page, text) = (self.ui.names, self.ui.edit.string());
         self.leave_sub();
-        self.ui.form = Some("Kürzel, zum Beispiel DC");
+        self.ui.form = Some(tr("Kürzel, zum Beispiel DC"));
         self.ui.naming = true;
         self.ui.edit.set(old.as_deref().unwrap_or(""));
         self.ui.edit.select_all();
-        let row = |name: &str, glyph, n| simple("Kürzel", name, &title, glyph, Action::Names(n));
-        let mut rows = vec![row("Speichern", '\u{E74E}', Names::Save)];
+        let row = |name: &str, glyph, n| simple(if lang::en() { "Alias" } else { "Kürzel" }, name, &title, glyph, Action::Names(n));
+        let mut rows = vec![row(tr("Speichern"), '\u{E74E}', Names::Save)];
         if old.is_some() {
-            rows.push(row("Kürzel entfernen", '\u{E74D}', Names::Drop));
+            rows.push(row(tr("Kürzel entfernen"), '\u{E74D}', Names::Drop));
         }
         self.naming = Some(Naming { id, title, page, text });
         self.ui.set_items(rows, false)?;
@@ -497,7 +504,7 @@ impl App {
         self.ui.edit.set(if n.page { "" } else if saved && !own.is_empty() { own } else { &n.text });
         if saved {
             self.set_name(&n.id, &n.title, own)?;
-            self.ui.flash = Some(if own.is_empty() { "Kürzel entfernt" } else { "Gespeichert" });
+            self.ui.flash = Some(if own.is_empty() { tr("Kürzel entfernt") } else { tr("Gespeichert") });
         }
         self.search(false)?;
         self.ui.slide_page(saved)
@@ -514,7 +521,7 @@ impl App {
             Names::Save => {
                 let own = self.ui.edit.string().trim().to_string();
                 if own.is_empty() {
-                    self.ui.flash = Some("Bitte erst ein Kürzel eingeben");
+                    self.ui.flash = Some(tr("Bitte erst ein Kürzel eingeben"));
                     return self.ui.paint();
                 }
                 self.finish_naming(&own, true)
@@ -531,7 +538,7 @@ impl App {
             (false, false) => format!("{keys}  ·  {}", s.preview()),
         };
         Item {
-            section: "Textbausteine",
+            section: tr("Textbausteine"),
             title: s.title().into(),
             sub: sub.into(),
             kind: "Text",
@@ -544,8 +551,8 @@ impl App {
     /// Zeilen der Seite "Textbausteine"
     fn text_page(&self) -> Vec<Item> {
         let own = self.texts().map(|s| self.text_item(s));
-        let new = simple("Verwalten", "Neuer Textbaustein", "", '\u{E710}', Action::Texts(Texts::New));
-        let all = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Texts(Texts::Manage));
+        let new = simple(tr("Verwalten"), tr("Neuer Textbaustein"), "", '\u{E710}', Action::Texts(Texts::New));
+        let all = simple(tr("Verwalten"), tr("In den Einstellungen verwalten"), "", '\u{E713}', Action::Texts(Texts::Manage));
         own.chain([new, all]).collect()
     }
 
@@ -568,18 +575,18 @@ impl App {
                 _ => (String::new(), ""),
             };
             let a = Action::Clip(c.id, key.into(), path.into());
-            Item { kind: c.label(), ..simple("Zuletzt kopiert", &c.title(), &c.note(now), c.glyph(), a) }
+            Item { kind: c.label(), ..simple(tr("Zuletzt kopiert"), &c.title(), &c.note(now), c.glyph(), a) }
         });
-        let row = |title, sub, glyph, l| simple("Verwalten", title, sub, glyph, Action::Log(l));
+        let row = |title, sub, glyph, l| simple(tr("Verwalten"), title, sub, glyph, Action::Log(l));
         let mut more = vec![if self.cfg.clips {
-            row("Verlauf ausschalten", "Danach wird nichts Neues mehr gemerkt", '\u{E769}', Log::Switch)
+            row(tr("Verlauf ausschalten"), tr("Danach wird nichts Neues mehr gemerkt"), '\u{E769}', Log::Switch)
         } else {
-            row("Verlauf einschalten", "Zurzeit wird nichts Neues gemerkt", '\u{E768}', Log::Switch)
+            row(tr("Verlauf einschalten"), tr("Zurzeit wird nichts Neues gemerkt"), '\u{E768}', Log::Switch)
         }];
         if self.clips.iter().next().is_some() {
-            more.push(row("Ganzen Verlauf löschen", "", '\u{E74D}', Log::Wipe));
+            more.push(row(tr("Ganzen Verlauf löschen"), "", '\u{E74D}', Log::Wipe));
         }
-        more.push(row("In den Einstellungen verwalten", "Tasten und Dauer", '\u{E713}', Log::Manage));
+        more.push(row(tr("In den Einstellungen verwalten"), tr("Tasten und Dauer"), '\u{E713}', Log::Manage));
         more.retain(|i| words.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
         own.chain(more).collect()
     }
@@ -611,21 +618,21 @@ impl App {
             let mut i = self.app_item(a, section);
             // Hier ist alles ein Spiel, interessanter ist, woher es kommt.
             i.kind = match &*a.source {
-                "" => "Markiert",
-                s => games::SOURCES.into_iter().find(|x| *x == s).unwrap_or(GAME),
+                "" => tr("Markiert"),
+                s => games::SOURCES.into_iter().find(|x| *x == s).unwrap_or(tr(GAME)),
             };
             i.glyph = '\u{E7FC}';
             i
         };
         let all = self.apps.iter().filter(|a| a.game);
-        let add = simple("Verwalten", "Spiel hinzufügen", "Programm oder Verknüpfung aussuchen", '\u{E710}', Action::Games(Games::Add));
-        let manage = simple("Verwalten", "In den Einstellungen verwalten", "", '\u{E713}', Action::Games(Games::Manage));
+        let add = simple(tr("Verwalten"), tr("Spiel hinzufügen"), tr("Programm oder Verknüpfung aussuchen"), '\u{E710}', Action::Games(Games::Add));
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen verwalten"), "", '\u{E713}', Action::Games(Games::Manage));
         let mut items: Vec<Item> = if q.is_empty() {
             let mut top: Vec<_> = all.clone().map(|a| (self.usage.get(&a.id), a)).filter(|x| x.0 > 0.0).collect();
             top.sort_by(|a, b| b.0.total_cmp(&a.0));
             top.truncate(5);
             let rest = all.filter(|a| !top.iter().any(|t| t.1.id == a.id));
-            top.iter().map(|t| row(t.1, "Häufig gespielt")).chain(rest.map(|a| row(a, "Alle Spiele"))).collect()
+            top.iter().map(|t| row(t.1, tr("Häufig gespielt"))).chain(rest.map(|a| row(a, tr("Alle Spiele")))).collect()
         } else {
             // Auch die Herkunft zaehlt: "steam" zeigt alles von Steam.
             let score = |a: &apps::App| {
@@ -635,7 +642,7 @@ impl App {
             };
             let mut hits: Vec<_> = all.filter_map(|a| Some((score(a)?, a))).collect();
             hits.sort_by(|a, b| b.0.total_cmp(&a.0));
-            hits.iter().map(|h| row(h.1, "Spiele")).collect()
+            hits.iter().map(|h| row(h.1, tr("Spiele"))).collect()
         };
         let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some();
         items.extend([add, manage].into_iter().filter(fits));
@@ -691,12 +698,12 @@ impl App {
                 on
             }
             _ => {
-                self.ui.flash = Some("Das geht nur bei Programmen und Dateien");
+                self.ui.flash = Some(tr("Das geht nur bei Programmen und Dateien"));
                 return self.ui.paint();
             }
         };
         self.sort_games();
-        self.ui.flash = Some(if on { "Ist jetzt bei den Spielen" } else { "Gilt nicht mehr als Spiel" });
+        self.ui.flash = Some(if on { tr("Ist jetzt bei den Spielen") } else { tr("Gilt nicht mehr als Spiel") });
         self.search(true)?;
         if self.ui.games { self.ui.go_near(at) } else { Ok(()) }
     }
@@ -716,7 +723,7 @@ impl App {
             return;
         }
         let apps = self.apps.iter().map(|a| (a.id.to_string(), a.name.to_string()));
-        let cmds = commands::ALL.iter().chain(commands::SYSTEM).map(|c| (c.id.to_string(), c.title.to_string()));
+        let cmds = commands::ALL.iter().chain(commands::SYSTEM).map(|c| (c.id.to_string(), c.title().to_string()));
         let acts = self.acts.iter().map(|a| (a.id.to_string(), a.title.to_string()));
         let list: Vec<_> = apps.chain(cmds).chain(acts).collect();
         self.save_settings();
@@ -740,7 +747,7 @@ impl App {
 
     /// Eine Datei wurde ausgesucht (leer = abgebrochen), um sie als Spiel hinzuzufuegen.
     fn add_game(&mut self, launcher: bool, path: &str) -> Result<()> {
-        const DONE: &str = "Ist jetzt bei den Spielen";
+        let done = tr("Ist jetzt bei den Spielen");
         if !path.is_empty() {
             self.marks.set(&format!("{OWN}{path}"), games::stem(path), false, true);
             self.sort_games();
@@ -750,11 +757,11 @@ impl App {
                 self.open_games()?;
             }
             if !path.is_empty() {
-                self.ui.flash = Some(DONE);
+                self.ui.flash = Some(done);
                 return self.ui.paint();
             }
         } else if !path.is_empty() {
-            self.tell(DONE);
+            self.tell(done);
         }
         Ok(())
     }
@@ -762,14 +769,14 @@ impl App {
     fn use_clip(&mut self, id: u64, paste: bool) -> Result<()> {
         let Some((kind, text)) = self.clips.get(id) else { return Ok(()) };
         let no = if paste && self.prev.is_none() {
-            Some("Es ist kein Fenster offen, in das das kann")
+            Some(tr("Es ist kein Fenster offen, in das das kann"))
         } else if kind != Kind::Text {
             // Weiter geht es, sobald alles bereitliegt, siehe `Event::ClipPut`.
             apps::put_clip(self.out.clone(), kind, text.to_string(), paste);
             return Ok(());
         } else {
             (!edit::copy_text(self.ui.hwnd, &text.encode_utf16().collect::<Vec<_>>()))
-                .then_some("Die Zwischenablage ist gerade belegt, bitte noch einmal")
+                .then_some(tr("Die Zwischenablage ist gerade belegt, bitte noch einmal"))
         };
         if no.is_some() {
             self.ui.flash = no;
@@ -802,7 +809,7 @@ impl App {
     fn run_log(&mut self, l: Log) -> Result<()> {
         match l {
             Log::Switch => self.change(|c| c.clips ^= true),
-            Log::Wipe => self.ask(Yes::Wipe, ("Ganzen Verlauf löschen?", "Ja, alles löschen")),
+            Log::Wipe => self.ask(Yes::Wipe, (tr("Ganzen Verlauf löschen?"), tr("Ja, alles löschen"))),
             Log::Manage => {
                 self.ui.hide(true)?;
                 self.leave_sub();
@@ -832,7 +839,7 @@ impl App {
     /// Beginnt mit dem Anlegen oder Aendern.
     fn start_draft(&mut self, old: Option<snippets::Snippet>) -> Result<()> {
         if old.is_none() && self.cfg.snippets.len() >= snippets::MAX {
-            self.ui.flash = Some("Mehr als 50 Textbausteine gehen nicht");
+            self.ui.flash = Some(tr("Mehr als 50 Textbausteine gehen nicht"));
             return self.ui.paint();
         }
         self.leave_sub();
@@ -843,27 +850,27 @@ impl App {
     fn show_step(&mut self, forward: bool) -> Result<()> {
         let Some(d) = &self.draft else { return Ok(()) };
         let row = |title: &str, sub: &str, glyph, t| {
-            let section = ["Schritt 1 von 3: Text", "Schritt 2 von 3: Name", "Schritt 3 von 3: Tasten"][d.step.min(2) as usize];
+            let section = [tr("Schritt 1 von 3: Text"), tr("Schritt 2 von 3: Name"), tr("Schritt 3 von 3: Tasten")][d.step.min(2) as usize];
             simple(section, title, sub, glyph, Action::Texts(t))
         };
         let (hint, input, rows) = match d.step {
             0 => (
-                "Text eingeben, zum Beispiel deine E-Mail-Adresse",
+                tr("Text eingeben, zum Beispiel deine E-Mail-Adresse"),
                 d.new.text.replace('\n', &snippets::BREAK.to_string()),
-                vec![row("Weiter", "Umschalt+Enter macht eine neue Zeile", '\u{E72A}', Texts::Next)],
+                vec![row(tr("Weiter"), tr("Umschalt+Enter macht eine neue Zeile"), '\u{E72A}', Texts::Next)],
             ),
             1 => (
-                "Name zum Wiederfinden, darf leer bleiben",
+                tr("Name zum Wiederfinden, darf leer bleiben"),
                 d.new.name.clone(),
-                vec![row("Weiter", &d.new.preview(), '\u{E72A}', Texts::Next)],
+                vec![row(tr("Weiter"), &d.new.preview(), '\u{E72A}', Texts::Next)],
             ),
             _ => {
                 let mut rows = Vec::new();
                 if d.new.hotkey != (0, 0) {
-                    rows.push(row("Tasten behalten", &hotkey_name(d.new.hotkey), '\u{E73E}', Texts::Keep));
+                    rows.push(row(tr("Tasten behalten"), &hotkey_name(d.new.hotkey), '\u{E73E}', Texts::Keep));
                 }
-                rows.push(row("Ohne Tasten speichern", "Einfügen geht dann über die Suche", '\u{E74E}', Texts::NoKeys));
-                ("Jetzt Tasten drücken, zum Beispiel Alt+E", String::new(), rows)
+                rows.push(row(tr("Ohne Tasten speichern"), tr("Einfügen geht dann über die Suche"), '\u{E74E}', Texts::NoKeys));
+                (tr("Jetzt Tasten drücken, zum Beispiel Alt+E"), String::new(), rows)
             }
         };
         let record = d.step >= 2;
@@ -904,7 +911,7 @@ impl App {
                 self.keep_input();
                 let Some(d) = &mut self.draft else { return Ok(()) };
                 if d.new.text.trim().is_empty() {
-                    self.ui.flash = Some("Bitte erst einen Text eingeben");
+                    self.ui.flash = Some(tr("Bitte erst einen Text eingeben"));
                     return self.ui.paint();
                 }
                 d.step += 1;
@@ -923,11 +930,11 @@ impl App {
             RegisterHotKey(h, TEST, HOT_KEY_MODIFIERS(hk.0) | MOD_NOREPEAT, hk.1).and_then(|_| UnregisterHotKey(h, TEST)).is_ok()
         };
         let no = if hk == self.cfg.hotkey {
-            Some("Damit öffnest du Husch. Bitte andere Tasten.")
+            Some(tr("Damit öffnest du Husch. Bitte andere Tasten."))
         } else if let Some(m) = settings::unfit(hk) {
             Some(m)
         } else {
-            (!free()).then_some("Diese Tasten hat schon ein anderes Programm. Bitte andere.")
+            (!free()).then_some(tr("Diese Tasten hat schon ein anderes Programm. Bitte andere."))
         };
         if no.is_some() {
             self.ui.flash = no;
@@ -971,7 +978,7 @@ impl App {
             self.change(|c| {
                 c.snippets.remove(i);
             })?;
-            self.ui.flash = Some("Gelöscht");
+            self.ui.flash = Some(tr("Gelöscht"));
         }
         self.search(false)?;
         self.ui.slide_page(false)
@@ -1021,12 +1028,12 @@ impl App {
 
     /// Ansicht ohne Suchtext: Angepinntes, oft Genutztes, Befehle, dann alle Apps von A bis Z.
     fn home(&self) -> Vec<Item> {
-        const PINNED: &str = "Angepinnt";
+        let pinned_at = tr("Angepinnt");
         let pinned = self.pins.ids().filter_map(|id| {
-            let cmd = commands::by_id(id).map(|c| self.cmd_item(c, PINNED));
-            let text = || self.texts().find(|s| *s.id() == *id).map(|s| Item { section: PINNED, ..self.text_item(s) });
-            let act = || self.shown_acts().find(|a| *a.id == *id).map(|a| self.act_item(a, PINNED));
-            cmd.or_else(text).or_else(act).or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
+            let cmd = commands::by_id(id).map(|c| self.cmd_item(c, pinned_at));
+            let text = || self.texts().find(|s| *s.id() == *id).map(|s| Item { section: pinned_at, ..self.text_item(s) });
+            let act = || self.shown_acts().find(|a| *a.id == *id).map(|a| self.act_item(a, pinned_at));
+            cmd.or_else(text).or_else(act).or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, pinned_at)))
         });
         let free = |a: &&apps::App| !self.pins.has(&a.id);
         let mut top: Vec<_> =
@@ -1038,8 +1045,8 @@ impl App {
         let system = commands::SYSTEM.iter().filter(|c| !self.pins.has(c.id));
         let rest = self.apps.iter().filter(free).filter(|a| !top.iter().any(|t| t.1.id == a.id));
         pinned
-            .chain(top.iter().map(|t| self.app_item(t.1, "Häufig genutzt")))
-            .chain(cmds.map(|c| self.cmd_item(c, "Befehle")))
+            .chain(top.iter().map(|t| self.app_item(t.1, tr("Häufig genutzt"))))
+            .chain(cmds.map(|c| self.cmd_item(c, tr("Befehle"))))
             .chain(self.texts().map(|s| self.text_item(s)).filter(|i| !i.pinned))
             .chain(system.map(|c| self.cmd_item(c, "System")))
             .chain(rest.map(|a| self.app_item(a, "Apps")))
@@ -1059,28 +1066,28 @@ impl App {
             pinned: false,
         };
         let set = |a: Auto, title, sub, glyph| {
-            row("Zeitplan", title, sub, if c.auto == a { "✓  Aktiv" } else { "" }, glyph, Plan::Set(a))
+            row(tr("Zeitplan"), title, sub, if c.auto == a { tr("✓  Aktiv") } else { "" }, glyph, Plan::Set(a))
         };
-        let times = format!("hell ab {}, dunkel ab {}", config::format_time(c.light_at), config::format_time(c.dark_at));
+        let times = say!("hell ab {}, dunkel ab {}", "light from {}, dark from {}", config::format_time(c.light_at), config::format_time(c.dark_at));
         let sun = match schedule::sun_today(c) {
-            Some((rise, down)) if c.lat.is_some() && c.lon.is_some() => format!("heute {rise} und {down}"),
-            Some((rise, down)) => format!("heute etwa {rise} und {down}, nach deiner Region"),
-            None => "Standort fehlt oder heute kein Wechsel".into(),
+            Some((rise, down)) if c.lat.is_some() && c.lon.is_some() => say!("heute {rise} und {down}", "today {rise} and {down}"),
+            Some((rise, down)) => say!("heute etwa {rise} und {down}, nach deiner Region", "today about {rise} and {down}, based on your region"),
+            None => tr("Standort fehlt oder heute kein Wechsel").into(),
         };
         let wall = |dark: bool, title| {
             let p = std::path::Path::new(if dark { &c.wall_dark } else { &c.wall_light });
-            let name = p.file_name().map_or("keins, das Bild bleibt wie es ist".into(), |n| n.to_string_lossy().into_owned());
-            row("Hintergrundbilder", title, name, "Bild", '\u{E8B9}', Plan::Wall(dark))
+            let name = p.file_name().map_or(tr("keins, das Bild bleibt wie es ist").into(), |n| n.to_string_lossy().into_owned());
+            row(tr("Hintergrundbilder"), title, name, tr("Bild"), '\u{E8B9}', Plan::Wall(dark))
         };
-        let here = if c.lat.is_some() && c.lon.is_some() { "gespeichert" } else { "noch geschätzt nach deiner Region" };
+        let here = if c.lat.is_some() && c.lon.is_some() { tr("gespeichert") } else { tr("noch geschätzt nach deiner Region") };
         vec![
-            set(Auto::Sun, "Sonnenauf- und -untergang", sun, '\u{E706}'),
-            set(Auto::Times, "Feste Uhrzeiten", times, '\u{E823}'),
-            set(Auto::Off, "Aus", String::new(), '\u{E711}'),
-            row("Zeitplan", "Aktuellen Standort verwenden", here.into(), "Standort", '\u{E707}', Plan::Here),
-            row("Zeitplan", "Uhrzeiten und Standort ändern", String::new(), "Einstellungen", '\u{E713}', Plan::Edit),
-            wall(false, "Hell"),
-            wall(true, "Dunkel"),
+            set(Auto::Sun, tr("Sonnenauf- und -untergang"), sun, '\u{E706}'),
+            set(Auto::Times, tr("Feste Uhrzeiten"), times, '\u{E823}'),
+            set(Auto::Off, tr("Aus"), String::new(), '\u{E711}'),
+            row(tr("Zeitplan"), tr("Aktuellen Standort verwenden"), here.into(), tr("Standort"), '\u{E707}', Plan::Here),
+            row(tr("Zeitplan"), tr("Uhrzeiten und Standort ändern"), String::new(), tr("Einstellungen"), '\u{E713}', Plan::Edit),
+            wall(false, tr("Hell")),
+            wall(true, tr("Dunkel")),
         ]
     }
 
@@ -1093,23 +1100,62 @@ impl App {
         self.ui.slide_page(true)
     }
 
+    /// Zeilen der Seite "Sprache"
+    fn lang_page(&self, q: &str) -> Vec<Item> {
+        let row = |(l, _, name): (Lang, &str, &'static str)| {
+            let kind = if l == self.cfg.lang { tr("✓  Aktiv") } else { "" };
+            let sub = if l == Lang::Auto { tr("Automatisch nimmt die Sprache von Windows") } else { "" };
+            Item { kind, ..simple(tr("Sprache"), tr(name), sub, '\u{F2B7}', Action::Lang(l)) }
+        };
+        let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some();
+        lang::LANGS.into_iter().map(row).filter(fits).collect()
+    }
+
+    fn enter_lang(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.langs = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.choose(&Action::Lang(self.cfg.lang))?;
+        self.ui.slide_page(true)
+    }
+
+    /// Bringt alles auf die eingestellte Sprache, was seine Texte nicht bei jedem Zeichnen neu holt.
+    fn speak(&mut self) {
+        if !lang::set(self.cfg.lang) {
+            return;
+        }
+        self.show_hint();
+        if !self.ui.files {
+            self.ui.empty = tr("Keine Treffer");
+        }
+        let note = self.hotkey_note();
+        if let Some(s) = &mut self.settings {
+            s.note = note;
+            s.translate();
+        }
+        self.acts = actions::build(&self.apps);
+        self.show_acts();
+        self.show_programs();
+    }
+
     /// Zeilen der Seite "Transparenz". Eine getippte Zahl ist selbst eine Stufe.
     fn glass_page(&self, q: &str) -> Vec<Item> {
         let now = self.cfg.glass;
         let row = |title: &str, g: u32| {
             let glyph = if g == 0 { '\u{E73B}' } else { '\u{E790}' };
-            let kind = if g == now { "✓  Aktiv" } else { "" };
-            Item { kind, ..simple("Transparenz des Suchfensters", title, &format!("{g} %"), glyph, Action::Glass(Some(g))) }
+            let kind = if g == now { tr("✓  Aktiv") } else { "" };
+            Item { kind, ..simple(tr("Transparenz des Suchfensters"), title, &format!("{g} %"), glyph, Action::Glass(Some(g))) }
         };
         if let Some(g) = config::parse_glass(q) {
-            return vec![row("Eigener Wert", g)];
+            return vec![row(tr("Eigener Wert"), g)];
         }
-        let mut steps = vec![(0, "Undurchsichtig"), (25, "Wenig"), (config::GLASS, "Standard"), (75, "Viel"), (100, "Maximal")];
+        let mut steps = vec![(0, tr("Undurchsichtig")), (25, tr("Wenig")), (config::GLASS, tr("Standard")), (75, tr("Viel")), (100, tr("Maximal"))];
         if steps.iter().all(|s| s.0 != now) {
-            steps.push((now, "Eigener Wert"));
+            steps.push((now, tr("Eigener Wert")));
             steps.sort();
         }
-        let manage = simple("Verwalten", "In den Einstellungen einstellen", "", '\u{E713}', Action::Glass(None));
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen einstellen"), "", '\u{E713}', Action::Glass(None));
         let mut items: Vec<Item> = steps.into_iter().map(|(g, t)| row(t, g)).chain([manage]).collect();
         items.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
         items
@@ -1120,7 +1166,7 @@ impl App {
         self.ui.sheer = true;
         self.ui.edit.set("");
         if !self.ui.theme().transparency {
-            self.ui.flash = Some("Transparenzeffekte sind in Windows ausgeschaltet");
+            self.ui.flash = Some(tr("Transparenzeffekte sind in Windows ausgeschaltet"));
         }
         self.search(false)?;
         self.ui.slide_page(true)
@@ -1144,6 +1190,7 @@ impl App {
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
+            self.speak();
             self.show_acts();
             self.bind();
             self.tick(true)?;
@@ -1152,7 +1199,7 @@ impl App {
             s.sync(&self.cfg);
             self.reply(Reply::None);
         }
-        self.ui.flash = Some("Gespeichert");
+        self.ui.flash = Some(tr("Gespeichert"));
         self.search(true)
     }
 
@@ -1219,7 +1266,7 @@ impl App {
             }
             Plan::Here => {
                 self.locate();
-                self.ui.flash = Some("Standort wird ermittelt …");
+                self.ui.flash = Some(tr("Standort wird ermittelt …"));
                 self.ui.paint()
             }
             Plan::Edit => {
@@ -1236,7 +1283,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
         })
     }
 
@@ -1259,9 +1306,9 @@ impl App {
         // Solange die App-Liste noch laedt, gilt alles als vorhanden.
         let exists = |x: &str| apps.is_empty() || cfg.snippets.iter().any(|s| *s.id() == *x) || exists(apps, x);
         self.ui.flash = Some(match self.pins.toggle(&id, exists) {
-            Change::Added => "Angepinnt",
-            Change::Removed => "Nicht mehr angepinnt",
-            Change::Full => "Höchstens 5 Einträge, bitte erst einen lösen",
+            Change::Added => tr("Angepinnt"),
+            Change::Removed => tr("Nicht mehr angepinnt"),
+            Change::Full => tr("Höchstens 5 Einträge, bitte erst einen lösen"),
         });
         self.search(true)
     }
@@ -1282,10 +1329,10 @@ impl App {
         let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
             .iter()
             .chain(commands::SYSTEM)
-            .filter_map(|c| Some((self.with_own(q, c.id, c.title, c.score(q))? + self.usage.boost(c.id), c)))
+            .filter_map(|c| Some((self.with_own(q, c.id, c.title(), c.score(q))? + self.usage.boost(c.id), c)))
             .collect();
         let mut pages: Vec<(f32, &commands::Command)> =
-            pages::ALL.iter().filter_map(|c| Some((self.with_own(q, c.id, c.title, pages::score(c, q))? + self.usage.boost(c.id), c))).collect();
+            pages::ALL.iter().filter_map(|c| Some((self.with_own(q, c.id, c.title(), pages::score(c, q))? + self.usage.boost(c.id), c))).collect();
         apps.sort_by(|a, b| b.0.total_cmp(&a.0));
         cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
         pages.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1307,10 +1354,10 @@ impl App {
         acts.truncate(8);
         let mut all: [(f32, Vec<Item>); 5] = [
             (best(texts.first().map(|x| x.0)), texts.iter().map(|x| self.text_item(x.1)).collect()),
-            (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, "Befehle")).collect()),
+            (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, tr("Befehle"))).collect()),
             (best(apps.first().map(|x| x.0)), apps.iter().map(|x| self.app_item(x.1, "Apps")).collect()),
-            (best(acts.first().map(|x| x.0)), acts.iter().map(|x| self.act_item(x.1, "Aktionen")).collect()),
-            (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, "Windows-Einstellungen")).collect()),
+            (best(acts.first().map(|x| x.0)), acts.iter().map(|x| self.act_item(x.1, tr("Aktionen"))).collect()),
+            (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, tr("Windows-Einstellungen"))).collect()),
         ];
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         all.into_iter().flat_map(|x| x.1).collect()
@@ -1384,10 +1431,10 @@ impl App {
                         Ok((lat, lon)) => {
                             // Wer seinen Standort waehlt, will nach der Sonne wechseln.
                             self.change(|c| (c.lat, c.lon, c.auto) = (Some(lat), Some(lon), Auto::Sun))?;
-                            "Standort gespeichert, Wechsel nach der Sonne ist an"
+                            tr("Standort gespeichert, Wechsel nach der Sonne ist an")
                         }
-                        Err(true) => "Standort ist in den Windows-Einstellungen aus",
-                        Err(false) => "Windows konnte den Standort nicht ermitteln",
+                        Err(true) => tr("Standort ist in den Windows-Einstellungen aus"),
+                        Err(false) => tr("Windows konnte den Standort nicht ermitteln"),
                     };
                     if self.ui.visible {
                         self.ui.flash = Some(text);
@@ -1397,15 +1444,15 @@ impl App {
                     }
                 }
                 apps::Event::Exported(ok) => {
-                    self.tell(if ok { "Einstellungen exportiert." } else { "Die Datei ließ sich nicht schreiben." });
+                    self.tell(if ok { tr("Einstellungen exportiert.") } else { tr("Die Datei ließ sich nicht schreiben.") });
                 }
                 apps::Event::Imported(text) => {
                     let text = match text.and_then(|t| self.cfg.import(&t)) {
                         Some((new, pins, games)) => {
                             self.adopt(new, &pins, &games)?;
-                            "Einstellungen importiert."
+                            tr("Einstellungen importiert.")
                         }
-                        None => "Das ist keine Datei mit Husch-Einstellungen.",
+                        None => tr("Das ist keine Datei mit Husch-Einstellungen."),
                     };
                     self.tell(text);
                 }
@@ -1416,7 +1463,7 @@ impl App {
                         self.search(true)?;
                     }
                     if std::mem::take(&mut self.files.asked) {
-                        let text = if ok { "Datei-Index ist fertig aufgebaut." } else { "Der Datei-Index ließ sich nicht aufbauen." };
+                        let text = if ok { tr("Datei-Index ist fertig aufgebaut.") } else { tr("Der Datei-Index ließ sich nicht aufbauen.") };
                         if self.ui.visible {
                             self.ui.flash = Some(text);
                             paint = true;
@@ -1441,8 +1488,8 @@ impl App {
                 apps::Event::ClipPut(Ok(()), paste) => self.finish_clip(paste)?,
                 apps::Event::ClipPut(Err(e), _) => {
                     self.ui.flash = Some(match e {
-                        clips::Fail::Busy => "Die Zwischenablage ist gerade belegt, bitte noch einmal",
-                        clips::Fail::Missing => "Gibt es nicht mehr: verschoben oder gelöscht",
+                        clips::Fail::Busy => tr("Die Zwischenablage ist gerade belegt, bitte noch einmal"),
+                        clips::Fail::Missing => tr("Gibt es nicht mehr: verschoben oder gelöscht"),
                     });
                     paint = true;
                 }
@@ -1451,16 +1498,16 @@ impl App {
                     paint = true;
                 }
                 apps::Event::FitFailed => {
-                    tray::notify(self.ui.hwnd, "Fenster nicht verschoben", "Der Fenster-Helfer wurde von Windows abgelehnt.");
+                    tray::notify(self.ui.hwnd, tr("Fenster nicht verschoben"), tr("Der Fenster-Helfer wurde von Windows abgelehnt."));
                 }
                 apps::Event::InsertFailed => {
-                    tray::notify(self.ui.hwnd, "Text nicht eingefügt", "Das Fenster war nicht bereit. Bitte ins Textfeld klicken und noch einmal versuchen.");
+                    tray::notify(self.ui.hwnd, tr("Text nicht eingefügt"), tr("Das Fenster war nicht bereit. Bitte ins Textfeld klicken und noch einmal versuchen."));
                 }
                 apps::Event::SystemFailed => {
-                    tray::notify(self.ui.hwnd, "Husch", "Windows hat den Befehl abgelehnt oder er ist auf diesem PC ausgeschaltet.");
+                    tray::notify(self.ui.hwnd, "Husch", tr("Windows hat den Befehl abgelehnt oder er ist auf diesem PC ausgeschaltet."));
                 }
                 apps::Event::ThemeFailed => {
-                    tray::notify(self.ui.hwnd, "Umschalten fehlgeschlagen", "Theme oder Wallpaper ließ sich nicht setzen.");
+                    tray::notify(self.ui.hwnd, tr("Umschalten fehlgeschlagen"), tr("Theme oder Wallpaper ließ sich nicht setzen."));
                 }
                 apps::Event::IconsDone => {
                     self.loading_icons = false;
@@ -1478,12 +1525,13 @@ impl App {
     /// Neu installierte Apps finden: beim Oeffnen, aber hoechstens alle zwei Minuten.
     /// So kommt man vom Suchfeld in die Dateisuche.
     fn file_keys(&self) -> String {
-        if self.cfg.file_now { self.cfg.file_key.clone() } else { format!("{}  + Leertaste", self.cfg.file_key) }
+        if self.cfg.file_now { self.cfg.file_key.clone() } else { format!("{}  + {}", self.cfg.file_key, tr("Leertaste")) }
     }
 
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.langs = false;
         self.ui.games = false;
         self.ui.acts = false;
         self.ui.files = true;
@@ -1491,9 +1539,9 @@ impl App {
         self.files.open();
         self.files.refresh();
         self.ui.empty = if self.files.ready() {
-            "Tippe einen Namen, auch mehrere Wörter oder *.pdf"
+            tr("Tippe einen Namen, auch mehrere Wörter oder *.pdf")
         } else {
-            "Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …"
+            tr("Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …")
         };
         self.ui.set_items(Vec::new(), false)?;
         self.search(false)?;
@@ -1502,11 +1550,11 @@ impl App {
 
     /// Fragt nach, bevor etwas passiert. "Abbrechen" ist ausgewaehlt, ein doppeltes Enter schadet also nicht.
     fn ask(&mut self, s: Yes, (question, yes): (&'static str, &'static str)) -> Result<()> {
-        let row = |title: &str, glyph, a| simple("Sicher?", title, "", glyph, Action::Sure(a));
+        let row = |title: &str, glyph, a| simple(tr("Sicher?"), title, "", glyph, Action::Sure(a));
         self.leave_sub();
         self.ui.ask = Some(question);
         self.ui.edit.set("");
-        self.ui.set_items(vec![row("Abbrechen", '\u{E711}', None), row(yes, '\u{E73E}', Some(s))], false)?;
+        self.ui.set_items(vec![row(tr("Abbrechen"), '\u{E711}', None), row(yes, '\u{E73E}', Some(s))], false)?;
         self.ui.slide_page(true)
     }
 
@@ -1529,11 +1577,12 @@ impl App {
         }
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.langs = false;
         self.ui.games = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
             self.later = None;
-            self.ui.empty = "Keine Treffer";
+            self.ui.empty = tr("Keine Treffer");
             self.ui.drop_file_icons();
         }
     }
@@ -1548,9 +1597,9 @@ impl App {
         }
         let typed = !self.ui.edit.string().trim().is_empty();
         self.ui.empty = match (typed, count) {
-            (_, 0) => "Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …",
-            (true, _) => "Keine Treffer",
-            (false, _) => "Tippe einen Namen, auch mehrere Wörter oder *.pdf",
+            (_, 0) => tr("Der Datei-Index wird gerade erstellt, das dauert nur einen Moment …"),
+            (true, _) => tr("Keine Treffer"),
+            (false, _) => tr("Tippe einen Namen, auch mehrere Wörter oder *.pdf"),
         };
         let home = std::env::var("USERPROFILE").unwrap_or_default();
         let marks = &self.marks;
@@ -1559,13 +1608,13 @@ impl App {
             let short = dir.strip_prefix(&home).filter(|r| r.is_empty() || r.starts_with('\\'));
             let key = file_key(&f.path, f.dir);
             Item {
-                section: "Dateien",
+                section: tr("Dateien"),
                 title: name.into(),
                 sub: short.map_or(dir.to_string(), |r| format!("~{r}")).into(),
                 kind: match f.dir {
-                    true => "Ordner",
-                    false if marks.has(&format!("{OWN}{}", f.path)) => GAME,
-                    false => "Datei",
+                    true => tr("Ordner"),
+                    false if marks.has(&format!("{OWN}{}", f.path)) => tr(GAME),
+                    false => tr("Datei"),
                 },
                 glyph: if f.dir { '\u{E8B7}' } else { '\u{E8A5}' },
                 action: Action::File(f.path.as_str().into(), key.into()),
@@ -1690,7 +1739,7 @@ impl App {
                 let Some(Action::File(path, _)) = self.ui.selected() else { return Ok(()) };
                 if let Next::CopyPath = n {
                     edit::copy_text(self.ui.hwnd, &path.encode_utf16().collect::<Vec<_>>());
-                    self.ui.flash = Some("Pfad kopiert");
+                    self.ui.flash = Some(tr("Pfad kopiert"));
                     return self.ui.paint();
                 }
                 apps::launch_file(&path, true);
@@ -1705,7 +1754,7 @@ impl App {
                     }
                     Some(Action::File(path, _)) if apps::is_program(&path) => apps::launch_file_admin(&path),
                     Some(_) => {
-                        self.ui.flash = Some("Als Admin nur bei Programmen");
+                        self.ui.flash = Some(tr("Als Admin nur bei Programmen"));
                         return self.ui.paint();
                     }
                 }
@@ -1748,7 +1797,7 @@ impl App {
                     }
                     self.clips.remove(id);
                     self.clips.save();
-                    self.ui.flash = Some("Gelöscht");
+                    self.ui.flash = Some(tr("Gelöscht"));
                     self.search(true)?;
                     return self.ui.go_near(at);
                 }
@@ -1756,7 +1805,7 @@ impl App {
                     let at = self.ui.index();
                     let title = self.apps.iter().find(|a| *a.id == *id).map(|a| a.name.to_string());
                     self.set_name(&id, &title.unwrap_or_default(), "")?;
-                    self.ui.flash = Some("Kürzel entfernt");
+                    self.ui.flash = Some(tr("Kürzel entfernt"));
                     return self.ui.go_near(at);
                 }
                 let Some(Action::Snippet(text, id)) = self.ui.selected() else { return Ok(()) };
@@ -1764,7 +1813,7 @@ impl App {
                     let old = self.find_text(&text, &id).map(|i| self.cfg.snippets[i].clone());
                     return if old.is_some() { self.start_draft(old) } else { Ok(()) };
                 }
-                self.ask(Yes::Drop(text, id), ("Textbaustein löschen?", "Ja, löschen"))
+                self.ask(Yes::Drop(text, id), (tr("Textbaustein löschen?"), tr("Ja, löschen")))
             }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),
@@ -1819,7 +1868,7 @@ impl App {
                     self.files.rebuild();
                     self.show_index();
                     // Bleibt offen und meldet sich, wenn der Index fertig ist.
-                    self.ui.flash = Some("Der Datei-Index wird neu aufgebaut …");
+                    self.ui.flash = Some(tr("Der Datei-Index wird neu aufgebaut …"));
                     return self.ui.paint();
                 }
                 if a == Action::Cmd(Cmd::Clips) {
@@ -1854,6 +1903,13 @@ impl App {
                 if let Action::Games(g) = a {
                     return self.run_games(g);
                 }
+                if a == Action::Cmd(Cmd::Lang) {
+                    self.usage.add("husch:language");
+                    return self.enter_lang();
+                }
+                if let Action::Lang(l) = a {
+                    return self.change(|c| c.lang = l);
+                }
                 if a == Action::Cmd(Cmd::Glass) {
                     self.usage.add("husch:glass");
                     return self.enter_glass();
@@ -1879,7 +1935,7 @@ impl App {
                 if let Action::Snippet(text, id) = &a {
                     self.usage.add(id);
                     let Some(p) = self.prev else {
-                        self.ui.flash = Some("Es ist kein Fenster offen, in das der Text kann");
+                        self.ui.flash = Some(tr("Es ist kein Fenster offen, in das der Text kann"));
                         return self.ui.paint();
                     };
                     let _ = window::focus(p);
@@ -1896,7 +1952,7 @@ impl App {
                             self.clips.clear();
                             self.ui.forget(None);
                             self.enter_clips(false)?;
-                            self.ui.flash = Some("Gelöscht");
+                            self.ui.flash = Some(tr("Gelöscht"));
                             return self.ui.paint();
                         }
                         Some(Yes::Sys(s)) => s,
@@ -1941,7 +1997,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -1956,7 +2012,7 @@ impl App {
     fn switch(&self, dark: bool) {
         let mut wall = if dark { &self.cfg.wall_dark } else { &self.cfg.wall_light }.clone();
         if !wall.is_empty() && !std::path::Path::new(&wall).is_file() {
-            tray::notify(self.ui.hwnd, "Wallpaper nicht gefunden", "Bitte in den Einstellungen neu auswählen.");
+            tray::notify(self.ui.hwnd, tr("Wallpaper nicht gefunden"), tr("Bitte in den Einstellungen neu auswählen."));
             wall.clear();
         }
         apps::switch_theme(self.out.clone(), dark, wall);
@@ -2001,15 +2057,19 @@ impl App {
         self.release_hotkey();
         // Ersatz: Strg+Alt+Leertaste
         self.active = [self.cfg.hotkey, (3, 0x20)].into_iter().find(|h| reg(*h));
-        self.ui.hint = match self.active {
-            Some(h) => format!("Husch  ·  {}", hotkey_name(h)),
-            None => "Husch  ·  kein Hotkey frei".into(),
-        };
+        self.show_hint();
         let note = self.hotkey_note();
         if let Some(s) = &mut self.settings {
             s.note = note;
         }
         self.bind();
+    }
+
+    fn show_hint(&mut self) {
+        self.ui.hint = match self.active {
+            Some(h) => format!("Husch  ·  {}", hotkey_name(h)),
+            None => tr("Husch  ·  kein Hotkey frei").into(),
+        };
     }
 
     fn release_hotkey(&mut self) {
@@ -2024,8 +2084,8 @@ impl App {
     fn hotkey_note(&self) -> String {
         match self.active {
             Some(h) if h == self.cfg.hotkey => String::new(),
-            Some(h) => format!("Belegt. Zurzeit gilt {}", hotkey_name(h)),
-            None => "Belegt. Öffnen geht über das Tray-Symbol".into(),
+            Some(h) => say!("Belegt. Zurzeit gilt {}", "In use. Currently {}", hotkey_name(h)),
+            None => tr("Belegt. Öffnen geht über das Tray-Symbol").into(),
         }
     }
 
@@ -2049,7 +2109,7 @@ impl App {
                 self.bind();
                 self.reply(Reply::None);
             }
-            Err(e) => tray::notify(self.ui.hwnd, "Einstellungen lassen sich nicht öffnen", &e.message()),
+            Err(e) => tray::notify(self.ui.hwnd, tr("Einstellungen lassen sich nicht öffnen"), &e.message()),
         }
     }
 
@@ -2167,6 +2227,7 @@ impl App {
                 // Nur sofort umschalten, wenn der Plan oder ein Bild geaendert wurde.
                 let force = plan(c) != plan(&old) || (&c.wall_dark, &c.wall_light) != (&old.wall_dark, &old.wall_light);
                 self.cfg.save();
+                self.speak();
                 if self.active != Some(self.cfg.hotkey) {
                     self.hotkey();
                 }
@@ -2204,7 +2265,7 @@ impl App {
     }
 
     fn fit(&self, f: window::Fit) {
-        let r = self.prev.ok_or("Es ist kein passendes Fenster offen.").and_then(|h| window::apply(h, f));
+        let r = self.prev.ok_or(window::NONE).and_then(|h| window::apply(h, f));
         // Admin-Fenster darf nur der Helfer anfassen, falls er installiert ist.
         if r == Err(window::ADMIN)
             && let Some(h) = self.prev
@@ -2213,7 +2274,7 @@ impl App {
             return apps::fit_admin(self.out.clone(), h, f);
         }
         if let Err(text) = r {
-            tray::notify(self.ui.hwnd, "Fenster nicht verschoben", text);
+            tray::notify(self.ui.hwnd, tr("Fenster nicht verschoben"), tr(text));
         }
     }
 }
@@ -2501,6 +2562,7 @@ fn run() -> Result<()> {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().is_some_and(|a| a == "--worker") {
+            lang::set(Config::load().lang);
             apps::worker(&args[1..]);
             return Ok(());
         }
@@ -2558,6 +2620,7 @@ fn run() -> Result<()> {
             None,
         )?;
         let cfg = Config::load();
+        lang::set(cfg.lang);
         let games_on = cfg.games;
         let ui = Launcher::new(hwnd, Theme::read(), cfg.glass)?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -2644,7 +2707,7 @@ fn run() -> Result<()> {
 
 fn main() {
     if let Err(e) = run() {
-        let t = HSTRING::from(format!("Husch konnte nicht starten.\n\n{e}"));
+        let t = HSTRING::from(say!("Husch konnte nicht starten.\n\n{e}", "Husch could not start.\n\n{e}"));
         unsafe {
             MessageBoxW(None, &t, w!("Husch"), MB_ICONERROR);
         }

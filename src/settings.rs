@@ -1,5 +1,6 @@
 //! Einstellungsfenster mit Mica. Aenderungen gelten sofort, Textfelder beim
 //! Verlassen oder mit Enter. Bewegungen und Farben folgen den Vorbildern aus WinUI.
+use crate::{lang::{self, LANGS, Lang, tr}, say};
 use crate::{
     actions::{self, GROUPS},
     bar::Bar,
@@ -141,10 +142,11 @@ enum Ctl {
     Filter,
     /// Aktionen der n-ten Gruppe zeigen
     Act(u8),
+    Lang,
 }
 
 impl Ctl {
-    const COUNT: usize = 98;
+    const COUNT: usize = 99;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -165,6 +167,7 @@ impl Ctl {
             Ctl::Import => 18,
             Ctl::Tab(t) => 89 + t as usize,
             Ctl::Act(n) => 19 + n as usize,
+            Ctl::Lang => 98,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -220,6 +223,15 @@ const MODES: [(Auto, &str); 3] = [(Auto::Off, "Aus"), (Auto::Times, "Uhrzeiten")
 
 fn mode_index(a: Auto) -> usize {
     MODES.iter().position(|m| m.0 == a).unwrap_or(0)
+}
+
+fn lang_index(l: Lang) -> usize {
+    LANGS.iter().position(|x| x.0 == l).unwrap_or(0)
+}
+
+#[cfg(test)]
+pub fn all_texts() -> impl Iterator<Item = &'static str> {
+    TABS.iter().map(|t| t.2).chain(MODES.iter().map(|m| m.1))
 }
 
 /// Was die App nach einer Eingabe tun soll.
@@ -324,6 +336,7 @@ pub struct Settings {
     a_games: Anim,
     a_acts: [Anim; GROUPS.len()],
     a_seg: Anim,
+    a_lang: Anim,
     a_expand: Anim,
     a_swap: Anim,
     /// Markierung in der Leiste und Einblenden der Seite, `side` = von unten (1) oder oben (-1)
@@ -334,21 +347,31 @@ pub struct Settings {
 
 pub fn hotkey_name((m, vk): (u32, u32)) -> String {
     let mut s = String::new();
-    for (bit, n) in [(8, "Win"), (2, "Strg"), (1, "Alt"), (4, "Umschalt")] {
+    for (bit, n) in [(8, "Win"), (2, tr("Strg")), (1, "Alt"), (4, tr("Umschalt"))] {
         if m & bit != 0 {
             s += n;
             s.push('+');
         }
     }
     if vk == 0x20 {
-        return s + "Leertaste";
+        return s + tr("Leertaste");
+    }
+    // Windows nennt diese Tasten in der Sprache der Tastatur, das passt sonst nicht zusammen.
+    const MOVE: [&str; 8] = ["Page Up", "Page Down", "End", "Home", "Left", "Up", "Right", "Down"];
+    if lang::en() {
+        match vk {
+            0x21..=0x28 => return s + MOVE[vk as usize - 0x21],
+            0x2D => return s + "Insert",
+            0x2E => return s + "Delete",
+            _ => {}
+        }
     }
     let mut buf = [0u16; 40];
     let n = unsafe {
         let ext = matches!(vk, 0x21..=0x2E) as u32;
         GetKeyNameTextW(((MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16) | ext << 24) as i32, &mut buf)
     };
-    if n > 0 { s + &String::from_utf16_lossy(&buf[..n as usize]) } else { s + &format!("Taste {vk}") }
+    if n > 0 { s + &String::from_utf16_lossy(&buf[..n as usize]) } else { s + &say!("Taste {vk}", "Key {vk}") }
 }
 
 /// Taste samt gerade gehaltener Umschalttasten
@@ -374,13 +397,13 @@ fn altgr(shift: bool, vk: u32) -> Option<char> {
 pub fn unfit((m, vk): (u32, u32)) -> Option<&'static str> {
     let function = (0x70..=0x87).contains(&vk);
     if m == 2 && !function {
-        return Some("Das brauchen andere Programme, etwa zum Kopieren. Nimm Umschalt dazu.");
+        return Some(tr("Das brauchen andere Programme, etwa zum Kopieren. Nimm Umschalt dazu."));
     }
     if m == 1 && vk == 0x73 {
-        return Some("Alt+F4 schließt in Windows das Fenster. Bitte andere Tasten.");
+        return Some(tr("Alt+F4 schließt in Windows das Fenster. Bitte andere Tasten."));
     }
     let sign = m & 0b1011 == 3 && altgr(m & 4 != 0, vk).is_some();
-    sign.then_some("Damit schreibt deine Tastatur ein Zeichen wie € oder @. Bitte andere Tasten.")
+    sign.then_some(tr("Damit schreibt deine Tastatur ein Zeichen wie € oder @. Bitte andere Tasten."))
 }
 
 /// Schiene des Reglers: linke Kante und Laenge, rechts daneben steht der Wert.
@@ -405,7 +428,7 @@ impl Settings {
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP,
                 CLASS,
-                w!("Husch – Einstellungen"),
+                &HSTRING::from(tr("Husch – Einstellungen")),
                 STYLE,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
@@ -455,6 +478,7 @@ impl Settings {
                     a_acts: cfg.acts.map(|on| Anim::new(on as i32 as f32)),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
+                    a_lang: Anim::new(lang_index(cfg.lang) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
                     a_swap: Anim::new(1.0),
                     a_tab: Anim::new(tab as i32 as f32),
@@ -571,7 +595,7 @@ impl Settings {
         self.file_key.set(&self.cfg.file_key);
         self.resume.set(&self.cfg.resume.to_string());
         self.days.set(&self.cfg.clip_days.to_string());
-        let deg = |v: Option<f64>| v.map(|v| v.to_string().replace('.', ",")).unwrap_or_default();
+        let deg = |v: Option<f64>| v.map(|v| if lang::en() { v.to_string() } else { v.to_string().replace('.', ",") }).unwrap_or_default();
         let (a, b) = match self.shown {
             Auto::Sun => (deg(self.cfg.lat), deg(self.cfg.lon)),
             _ => (format_time(self.cfg.light_at), format_time(self.cfg.dark_at)),
@@ -598,7 +622,10 @@ impl Settings {
         if list == self.programs {
             return false;
         }
-        self.move_focus(None);
+        // Nur die Tabelle mit den Kuerzeln ordnet sich neu, anderswo bleibt die Auswahl.
+        if self.tab == Tab::Names {
+            self.move_focus(None);
+        }
         self.programs = list;
         self.arrange();
         true
@@ -792,7 +819,7 @@ impl Settings {
 
     fn add(&mut self) -> Reply {
         if self.cfg.snippets.len() >= snippets::MAX {
-            self.message = "Mehr als 50 Textbausteine gehen nicht.";
+            self.message = tr("Mehr als 50 Textbausteine gehen nicht.");
             return Reply::None;
         }
         self.commit();
@@ -814,7 +841,7 @@ impl Settings {
             if let (Some(n), Some(e)) = (own, self.names.get_mut(i)) {
                 e.set("");
                 self.gone = Some((i, Gone::Name(n)));
-                self.message = "Gelöscht. Strg+Z holt das Kürzel zurück.";
+                self.message = tr("Gelöscht. Strg+Z holt das Kürzel zurück.");
                 self.move_focus(None);
             }
             return Reply::Changed;
@@ -823,7 +850,7 @@ impl Settings {
             let s = self.cfg.snippets.remove(i);
             if !s.is_empty() {
                 self.gone = Some((i, Gone::Text(s)));
-                self.message = "Gelöscht. Strg+Z holt den Textbaustein zurück.";
+                self.message = tr("Gelöscht. Strg+Z holt den Textbaustein zurück.");
             }
             self.fill_fields();
             self.move_focus(None);
@@ -889,6 +916,7 @@ impl Settings {
                 wide(Ctl::Percent, row(2.0), 64.0, 0.0),
                 wide(Ctl::Export, row(3.0), 208.0, 108.0),
                 wide(Ctl::Import, row(3.0), 100.0, 0.0),
+                wide(Ctl::Lang, row(4.0), 270.0, 0.0),
                 (Ctl::Latest, rect(r - 208.0, H - 40.0, r, H - 10.0)),
             ],
             Tab::View => {
@@ -968,50 +996,50 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View => return String::new(),
-            Tab::Acts => return "Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.".into(),
-            Tab::Names => return "Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.".into(),
-            Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
+            Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
+            Tab::Names => return tr("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.").into(),
+            Tab::Files => return tr("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.").into(),
             Tab::Games => {
                 return match self.recording {
-                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
-                    None if self.busy.contains(&self.cfg.games_key) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
-                    None => "Im Suchfenster macht Strg+G aus jeder App oder Datei ein Spiel, oder wieder keins.",
+                    Some(_) => tr("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab."),
+                    None if self.busy.contains(&self.cfg.games_key) => tr("Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen."),
+                    None => tr("Im Suchfenster macht Strg+G aus jeder App oder Datei ein Spiel, oder wieder keins."),
                 }
                 .into();
             }
             Tab::Clips => {
                 return match self.recording {
-                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
-                    None if self.busy.contains(&self.cfg.clip_key) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
-                    None => "Verschlüsselt auf diesem PC, von Dateien nur der Pfad. Als geheim Markiertes wird nicht gemerkt.",
+                    Some(_) => tr("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab."),
+                    None if self.busy.contains(&self.cfg.clip_key) => tr("Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen."),
+                    None => tr("Verschlüsselt auf diesem PC, von Dateien nur der Pfad. Als geheim Markiertes wird nicht gemerkt."),
                 }
                 .into();
             }
             Tab::Texts => {
                 return match self.recording {
-                    Some(_) => "Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.",
-                    None if self.cfg.snippets.iter().any(|s| self.busy.contains(&s.hotkey)) => "Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen.",
-                    None => "Umschalt+Enter macht eine neue Zeile. Bitte keine Passwörter speichern.",
+                    Some(_) => tr("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab."),
+                    None if self.cfg.snippets.iter().any(|s| self.busy.contains(&s.hotkey)) => tr("Rot: Diese Tasten hat schon ein anderes Programm, bitte andere nehmen."),
+                    None => tr("Umschalt+Enter macht eine neue Zeile. Bitte keine Passwörter speichern."),
                 }
                 .into();
             }
             Tab::Design => {}
         }
         if sun && !place && schedule::sun_today(&self.cfg).is_none() {
-            return "Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.".into();
+            return tr("Bitte Breiten- und Längengrad eintragen, z. B. 52,5 und 13,4. Bleibt nur auf diesem PC.").into();
         }
-        let about = if sun && !place { " Geschätzt, genauer mit „Standort holen“." } else { "" };
+        let about = if sun && !place { tr(" Geschätzt, genauer mit „Standort holen“.") } else { "" };
         match schedule::around(&self.cfg, schedule::now()).1 {
             Some((t, dark)) => {
-                let kind = if dark { "dunkel" } else { "hell" };
-                format!("Nächster Wechsel: {kind} um {} Uhr.{about}", schedule::clock(t))
+                let kind = if dark { say!("dunkel", "dark") } else { say!("hell", "light") };
+                say!("Nächster Wechsel: {kind} um {} Uhr.{about}", "Next switch: {kind} at {}.{about}", schedule::clock(t))
             }
-            None => "Kein automatischer Wechsel. Die Bilder gelten auch beim Umschalten per Befehl.".into(),
+            None => tr("Kein automatischer Wechsel. Die Bilder gelten auch beim Umschalten per Befehl.").into(),
         }
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_seg, self.a_lang, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_acts).chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -1037,29 +1065,29 @@ impl Settings {
         let border = pick(0.09, rgba(0, 0.10));
         let on_accent = if t.dark { rgba(0, 1.0) } else { rgba(0xFFFFFF, 1.0) };
         let (focus, ring, rec) = (self.focus, self.ring, self.recording);
-        let (switch, seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_swap.get(), self.hover_seg);
+        let (switch, seg, lang_seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_lang.get(), self.a_swap.get(), self.hover_seg);
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.map(|s| s.0);
         let games = self.a_games.get();
         let acts = self.a_acts.map(|a| a.get());
         let marks_note = match self.marks {
-            (0, 0) => "Noch nichts selbst markiert".to_string(),
-            (on, 0) => format!("{on} hinzugefügt"),
-            (0, off) => format!("{off} ausgeblendet"),
-            (on, off) => format!("{on} hinzugefügt, {off} ausgeblendet"),
+            (0, 0) => tr("Noch nichts selbst markiert").to_string(),
+            (on, 0) => say!("{on} hinzugefügt", "{on} added"),
+            (0, off) => say!("{off} ausgeblendet", "{off} hidden"),
+            (on, off) => say!("{on} hinzugefügt, {off} ausgeblendet", "{on} added, {off} hidden"),
         };
-        let index_text = if self.index.0 { "Wird aufgebaut …" } else { "Neu aufbauen" };
+        let index_text = if self.index.0 { tr("Wird aufgebaut …") } else { tr("Neu aufbauen") };
         let index_note = match self.index.1 {
-            Some(t) => format!("Zuletzt {}. Sonst einmal am Tag von allein", schedule::ago(schedule::now() - t).trim_end_matches('.')),
-            None => "Noch keiner vorhanden".into(),
+            Some(t) => say!("Zuletzt {}. Sonst einmal am Tag von allein", "Last built {}. Otherwise once a day by itself", schedule::ago(schedule::now() - t).trim_end_matches('.')),
+            None => tr("Noch keiner vorhanden").into(),
         };
         let key = &self.cfg.file_key;
         let now_note = if !self.cfg.file_now {
-            format!("Aus: erst nach {key} und Leertaste")
+            say!("Aus: erst nach {key} und Leertaste", "Off: only after {key} and Space")
         } else if key.starts_with(|c: char| c.is_alphanumeric() || "(+-,.√".contains(c)) {
-            format!("Achtung: Suchen, die mit {key} beginnen, gehen dann nicht")
+            say!("Achtung: Suchen, die mit {key} beginnen, gehen dann nicht", "Note: searches starting with {key} will not work then")
         } else {
-            format!("Ohne Leertaste, direkt nach {key}")
+            say!("Ohne Leertaste, direkt nach {key}", "Without Space, right after {key}")
         };
         let value = |a: &[Anim; Ctl::COUNT]| a.map(|x| x.get());
         let (hov, prs, foc) = (value(&self.a_hover), value(&self.a_press), value(&self.a_focus));
@@ -1068,7 +1096,7 @@ impl Settings {
         let (ep, ea, eb, ek, er, ed) = (&self.percent, &self.a, &self.b, &self.file_key, &self.resume, &self.days);
         let sun = self.shown == Auto::Sun;
         let caret = self.active && self.caret_on;
-        let here_text = if self.locating { "Suche …" } else { "Standort holen" };
+        let here_text = if self.locating { tr("Suche …") } else { tr("Standort holen") };
 
         self.layer.draw(g, w, h, self.scale, |c: &Canvas| {
             if !t.transparency {
@@ -1086,13 +1114,13 @@ impl Settings {
                 let hl = t.select();
                 c.fill(*r, 5.0, D2D1_COLOR_F { a: hl.a * 0.6 * hov[i] * (1.0 - near) * (1.0 - 0.4 * prs[i]), ..hl });
                 c.text(&glyph.to_string(), icon, rect(r.left + 8.0, r.top, r.left + 40.0, r.bottom), mix(t.text2(), t.accent, near));
-                c.text(name, body, rect(r.left + 46.0, r.top, r.right, r.bottom), mix(t.text2(), t.text(), near));
+                c.text(tr(name), body, rect(r.left + 46.0, r.top, r.right, r.bottom), mix(t.text2(), t.text(), near));
                 if ring && focus == Some(*k) {
                     c.stroke(rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), 6.0, 2.0, t.text());
                 }
             }
             c.page(side * 16.0 * (1.0 - page), page);
-            c.text(TABS[tab as usize].2, head, rect(M, 14.0, W - EDGE, BAR - 6.0), t.text());
+            c.text(tr(TABS[tab as usize].2), head, rect(M, 14.0, W - EDGE, BAR - 6.0), t.text());
             let row_h = |y: f32, h: f32, title: &str, sub: &str| {
                 let r = rect(M, y, W - EDGE, y + h);
                 c.fill(r, 6.0, card);
@@ -1111,56 +1139,57 @@ impl Settings {
             let gap = rect(0.0, nth(1.0) - 3.0, W, nth(1.0) - 3.0 + STEP * expand);
             match tab {
                 Tab::General => {
-                    row(nth(0.0), "Husch öffnen", if note.is_empty() { "Tastenkombination, gilt überall in Windows" } else { note });
-                    row(nth(1.0), "Mit Windows starten", "Wartet dann unsichtbar neben der Uhr");
-                    row(nth(2.0), "Größe bei „Fast maximieren“", "In Prozent des Bildschirms, 50 bis 100");
-                    row(nth(3.0), "Einstellungen übertragen", "Als Datei, zum Beispiel für ein zweites Gerät");
+                    row(nth(0.0), tr("Husch öffnen"), if note.is_empty() { tr("Tastenkombination, gilt überall in Windows") } else { note });
+                    row(nth(1.0), tr("Mit Windows starten"), tr("Wartet dann unsichtbar neben der Uhr"));
+                    row(nth(2.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100"));
+                    row(nth(3.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
+                    row(nth(4.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
                 }
                 Tab::View => {
-                    row_h(TOP, MODE_H, "Fenstermodus", "Ansicht beim Öffnen von Husch");
+                    row_h(TOP, MODE_H, tr("Fenstermodus"), tr("Ansicht beim Öffnen von Husch"));
                     let y = TOP + MODE_H + STEP - ROW;
                     c.alpha.set(0.4 + 0.6 * mode);
-                    row(y, "Favoriten im Kompakt-Modus", "Angepinntes als Symbole im Suchfeld");
+                    row(y, tr("Favoriten im Kompakt-Modus"), tr("Angepinntes als Symbole im Suchfeld"));
                     c.alpha.set(1.0);
-                    let sub = if t.transparency { "Wie weit der Hintergrund durchscheint" } else { "In Windows sind Transparenzeffekte ausgeschaltet" };
-                    row(y + STEP, "Transparenz des Suchfensters", sub);
-                    row(y + 2.0 * STEP, "Nach dem Schließen im Untermenü bleiben", "Sekunden, höchstens 120. Bei 0 immer zur Startseite");
+                    let sub = if t.transparency { tr("Wie weit der Hintergrund durchscheint") } else { tr("In Windows sind Transparenzeffekte ausgeschaltet") };
+                    row(y + STEP, tr("Transparenz des Suchfensters"), sub);
+                    row(y + 2.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
                 }
                 Tab::Files => {
-                    row(nth(0.0), "Kürzel für die Dateisuche", "Im Suchfeld eintippen, 1 bis 5 Zeichen");
-                    row(nth(1.0), "Dateisuche sofort öffnen", &now_note);
-                    row(nth(2.0), "Datei-Index", &index_note);
+                    row(nth(0.0), tr("Kürzel für die Dateisuche"), tr("Im Suchfeld eintippen, 1 bis 5 Zeichen"));
+                    row(nth(1.0), tr("Dateisuche sofort öffnen"), &now_note);
+                    row(nth(2.0), tr("Datei-Index"), &index_note);
                 }
                 Tab::Clips => {
-                    row(nth(0.0), "Kopiertes merken", "Öffnen: „Zwischenablage“ ins Suchfeld tippen");
-                    row(nth(1.0), "Verlauf direkt öffnen", "Eigene Tastenkombination, zum Beispiel Alt+V");
-                    row(nth(2.0), "Aufbewahren", "In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird");
-                    row(nth(3.0), "Verlauf löschen", "Entfernt sofort alles, was Husch sich gemerkt hat");
+                    row(nth(0.0), tr("Kopiertes merken"), tr("Öffnen: „Zwischenablage“ ins Suchfeld tippen"));
+                    row(nth(1.0), tr("Verlauf direkt öffnen"), tr("Eigene Tastenkombination, zum Beispiel Alt+V"));
+                    row(nth(2.0), tr("Aufbewahren"), tr("In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird"));
+                    row(nth(3.0), tr("Verlauf löschen"), tr("Entfernt sofort alles, was Husch sich gemerkt hat"));
                 }
                 Tab::Games => {
-                    row(nth(0.0), "Spiele automatisch erkennen", "Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox");
-                    row(nth(1.0), "Spieleliste öffnen", "Eigene Tastenkombination für die ganze Liste, zum Beispiel Alt+G");
-                    row(nth(2.0), "Spiel hinzufügen", "Für alles, was Husch nicht von allein findet");
-                    row(nth(3.0), "Eigene Markierungen", &marks_note);
+                    row(nth(0.0), tr("Spiele automatisch erkennen"), "Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox");
+                    row(nth(1.0), tr("Spieleliste öffnen"), tr("Eigene Tastenkombination für die ganze Liste, zum Beispiel Alt+G"));
+                    row(nth(2.0), tr("Spiel hinzufügen"), tr("Für alles, was Husch nicht von allein findet"));
+                    row(nth(3.0), tr("Eigene Markierungen"), &marks_note);
                 }
                 Tab::Acts => {
                     for (n, (g, _, title, sub)) in GROUPS.iter().enumerate() {
                         let there = self.programs.is_empty() || actions::has(*g, &self.programs);
-                        row(nth(n as f32), title, if there { sub } else { "Auf diesem PC nicht gefunden" });
+                        row(nth(n as f32), tr(title), if there { tr(sub) } else { tr("Auf diesem PC nicht gefunden") });
                     }
                 }
                 Tab::Texts if texts.is_empty() => {
-                    row(TOP, "Noch keine Textbausteine", "Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt");
+                    row(TOP, tr("Noch keine Textbausteine"), tr("Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt"));
                 }
                 Tab::Texts => {
-                    for (x, s) in [(0.0, "Name"), (148.0, "Text"), (464.0, "Tasten")] {
+                    for (x, s) in [(0.0, "Name"), (148.0, "Text"), (464.0, tr("Tasten"))] {
                         c.text(s, small, rect(M + x + 2.0, BAR + 8.0, M + x + 140.0, T_TOP - 4.0), t.text2());
                     }
                 }
                 Tab::Names => {
                     let line = |i: usize| rect(M + 34.0, N_TOP + T_STEP * i as f32, M + 440.0, N_TOP + T_STEP * i as f32 + 32.0);
                     if rows.is_empty() {
-                        let s = if self.programs.is_empty() { "Programme werden geladen …" } else { "Keine Treffer" };
+                        let s = if self.programs.is_empty() { tr("Programme werden geladen …") } else { tr("Keine Treffer") };
                         c.text(s, body, rect(M + 2.0, line(0).top, W - EDGE, line(0).bottom), t.text2());
                     }
                     for (i, p) in rows.iter().skip(from).take(SHOWN).enumerate() {
@@ -1175,21 +1204,21 @@ impl Settings {
                     }
                 }
                 Tab::Design => {
-                    row(nth(0.0), "Automatischer Wechsel", "Zwischen Dark und Light Mode");
+                    row(nth(0.0), tr("Automatischer Wechsel"), tr("Zwischen Dark und Light Mode"));
                     if expand > 0.0 {
                         let y = nth(1.0) - 12.0 * (1.0 - expand);
                         c.push_clip(gap);
                         c.alpha.set(expand);
                         row(y, "", "");
                         c.alpha.set(expand * swap);
-                        let (l, m) = if sun { ("Breite", "Länge") } else { ("Hell ab", "Dunkel ab") };
+                        let (l, m) = if sun { (tr("Breite"), tr("Länge")) } else { (tr("Hell ab"), tr("Dunkel ab")) };
                         c.text(l, body, rect(M + 14.0, y, M + 94.0, y + ROW), t.text());
                         c.text(m, body, rect(M + 240.0, y, M + 324.0, y + ROW), t.text());
                         c.alpha.set(1.0);
                         c.pop_clip();
                     }
-                    row(nth(1.0 + expand), "Hintergrundbild hell", "");
-                    row(nth(2.0 + expand), "Hintergrundbild dunkel", "");
+                    row(nth(1.0 + expand), tr("Hintergrundbild hell"), "");
+                    row(nth(2.0 + expand), tr("Hintergrundbild dunkel"), "");
                 }
             }
             if let Some(b) = &bar {
@@ -1217,7 +1246,7 @@ impl Settings {
                     Ctl::Hotkey => {
                         let rec = rec == Some(Ctl::Hotkey);
                         button(*r, if rec { t.accent } else { border });
-                        let n = if rec { "Tasten drücken …".into() } else { hotkey_name(cfg.hotkey) };
+                        let n = if rec { tr("Tasten drücken …").into() } else { hotkey_name(cfg.hotkey) };
                         c.text(&n, center, *r, ink);
                     }
                     Ctl::Key(_) | Ctl::ClipKey | Ctl::GamesKey => {
@@ -1229,9 +1258,9 @@ impl Settings {
                         let rec = rec == Some(*k);
                         button(*r, if rec { t.accent } else if busy.contains(&hk) { rgba(0xE5484D, 1.0) } else { border });
                         let s = if rec {
-                            "Tasten drücken …".into()
+                            tr("Tasten drücken …").into()
                         } else if hk == (0, 0) {
-                            "Tasten festlegen".into()
+                            tr("Tasten festlegen").into()
                         } else {
                             hotkey_name(hk)
                         };
@@ -1244,7 +1273,7 @@ impl Settings {
                     }
                     Ctl::New => {
                         button(*r, border);
-                        c.text("Neuer Textbaustein", center, *r, ink);
+                        c.text(tr("Neuer Textbaustein"), center, *r, ink);
                     }
                     Ctl::Mode(compact) => {
                         let on = if *compact { mode } else { 1.0 - mode };
@@ -1268,7 +1297,7 @@ impl Settings {
                         }
                         let edge = D2D1_COLOR_F { a: 0.35 * hov[i], ..t.text() };
                         c.stroke(rect(img.left + 0.5, img.top + 0.5, img.right - 0.5, img.bottom - 0.5), 5.0, 1.0, edge);
-                        let name = if *compact { "Kompakt" } else { "Erweitert" };
+                        let name = if *compact { tr("Kompakt") } else { tr("Erweitert") };
                         let half = g.width(name, center) / 2.0 + 9.0;
                         let mid = (r.left + r.right) / 2.0;
                         let pill = rect(mid - half, r.top + 65.0, mid + half, r.bottom);
@@ -1279,7 +1308,7 @@ impl Settings {
                     Ctl::Reset if cfg.glass == GLASS => {}
                     Ctl::Reset => {
                         button(*r, border);
-                        c.text("Zurücksetzen", center, *r, ink);
+                        c.text(tr("Zurücksetzen"), center, *r, ink);
                     }
                     Ctl::Glass => {
                         let (left, len) = track(r);
@@ -1295,16 +1324,16 @@ impl Settings {
                     Ctl::Wipe => {
                         let sure = sure == Some(*k);
                         button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
-                        c.text(if sure { "Wirklich alles löschen?" } else { "Verlauf löschen" }, center, *r, ink);
+                        c.text(if sure { tr("Wirklich alles löschen?") } else { tr("Verlauf löschen") }, center, *r, ink);
                     }
                     Ctl::ResetGames => {
                         let sure = sure == Some(*k);
                         button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
-                        c.text(if sure { "Wirklich zurücksetzen?" } else { "Zurücksetzen" }, center, *r, ink);
+                        c.text(if sure { tr("Wirklich zurücksetzen?") } else { tr("Zurücksetzen") }, center, *r, ink);
                     }
                     Ctl::AddGame => {
                         button(*r, border);
-                        c.text("Datei auswählen …", center, *r, ink);
+                        c.text(tr("Datei auswählen …"), center, *r, ink);
                     }
                     Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Act(_) => {
                         let own = *k == Ctl::Favorites;
@@ -1335,7 +1364,8 @@ impl Settings {
                         c.fill(rect(x, y, x + wide, y + size), size / 2.0, mix(t.text2(), on_accent, switch));
                         c.alpha.set(1.0);
                     }
-                    Ctl::Auto => {
+                    Ctl::Auto | Ctl::Lang => {
+                        let (seg, names) = if *k == Ctl::Auto { (seg, MODES.map(|m| m.1)) } else { (lang_seg, LANGS.map(|l| l.2)) };
                         c.fill(*r, 4.0, fill[2]);
                         c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 1.0, border);
                         if let Some(n) = hover_seg {
@@ -1348,10 +1378,10 @@ impl Settings {
                         c.stroke(rect(x + 0.5, r.top + 0.5, x + 89.5, r.bottom - 0.5), 4.0, 1.0, border);
                         let half = 8.0 - 2.0 * prs[i];
                         c.fill(rect(x + 45.0 - half, r.bottom - 4.0, x + 45.0 + half, r.bottom - 1.0), 1.5, t.accent);
-                        for (n, (_, name)) in MODES.iter().enumerate() {
+                        for (n, name) in names.into_iter().enumerate() {
                             let x = r.left + 90.0 * n as f32;
                             let near = (1.0 - (seg - n as f32).abs()).clamp(0.0, 1.0);
-                            c.text(name, center, rect(x, r.top, x + 90.0, r.bottom - 1.0), mix(t.text2(), t.text(), near));
+                            c.text(tr(name), center, rect(x, r.top, x + 90.0, r.bottom - 1.0), mix(t.text2(), t.text(), near));
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
@@ -1390,8 +1420,8 @@ impl Settings {
                             c.alpha.set(fade * swap);
                         }
                         let hint = match k {
-                            Ctl::Filter => "Programme durchsuchen …",
-                            Ctl::Name(_) if tab == Tab::Names => "Kürzel",
+                            Ctl::Filter => tr("Programme durchsuchen …"),
+                            Ctl::Name(_) if tab == Tab::Names => if lang::en() { "Alias" } else { "Kürzel" },
                             _ => "",
                         };
                         c.clip(rect(r.left + 4.0, r.top, r.right - 4.0, r.bottom - 2.0), || {
@@ -1418,7 +1448,7 @@ impl Settings {
                     }
                     Ctl::Export | Ctl::Import => {
                         button(*r, border);
-                        c.text(if *k == Ctl::Export { "Exportieren" } else { "Importieren" }, center, *r, ink);
+                        c.text(if *k == Ctl::Export { tr("Exportieren") } else { tr("Importieren") }, center, *r, ink);
                     }
                     Ctl::Reindex => {
                         button(*r, border);
@@ -1426,7 +1456,7 @@ impl Settings {
                     }
                     Ctl::Latest => {
                         button(*r, border);
-                        c.text("Neueste Version ansehen", center, *r, ink);
+                        c.text(tr("Neueste Version ansehen"), center, *r, ink);
                     }
                     Ctl::Here => {
                         if sun && expand > 0.0 {
@@ -1443,7 +1473,7 @@ impl Settings {
                         let n = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned());
                         button(*r, border);
                         let inner = rect(r.left + 8.0, r.top, r.right - 8.0, r.bottom);
-                        c.text(n.as_deref().unwrap_or("Bild auswählen …"), center, inner, ink);
+                        c.text(n.as_deref().unwrap_or(tr("Bild auswählen …")), center, inner, ink);
                     }
                     Ctl::Clear(d) => {
                         let empty = if *d { &cfg.wall_dark } else { &cfg.wall_light }.is_empty();
@@ -1484,8 +1514,8 @@ impl Settings {
                 self.fill_fields();
                 ""
             }
-            Err(true) => "Der Standort ist in Windows aus, siehe Windows-Einstellungen unter Datenschutz und Sicherheit.",
-            Err(false) => "Windows konnte den Standort nicht ermitteln.",
+            Err(true) => tr("Der Standort ist in Windows aus, siehe Windows-Einstellungen unter Datenschutz und Sicherheit."),
+            Err(false) => tr("Windows konnte den Standort nicht ermitteln."),
         };
     }
 
@@ -1498,6 +1528,23 @@ impl Settings {
         let was = std::mem::replace(&mut self.cfg.auto, a);
         self.show_auto(was);
         Reply::Changed
+    }
+
+    fn set_lang(&mut self, l: Lang) -> Reply {
+        self.commit();
+        self.cfg.lang = l;
+        let n = self.secs(NORMAL);
+        self.a_lang.go(lang_index(l) as f32, n);
+        Reply::Changed
+    }
+
+    /// Nach einem Wechsel der Sprache: was nicht ohnehin bei jedem Zeichnen neu entsteht
+    pub fn translate(&mut self) {
+        self.message = "";
+        self.fill_fields();
+        unsafe {
+            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(tr("Husch – Einstellungen")));
+        }
     }
 
     fn show_auto(&mut self, was: Auto) {
@@ -1520,6 +1567,7 @@ impl Settings {
         self.message = "";
         self.fill_fields();
         let n = self.secs(NORMAL);
+        self.a_lang.go(lang_index(self.cfg.lang) as f32, n);
         self.a_mode.go(self.cfg.compact as i32 as f32, n);
         self.a_fav.go(self.cfg.favorites as i32 as f32, n);
         self.a_now.go(self.cfg.file_now as i32 as f32, n);
@@ -1644,10 +1692,10 @@ impl Settings {
                     Some((_, t)) if t.elapsed() > wait => {
                         self.sure = None;
                         if c == Ctl::ResetGames {
-                            self.message = "Es gilt wieder nur, was Husch von allein erkennt.";
+                            self.message = tr("Es gilt wieder nur, was Husch von allein erkennt.");
                             return Reply::ResetGames;
                         }
-                        self.message = "Verlauf gelöscht.";
+                        self.message = tr("Verlauf gelöscht.");
                         return Reply::Wipe;
                     }
                     _ => {}
@@ -1735,7 +1783,7 @@ impl Settings {
         }
         let hit = at.and_then(|(x, y)| self.at(x, y));
         let seg = match (hit, at) {
-            (Some((Ctl::Auto, r)), Some((x, _))) => Some((((x as f32 / self.scale) - r.left) / 90.0).clamp(0.0, 2.0) as usize),
+            (Some((Ctl::Auto | Ctl::Lang, r)), Some((x, _))) => Some((((x as f32 / self.scale) - r.left) / 90.0).clamp(0.0, 2.0) as usize),
             _ => None,
         };
         let new = hit.map(|h| h.0);
@@ -1881,9 +1929,9 @@ impl Settings {
         }
         match self.at(x, y) {
             Some((k, r)) if k == c => {
-                if c == Ctl::Auto {
+                if let Ctl::Auto | Ctl::Lang = c {
                     let i = ((x as f32 / self.scale - r.left) / 90.0).clamp(0.0, 2.0) as usize;
-                    return self.set_auto(MODES[i].0);
+                    return if c == Ctl::Auto { self.set_auto(MODES[i].0) } else { self.set_lang(LANGS[i].0) };
                 }
                 if self.field(c).is_none() { self.activate(c) } else { Reply::None }
             }
@@ -2066,6 +2114,10 @@ impl Settings {
             let i = all.iter().position(|a| *a == self.cfg.auto).unwrap_or(0);
             let n = if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) };
             return self.set_auto(all[n]);
+        }
+        if f == Ctl::Lang && (vk == VK_LEFT || vk == VK_RIGHT) {
+            let i = lang_index(self.cfg.lang);
+            return self.set_lang(LANGS[if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) }].0);
         }
         if f == Ctl::Glass {
             let g = self.cfg.glass;

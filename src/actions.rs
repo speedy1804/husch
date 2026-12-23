@@ -1,6 +1,6 @@
 //! Aktionen fuer installierte Programme, etwa "Neues Word-Dokument".
 //! Husch startet dafuer das Programm mit einem Auftrag, mehr steckt nicht dahinter.
-use crate::{apps::App, commands::Command, search};
+use crate::{apps::App, commands::Command, lang::{english, tr}, search};
 use std::rc::Rc;
 
 /// Zusammen abschaltbar
@@ -157,13 +157,13 @@ pub fn build(apps: &[App]) -> Vec<Act> {
     own.sort_by_key(|x| ALL.iter().position(|s| s.prog == x.0));
     let acts = own.iter().flat_map(|(p, id, name)| {
         ALL.iter().filter(move |s| s.prog == *p).map(move |spec| {
-            let title = spec.title.replace("{}", name);
+            let title = tr(spec.title).replace("{}", name);
             Act {
                 spec,
                 id: format!("{PRE}{}|{id}", spec.id).into(),
                 app: id.clone(),
                 key: search::normalize(&title),
-                words: search::normalize(&format!("{title} {name} {}", spec.words)),
+                words: search::normalize(&format!("{} {} {name} {}", spec.title, english(spec.title), spec.words)),
                 title: title.into(),
             }
         })
@@ -208,11 +208,17 @@ impl Spec {
     }
 }
 
+/// Alles, was zu uebersetzen ist
+#[cfg(test)]
+pub fn all_texts() -> impl Iterator<Item = &'static str> {
+    GROUPS.iter().flat_map(|g| [g.2, g.3]).chain(ALL.iter().flat_map(|s| [s.title, s.label]))
+}
+
 /// Befehl, der die Seite mit allen Aktionen oeffnet
 pub const PAGE: Command = Command {
     cmd: crate::commands::Cmd::Acts,
     id: "husch:actions",
-    title: "Aktionen für Programme",
+    de: "Aktionen für Programme",
     names: &["App Actions", "Programmaktionen", "Integrationen"],
     words: "word excel powerpoint browser vs code sharex outlook terminal neu erstellen",
     glyph: '\u{E945}',
