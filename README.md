@@ -23,11 +23,16 @@ Programme, Dateien und Befehle mit ein paar Tasten. Geschrieben in Rust, ohne We
 
 ## Einblicke
 
-| Aktionen mit Strg+K | Zwischenablage-Verlauf |
-|:---:|:---:|
-| <img width="400" src="docs/aktionen.png" alt="Liste der Aktionen zu Excel"> | <img width="400" src="docs/zwischenablage.png" alt="Verlauf der Zwischenablage mit Beispieltexten"> |
-| **Heller Modus** | **Einstellungen** |
-| <img width="400" src="docs/hell.png" alt="Das Suchfenster im hellen Modus"> | <img width="400" src="docs/einstellungen.png" alt="Einstellungen mit den Aktionen für Programme"> |
+<table>
+<tr>
+<td width="50%" align="center"><b>Aktionen mit Strg+K</b><br><br><img src="docs/aktionen.png" alt="Liste der Aktionen zu Excel"></td>
+<td width="50%" align="center"><b>Verlauf der Zwischenablage</b><br><br><img src="docs/zwischenablage.png" alt="Verlauf der Zwischenablage mit Beispieltexten"></td>
+</tr>
+<tr>
+<td width="50%" align="center"><b>Heller Modus</b><br><br><img src="docs/hell.png" alt="Das Suchfenster im hellen Modus"></td>
+<td width="50%" align="center"><b>Einstellungen</b><br><br><img src="docs/einstellungen.png" alt="Einstellungen mit den Aktionen für Programme"></td>
+</tr>
+</table>
 
 <sub>Die Bilder zeigen Beispieldaten und das Fenster ohne Transparenz.</sub>
 
