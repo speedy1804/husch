@@ -1,6 +1,7 @@
 //! Einstellungsfenster mit Mica. Aenderungen gelten sofort, Textfelder beim
 //! Verlassen oder mit Enter. Bewegungen und Farben folgen den Vorbildern aus WinUI.
 use crate::{
+    actions::{self, GROUPS},
     bar::Bar,
     anim::{Anim, mix},
     autostart,
@@ -73,9 +74,10 @@ pub enum Tab {
     Clips,
     Games,
     Names,
+    Acts,
 }
 
-const TABS: [(Tab, char, &str); 8] = [
+const TABS: [(Tab, char, &str); 9] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
@@ -84,6 +86,7 @@ const TABS: [(Tab, char, &str); 8] = [
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
     (Tab::Games, '\u{E7FC}', "Spiele"),
     (Tab::Names, '\u{E8EC}', "Kürzel"),
+    (Tab::Acts, '\u{E945}', "Aktionen"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,10 +139,12 @@ enum Ctl {
     ResetGames,
     /// Suchfeld ueber den Kuerzeln
     Filter,
+    /// Aktionen der n-ten Gruppe zeigen
+    Act(u8),
 }
 
 impl Ctl {
-    const COUNT: usize = 89;
+    const COUNT: usize = 98;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -158,7 +163,8 @@ impl Ctl {
             Ctl::Here => 16,
             Ctl::Export => 17,
             Ctl::Import => 18,
-            Ctl::Tab(t) => 19 + t as usize,
+            Ctl::Tab(t) => 89 + t as usize,
+            Ctl::Act(n) => 19 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -316,6 +322,7 @@ pub struct Settings {
     a_now: Anim,
     a_clips: Anim,
     a_games: Anim,
+    a_acts: [Anim; GROUPS.len()],
     a_seg: Anim,
     a_expand: Anim,
     a_swap: Anim,
@@ -445,6 +452,7 @@ impl Settings {
                     a_fav: Anim::new(cfg.favorites as i32 as f32),
                     a_clips: Anim::new(cfg.clips as i32 as f32),
                     a_games: Anim::new(cfg.games as i32 as f32),
+                    a_acts: cfg.acts.map(|on| Anim::new(on as i32 as f32)),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
                     a_expand: Anim::new((cfg.auto != Auto::Off) as i32 as f32),
@@ -630,7 +638,7 @@ impl Settings {
         if self.tab == Tab::Names {
             let have = self.icons.borrow();
             let shown = self.rows.iter().skip(self.first).take(SHOWN).map(|r| &r.0);
-            ids.extend(shown.filter(|id| !have.contains_key(id.as_str()) && crate::commands::by_id(id).is_none()).cloned());
+            ids.extend(shown.filter(|id| !have.contains_key(actions::owner(id)) && crate::commands::by_id(id).is_none()).map(|id| actions::owner(id).to_string()));
         }
         self.asked = ids.iter().cloned().collect();
         (ids, self.icon_size())
@@ -931,6 +939,7 @@ impl Settings {
                 wide(Ctl::AddGame, row(2.0), 208.0, 0.0),
                 wide(Ctl::ResetGames, row(3.0), 208.0, 0.0),
             ],
+            Tab::Acts => (0..GROUPS.len()).map(|n| switch(Ctl::Act(n as u8), row(n as f32))).collect(),
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0)), wide(Ctl::Reindex, row(2.0), 208.0, 0.0)],
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
@@ -959,6 +968,7 @@ impl Settings {
         match self.tab {
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View => return String::new(),
+            Tab::Acts => return "Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.".into(),
             Tab::Names => return "Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.".into(),
             Tab::Files => return "Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.".into(),
             Tab::Games => {
@@ -1002,7 +1012,7 @@ impl Settings {
 
     fn animating(&self) -> bool {
         let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_seg, self.a_expand, self.a_swap, self.a_tab, self.a_page];
-        all.iter().chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
+        all.iter().chain(&self.a_acts).chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
     pub fn paint(&mut self) -> Result<()> {
@@ -1031,6 +1041,7 @@ impl Settings {
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.map(|s| s.0);
         let games = self.a_games.get();
+        let acts = self.a_acts.map(|a| a.get());
         let marks_note = match self.marks {
             (0, 0) => "Noch nichts selbst markiert".to_string(),
             (on, 0) => format!("{on} hinzugefügt"),
@@ -1132,6 +1143,12 @@ impl Settings {
                     row(nth(2.0), "Spiel hinzufügen", "Für alles, was Husch nicht von allein findet");
                     row(nth(3.0), "Eigene Markierungen", &marks_note);
                 }
+                Tab::Acts => {
+                    for (n, (g, _, title, sub)) in GROUPS.iter().enumerate() {
+                        let there = self.programs.is_empty() || actions::has(*g, &self.programs);
+                        row(nth(n as f32), title, if there { sub } else { "Auf diesem PC nicht gefunden" });
+                    }
+                }
                 Tab::Texts if texts.is_empty() => {
                     row(TOP, "Noch keine Textbausteine", "Zum Beispiel deine E-Mail-Adresse, die ein Hotkey überall eintippt");
                 }
@@ -1151,7 +1168,7 @@ impl Settings {
                         let at = rect(M + 2.0, y + 5.0, M + 2.0 + ICON, y + 5.0 + ICON);
                         // Befehle haben ihr eigenes Zeichen, Programme bis zum Laden einen Platzhalter.
                         let glyph = crate::commands::by_id(&p.0).map(|c| c.glyph);
-                        if glyph.is_some() || !launcher::draw_icon(icons, c, &p.0, at) {
+                        if glyph.is_some() || !launcher::draw_icon(icons, c, actions::owner(&p.0), at) {
                             c.text(&glyph.unwrap_or('\u{ECAA}').to_string(), icon, at, t.text2());
                         }
                         c.clip(line(i), || c.text(&p.1, body, line(i), t.text()));
@@ -1289,13 +1306,14 @@ impl Settings {
                         button(*r, border);
                         c.text("Datei auswählen …", center, *r, ink);
                     }
-                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn => {
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Act(_) => {
                         let own = *k == Ctl::Favorites;
                         let switch = match k {
                             Ctl::Favorites => favorites,
                             Ctl::FileNow => now,
                             Ctl::ClipsOn => clips,
                             Ctl::GamesOn => games,
+                            Ctl::Act(n) => acts[*n as usize],
                             _ => switch,
                         };
                         c.alpha.set(if own { 0.4 + 0.6 * mode } else { 1.0 });
@@ -1507,6 +1525,9 @@ impl Settings {
         self.a_now.go(self.cfg.file_now as i32 as f32, n);
         self.a_clips.go(self.cfg.clips as i32 as f32, n);
         self.a_games.go(self.cfg.games as i32 as f32, n);
+        for (a, on) in self.a_acts.iter_mut().zip(self.cfg.acts) {
+            a.go(on as i32 as f32, n);
+        }
         if self.cfg.auto != was {
             self.show_auto(was);
         }
@@ -1604,6 +1625,13 @@ impl Settings {
                 self.cfg.games ^= true;
                 let n = self.secs(NORMAL);
                 self.a_games.go(self.cfg.games as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Act(i) => {
+                self.commit();
+                let (i, n) = (i as usize, self.secs(NORMAL));
+                self.cfg.acts[i] ^= true;
+                self.a_acts[i].go(self.cfg.acts[i] as i32 as f32, n);
                 Reply::Changed
             }
             Ctl::AddGame => Reply::AddGame,
@@ -2092,7 +2120,7 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names];
+        let all = [Tab::General, Tab::View, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
         // Die beiden Tabellen teilen sich ihre Zeilen, zu sehen ist immer nur eine.
         let mut ctls: Vec<Ctl> = Vec::new();
         for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()) {

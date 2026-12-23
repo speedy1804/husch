@@ -1,6 +1,7 @@
 //! Husch: schlanker Launcher fuer Windows 11.
 #![windows_subsystem = "windows"]
 
+mod actions;
 mod anim;
 mod apps;
 mod autostart;
@@ -36,7 +37,7 @@ use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
 use games::{Marks, OWN};
-use launcher::{Action, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
+use launcher::{Action, Acts, Extra, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -83,6 +84,8 @@ struct App {
     ui: Launcher,
     taskbar_created: u32,
     apps: Vec<apps::App>,
+    /// Aktionen der gefundenen Programme, auch ausgeschaltete
+    acts: Vec<actions::Act>,
     /// Was der Hilfsprozess zuletzt gefunden hat, daraus entsteht `apps`
     raw: Vec<apps::Raw>,
     /// Selbst als Spiel markiert oder ausgeblendet
@@ -146,6 +149,11 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Zeile ohne Besonderheiten
 fn simple(section: &'static str, title: &str, sub: &str, glyph: char, action: Action) -> Item {
     Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false }
+}
+
+/// Gibt es das Programm (oder das zu einer Aktion) oder den Befehl noch?
+fn exists(apps: &[apps::App], id: &str) -> bool {
+    apps.iter().any(|a| *a.id == *actions::owner(id)) || commands::by_id(id).is_some()
 }
 
 /// Schluessel fuer das Symbol einer Datei. Gleiche Arten teilen sich eins.
@@ -235,6 +243,12 @@ impl App {
             self.load_icons();
             return Ok(());
         }
+        if self.ui.acts {
+            let items = self.act_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            self.load_icons();
+            return Ok(());
+        }
         if self.ui.games {
             let items = self.game_page(q.trim());
             self.ui.set_items(items, keep)?;
@@ -305,8 +319,82 @@ impl App {
         Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
     }
 
+    fn act_item(&self, a: &actions::Act, section: &'static str) -> Item {
+        let sub = self.own_name(&a.id, &a.title).map_or("", |n| &n.own).into();
+        let action = Action::Act(a.id.clone(), a.app.clone());
+        Item { section, title: a.title.clone(), sub, kind: "Aktion", glyph: a.spec.glyph, action, pinned: self.pins.has(&a.id) }
+    }
+
+    /// Eingeschaltete Aktionen
+    fn shown_acts(&self) -> impl Iterator<Item = &actions::Act> {
+        self.acts.iter().filter(|a| self.cfg.shows(a.spec.group))
+    }
+
+    fn rated_acts(&self, q: &str) -> Vec<(f32, &actions::Act)> {
+        let score = |a: &actions::Act| Some(self.with_own(q, &a.id, &a.title, a.score(q))? + self.usage.boost(&a.id));
+        let mut v: Vec<_> = self.shown_acts().filter_map(|a| Some((score(a)?, a))).collect();
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v
+    }
+
+    /// Seite "Aktionen für Programme"
+    fn act_page(&self, q: &str) -> Vec<Item> {
+        let mut items: Vec<Item> = if q.is_empty() {
+            self.shown_acts().map(|a| self.act_item(a, actions::GROUPS[a.spec.group as usize].2)).collect()
+        } else {
+            self.rated_acts(q).iter().map(|x| self.act_item(x.1, "Aktionen")).collect()
+        };
+        let row = |title: &str, sub, glyph, a| simple("Verwalten", title, sub, glyph, Action::Acts(a));
+        let there = actions::GROUPS.iter().filter(|g| self.acts.iter().any(|a| a.spec.group == g.0));
+        let mut more: Vec<Item> = there
+            .map(|g| match self.cfg.shows(g.0) {
+                true => row(&format!("{} ausblenden", g.2), "Aktionen nicht mehr zeigen", '\u{ED1A}', Acts::Switch(g.0)),
+                false => row(&format!("{} einblenden", g.2), g.3, '\u{E7B3}', Acts::Switch(g.0)),
+            })
+            .collect();
+        more.push(row("In den Einstellungen verwalten", "", '\u{E713}', Acts::Manage));
+        more.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        items.extend(more);
+        items
+    }
+
+    fn enter_acts(&mut self, forward: bool) -> Result<()> {
+        self.leave_sub();
+        self.ui.acts = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(forward)
+    }
+
+    /// Fuehrt eine Aktion aus. Ohne `path` fragt sie selbst nach dem Ordner, falls sie einen braucht.
+    fn start_act(&mut self, id: &str, path: &str) -> Result<()> {
+        self.usage.add(id);
+        let group = actions::by_id(id).map(|s| s.group);
+        if group == Some(actions::Group::ShareX) {
+            // Aufgenommen wird das Fenster von vorher, Husch muss dafuer schon weg sein.
+            if let Some(p) = self.prev {
+                let _ = window::focus(p);
+            }
+            self.ui.hide(true)?;
+            apps::launch_act(id, path);
+        } else {
+            apps::launch_act(id, path);
+            self.ui.hide(true)?;
+        }
+        if self.ui.acts {
+            self.leave_sub();
+        }
+        Ok(())
+    }
+
+    /// Gibt dem Suchfenster die Aktionen fuer Strg+K.
+    fn show_acts(&mut self) {
+        let extra = |a: &actions::Act| Extra { app: a.app.clone(), id: a.id.clone(), label: a.spec.label, needs: a.spec.needs };
+        self.ui.extras = self.shown_acts().map(extra).collect();
+    }
+
     fn own_name(&self, id: &str, title: &str) -> Option<&names::Name> {
-        names::find(&self.cfg.names, id, title, |x| self.apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some())
+        names::find(&self.cfg.names, id, title, |x| exists(&self.apps, x))
     }
 
     /// Guete des besseren Treffers: Name oder Kuerzel
@@ -317,11 +405,11 @@ impl App {
 
     /// Seite "Kürzel": alle Programme und Befehle, die mit Kuerzel zuerst
     fn name_page(&self, q: &str) -> Vec<Item> {
-        let cmd = |i: &Item| matches!(i.action, Action::Cmd(_));
+        let cmd = |i: &Item| matches!(i.action, Action::Cmd(_) | Action::Act(..));
         let all = if q.is_empty() { self.home() } else { self.find(q) };
         let mut items: Vec<Item> = all.into_iter().filter(|i| cmd(i) || matches!(i.action, Action::App(_))).collect();
         let short = |i: &Item| match &i.action {
-            Action::App(id) => self.own_name(id, &i.title),
+            Action::App(id) | Action::Act(id, _) => self.own_name(id, &i.title),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == *c).and_then(|c| self.own_name(c.id, c.title)),
             _ => None,
         };
@@ -340,6 +428,8 @@ impl App {
             // Seiten der Windows-Einstellungen stehen sonst nur in der Suche, ihre Kuerzel gehoeren trotzdem hierher.
             let pages = pages::ALL.iter().filter(|c| self.own_name(c.id, c.title).is_some());
             items.extend(pages.map(|c| self.cmd_item(c, "Mit Kürzel")));
+            let acts = self.shown_acts().filter(|a| self.own_name(&a.id, &a.title).is_some());
+            items.extend(acts.map(|a| Item { pinned: false, ..self.act_item(a, "Mit Kürzel") }));
             items.sort_by_cached_key(|i| {
                 let group = ["Mit Kürzel", "Programme"].iter().position(|s| *s == i.section).unwrap_or(2);
                 (group, if cmd(i) && group == 2 { Vec::new() } else { search::normalize(&i.title) })
@@ -365,6 +455,7 @@ impl App {
         let title = match self.ui.selected() {
             Some(Action::App(id)) => self.apps.iter().find(|a| a.id == id).map(|a| a.name.to_string()),
             Some(Action::Cmd(c)) => commands::all().find(|x| x.cmd == c).map(|c| c.title.into()),
+            Some(Action::Act(id, _)) => self.acts.iter().find(|a| a.id == id).map(|a| a.title.to_string()),
             _ => None,
         };
         let (Some(id), Some(title)) = (self.selected_id(), title) else {
@@ -395,7 +486,7 @@ impl App {
     /// Vergibt das Kuerzel, leer entfernt es.
     fn set_name(&mut self, id: &str, title: &str, own: &str) -> Result<()> {
         let ids: std::collections::HashSet<String> = self.apps.iter().map(|a| a.id.to_string()).collect();
-        self.change(|c| names::set(&mut c.names, id, title, own, |x| ids.contains(x) || commands::by_id(x).is_some()))
+        self.change(|c| names::set(&mut c.names, id, title, own, |x| ids.contains(actions::owner(x)) || commands::by_id(x).is_some()))
     }
 
     fn finish_naming(&mut self, own: &str, saved: bool) -> Result<()> {
@@ -613,6 +704,8 @@ impl App {
     /// Bringt die Apps auf den Stand der Markierungen.
     fn sort_games(&mut self) {
         self.apps = apps::build(&self.raw, &self.marks);
+        self.acts = actions::build(&self.apps);
+        self.show_acts();
         self.show_marks();
         self.show_programs();
     }
@@ -624,7 +717,8 @@ impl App {
         }
         let apps = self.apps.iter().map(|a| (a.id.to_string(), a.name.to_string()));
         let cmds = commands::ALL.iter().chain(commands::SYSTEM).map(|c| (c.id.to_string(), c.title.to_string()));
-        let list: Vec<_> = apps.chain(cmds).collect();
+        let acts = self.acts.iter().map(|a| (a.id.to_string(), a.title.to_string()));
+        let list: Vec<_> = apps.chain(cmds).chain(acts).collect();
         self.save_settings();
         if let Some(s) = &mut self.settings
             && s.set_programs(list)
@@ -931,7 +1025,8 @@ impl App {
         let pinned = self.pins.ids().filter_map(|id| {
             let cmd = commands::by_id(id).map(|c| self.cmd_item(c, PINNED));
             let text = || self.texts().find(|s| *s.id() == *id).map(|s| Item { section: PINNED, ..self.text_item(s) });
-            cmd.or_else(text).or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
+            let act = || self.shown_acts().find(|a| *a.id == *id).map(|a| self.act_item(a, PINNED));
+            cmd.or_else(text).or_else(act).or_else(|| self.apps.iter().find(|a| *a.id == *id).map(|a| self.app_item(a, PINNED)))
         });
         let free = |a: &&apps::App| !self.pins.has(&a.id);
         let mut top: Vec<_> =
@@ -1049,6 +1144,7 @@ impl App {
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
+            self.show_acts();
             self.bind();
             self.tick(true)?;
         }
@@ -1138,9 +1234,9 @@ impl App {
     fn selected_id(&self) -> Option<String> {
         Some(match self.ui.selected()? {
             Action::App(id) => id.to_string(),
-            Action::Snippet(_, id) => id.to_string(),
+            Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
         })
     }
 
@@ -1149,7 +1245,7 @@ impl App {
         let Some(id) = self.selected_id() else { return Ok(()) };
         let from = self.ui.index();
         let (apps, cfg) = (&self.apps, &self.cfg);
-        let exists = |x: &str| cfg.snippets.iter().any(|s| *s.id() == *x) || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
+        let exists = |x: &str| cfg.snippets.iter().any(|s| *s.id() == *x) || exists(apps, x);
         if !self.pins.shift(&id, up, exists) {
             return Ok(());
         }
@@ -1161,7 +1257,7 @@ impl App {
         let Some(id) = self.selected_id() else { return Ok(()) };
         let (apps, cfg) = (&self.apps, &self.cfg);
         // Solange die App-Liste noch laedt, gilt alles als vorhanden.
-        let exists = |x: &str| apps.is_empty() || cfg.snippets.iter().any(|s| *s.id() == *x) || apps.iter().any(|a| *a.id == *x) || commands::by_id(x).is_some();
+        let exists = |x: &str| apps.is_empty() || cfg.snippets.iter().any(|s| *s.id() == *x) || exists(apps, x);
         self.ui.flash = Some(match self.pins.toggle(&id, exists) {
             Change::Added => "Angepinnt",
             Change::Removed => "Nicht mehr angepinnt",
@@ -1206,10 +1302,14 @@ impl App {
             })
             .collect();
         texts.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut all: [(f32, Vec<Item>); 4] = [
+        let mut acts = self.rated_acts(q);
+        // "neues" passt auf jeden Browser, das soll nicht alles andere verdraengen.
+        acts.truncate(8);
+        let mut all: [(f32, Vec<Item>); 5] = [
             (best(texts.first().map(|x| x.0)), texts.iter().map(|x| self.text_item(x.1)).collect()),
             (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, "Befehle")).collect()),
             (best(apps.first().map(|x| x.0)), apps.iter().map(|x| self.app_item(x.1, "Apps")).collect()),
+            (best(acts.first().map(|x| x.0)), acts.iter().map(|x| self.act_item(x.1, "Aktionen")).collect()),
             (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, "Windows-Einstellungen")).collect()),
         ];
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1385,6 +1485,7 @@ impl App {
         self.ui.auto = false;
         self.ui.sheer = false;
         self.ui.games = false;
+        self.ui.acts = false;
         self.ui.files = true;
         self.ui.edit.set(text);
         self.files.open();
@@ -1422,6 +1523,7 @@ impl App {
         self.naming = None;
         self.ui.naming = false;
         self.ui.names = false;
+        self.ui.acts = false;
         if std::mem::take(&mut self.ui.record) {
             self.hotkey();
         }
@@ -1609,6 +1711,14 @@ impl App {
                 }
                 self.ui.hide(true)
             }
+            Next::Act(n) => {
+                let Some(id) = self.ui.extras.get(n).map(|x| x.id.clone()) else { return Ok(()) };
+                let path = match self.ui.selected() {
+                    Some(Action::File(path, _)) => path,
+                    _ => "".into(),
+                };
+                self.start_act(&id, &path)
+            }
             Next::Game => self.toggle_game(),
             Next::Name if self.naming.is_some() => Ok(()),
             Next::Name => self.start_naming(),
@@ -1663,8 +1773,24 @@ impl App {
             Next::Shift(up) => self.shift(up),
             Next::Run => {
                 let Some(a) = self.ui.selected() else { return Ok(()) };
-                if self.ui.names && matches!(a, Action::App(_) | Action::Cmd(_)) {
+                if self.ui.names && matches!(a, Action::App(_) | Action::Cmd(_) | Action::Act(..)) {
                     return self.start_naming();
+                }
+                if let Action::Act(id, _) = &a {
+                    return self.start_act(id, "");
+                }
+                if let Action::Acts(x) = a {
+                    if let Acts::Switch(g) = x {
+                        return self.change(|c| c.acts[g as usize] ^= true);
+                    }
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    self.open_settings(Some(Tab::Acts));
+                    return Ok(());
+                }
+                if a == Action::Cmd(Cmd::Acts) {
+                    self.usage.add("husch:actions");
+                    return self.enter_acts(true);
                 }
                 if let Action::Names(n) = a {
                     return self.run_names(n);
@@ -1815,7 +1941,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -2045,6 +2171,7 @@ impl App {
                     self.hotkey();
                 }
                 self.bind();
+                self.show_acts();
                 if force {
                     let _ = self.tick(true);
                 }
@@ -2261,13 +2388,14 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read(), cfg.glass) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let app = App { ui, taskbar_created, apps, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later };
+            let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later };
+            app.show_acts();
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
         Err(_) => unsafe { PostQuitMessage(1) },
@@ -2442,6 +2570,7 @@ fn run() -> Result<()> {
             listening: false,
             cfg,
             apps: Vec::new(),
+            acts: Vec::new(),
             raw: Vec::new(),
             marks: Marks::load(games_on),
             usage: Usage::load(),

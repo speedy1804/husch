@@ -1,6 +1,6 @@
 //! Einstellungen als einfache Textdatei (`name = wert`) in %APPDATA%\Husch.
 //! Unbekanntes oder Kaputtes wird durch den Standardwert ersetzt.
-use crate::{names::{self, Name}, snippets::{self, Snippet}, store};
+use crate::{actions::{GROUPS, Group}, names::{self, Name}, snippets::{self, Snippet}, store};
 
 /// Transparenz, mit der Husch ausgeliefert wird
 pub const GLASS: u32 = 50;
@@ -63,6 +63,8 @@ pub struct Config {
     pub games: bool,
     /// Eigener Hotkey fuer die Seite "Spiele"
     pub games_key: (u32, u32),
+    /// Aktionen der Programme zeigen, je Gruppe
+    pub acts: [bool; GROUPS.len()],
 }
 
 impl Default for Config {
@@ -91,6 +93,7 @@ impl Default for Config {
             clip_key: (0, 0),
             games: true,
             games_key: (0, 0),
+            acts: [true; GROUPS.len()],
         }
     }
 }
@@ -134,6 +137,10 @@ pub fn valid_key(s: &str) -> bool {
 }
 
 impl Config {
+    pub fn shows(&self, g: Group) -> bool {
+        self.acts[g as usize]
+    }
+
     /// Nimmt eine Kombination allen weg, die sie bisher hatten. Die neue Zuordnung gewinnt.
     pub fn free(&mut self, hk: (u32, u32)) {
         for k in self.snippets.iter_mut().map(|s| &mut s.hotkey).chain([&mut self.clip_key, &mut self.games_key]) {
@@ -174,6 +181,10 @@ impl Config {
                 "clip_key" => c.clip_key = keys(v).unwrap_or((0, 0)),
                 "games" => c.games = v != "0",
                 "games_key" => c.games_key = keys(v).unwrap_or((0, 0)),
+                "actions_off" => {
+                    let off: Vec<&str> = v.split(',').map(str::trim).collect();
+                    c.acts = GROUPS.map(|g| !off.contains(&g.1));
+                }
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
@@ -209,16 +220,17 @@ impl Config {
             Auto::Times => "times",
             Auto::Sun => "sun",
         };
+        let off: Vec<&str> = GROUPS.iter().filter(|g| !self.shows(g.0)).map(|g| g.1).collect();
         let deg = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let path = |s: &str| s.replace(['\n', '\r'], "");
         let snippets: String =
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\n{snippets}{names}",
+            "hotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nactions_off = {}\n{snippets}{names}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
-            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1
+            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, off.join(",")
         )
     }
 
@@ -344,6 +356,7 @@ mod tests {
             clip_key: (1, 0x56),
             games: false,
             games_key: (1, 0x47),
+            acts: [true, false, true, true, true, false],
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);

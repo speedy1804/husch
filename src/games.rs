@@ -56,7 +56,7 @@ fn keys(root: HKEY, path: &str) -> Vec<String> {
     v
 }
 
-fn value(root: HKEY, path: &str, name: &str) -> Option<String> {
+pub fn value(root: HKEY, path: &str, name: &str) -> Option<String> {
     let mut buf = [0u16; 2048];
     let mut n = size_of_val(&buf) as u32;
     let r = unsafe {

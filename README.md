@@ -24,6 +24,10 @@ nutzt Direct2D, DirectWrite und DirectComposition, ohne WebView oder Framework.
 - Seite „Spiele“: alles aus Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox und Google Play Games an einem
   Ort, auf Wunsch mit eigenem Hotkey. Strg+G behandelt jede App oder Datei als Spiel oder nimmt sie wieder heraus.
   Husch liest dafür nur, was die Launcher auf dem PC ablegen
+- Aktionen für Programme: „Neues Word-Dokument“, neue Excel-Tabelle oder Präsentation, neues oder privates
+  Browserfenster, Aufnahmen mit ShareX, neue E-Mail, Ordner in VS Code oder im Terminal öffnen. Zu finden über die
+  Suche, mit Strg+K auf dem Programm (oder einem gefundenen Ordner) und auf der Seite „Aktionen für Programme“.
+  Husch startet dafür nur das Programm mit passenden Startangaben
 - Kürzel für Programme und Befehle: „DC“ findet dann Discord. In den Einstellungen stehen alle Programme mit einem Feld
   dahinter, im Suchfenster geht es mit Strg+N oder auf der Seite „Kürzel“
 - Textbausteine (anlegen, ändern und löschen im Suchfenster oder in den Einstellungen): eigene Texte wie die E-Mail-Adresse, je mit frei wählbarem Hotkey oder über die Suche eintippen.

@@ -1,5 +1,6 @@
 //! Das Suchfenster: Aufbau, Zeichnen, Tastatur und Maus.
 use crate::{
+    actions::{Group, Needs},
     bar::Bar,
     anim::Anim,
     apps::Pixels,
@@ -47,6 +48,8 @@ const VIEW_H: f32 = 330.0;
 const P_W: f32 = 380.0;
 const P_ROW: f32 = 36.0;
 const P_PAD: f32 = 6.0;
+/// So viele Zeilen passen, der Rest laesst sich scrollen.
+const P_SHOWN: usize = 10;
 
 /// Bezeichnung in der rechten Spalte fuer alles, was als Spiel gilt
 pub const GAME: &str = "Spiel";
@@ -76,6 +79,25 @@ pub enum Action {
     Log(Log),
     Games(Games),
     Names(Names),
+    /// Aktion eines Programms: ihre Kennung und die des Programms (fuer das Symbol)
+    Act(Rc<str>, Rc<str>),
+    Acts(Acts),
+}
+
+/// Zeilen unter den Aktionen der Programme
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Acts {
+    /// Gruppe zeigen oder ausblenden
+    Switch(Group),
+    Manage,
+}
+
+/// Aktion eines Programms fuer die Liste mit Strg+K
+pub struct Extra {
+    pub app: Rc<str>,
+    pub id: Rc<str>,
+    pub label: &'static str,
+    pub needs: Needs,
 }
 
 /// Zeilen rund um die Kuerzel
@@ -184,6 +206,8 @@ pub enum Next {
     CopyClip,
     /// Aufgenommene Tastenkombination
     Keys((u32, u32)),
+    /// Aktion aus `Launcher::extras`
+    Act(usize),
 }
 
 /// Zeile in der Liste der Aktionen
@@ -197,6 +221,8 @@ struct Entry {
 struct Panel {
     entries: Vec<Entry>,
     sel: usize,
+    /// Erste sichtbare Zeile
+    first: usize,
 }
 
 struct Fonts {
@@ -263,6 +289,10 @@ pub struct Launcher {
     pub games: bool,
     /// Seite "Kürzel"
     pub names: bool,
+    /// Seite "Aktionen für Programme"
+    pub acts: bool,
+    /// Eingeschaltete Aktionen aller Programme
+    pub extras: Vec<Extra>,
     /// Textbaustein anlegen oder aendern: Hinweis im leeren Feld
     pub form: Option<&'static str>,
     /// Das Formular fragt nach einem Kuerzel
@@ -383,6 +413,8 @@ impl Launcher {
                 clips: false,
                 games: false,
                 names: false,
+                acts: false,
+                extras: Vec::new(),
                 form: None,
                 naming: false,
                 record: false,
@@ -473,7 +505,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.names || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -600,7 +632,7 @@ impl Launcher {
         let have = self.icons.borrow();
         let mut asked = std::collections::HashSet::new();
         let ids = self.items.iter().filter_map(|i| match &i.action {
-            Action::App(id) if !have.contains_key(id) => Some(id.to_string()),
+            Action::App(id) | Action::Act(_, id) if asked.insert(id.clone()) && !have.contains_key(id) => Some(id.to_string()),
             Action::File(p, k) if asked.insert(k.clone()) && !have.contains_key(k) => Some(format!("{k}|{p}")),
             Action::Clip(_, k, p) if !k.is_empty() && asked.insert(k.clone()) && !have.contains_key(k) => {
                 Some(if p.is_empty() { k.to_string() } else { format!("{k}|{p}") })
@@ -806,11 +838,12 @@ impl Launcher {
         match self.selected() {
             Some(Action::Copy(_)) => "Kopieren",
             Some(Action::Snippet(..) | Action::Clip(..)) => "Einfügen",
-            Some(Action::Log(Log::Switch | Log::Wipe)) => "Auswählen",
+            Some(Action::Log(Log::Switch | Log::Wipe) | Action::Acts(Acts::Switch(_))) => "Auswählen",
             Some(Action::Plan(Plan::Set(_))) => "Auswählen",
             Some(Action::Names(Names::Save)) => "Speichern",
             Some(Action::Names(Names::Drop)) => "Entfernen",
-            Some(Action::App(_) | Action::Cmd(_)) if self.names => "Kürzel eingeben",
+            Some(Action::App(_) | Action::Cmd(_) | Action::Act(..)) if self.names => "Kürzel eingeben",
+            Some(Action::Act(..)) => "Ausführen",
             Some(Action::App(_)) if self.games => "Spielen",
             Some(Action::Games(Games::Add)) => "Datei auswählen",
             Some(Action::Glass(Some(_))) => "Übernehmen",
@@ -834,7 +867,7 @@ impl Launcher {
         let manage = self.names;
         if let Some(i) = item.filter(|_| manage) {
             add(self.run_label(), "↵", Next::Run);
-            if matches!(i.action, Action::App(_) | Action::Cmd(_)) {
+            if matches!(i.action, Action::App(_) | Action::Cmd(_) | Action::Act(..)) {
                 add("Kürzel entfernen", "Strg+D", Next::Remove);
             }
         }
@@ -842,6 +875,22 @@ impl Launcher {
             add(self.run_label(), "↵", Next::Run);
             if let Action::File(..) = i.action {
                 add("Im Explorer zeigen", "Strg+↵", Next::Reveal);
+            }
+            // Was dieses Programm kann, oder was andere mit dieser Datei koennen
+            for (n, x) in self.extras.iter().enumerate() {
+                let fits = match &i.action {
+                    Action::App(id) => *id == x.app,
+                    Action::File(path, k) => match x.needs {
+                        Needs::Nothing => false,
+                        Needs::Folder => **k == *"F|:",
+                        Needs::Path => !crate::apps::is_program(path),
+                    },
+                    _ => false,
+                };
+                if fits {
+                    let ask = matches!(i.action, Action::App(_)) && x.needs != Needs::Nothing;
+                    add(if ask { "Ordner öffnen …" } else { x.label }, "", Next::Act(n));
+                }
             }
             let program = match &i.action {
                 Action::App(_) => true,
@@ -856,17 +905,17 @@ impl Launcher {
                 let is = i.kind == GAME || self.games;
                 add(if is { "Nicht mehr als Spiel behandeln" } else { "Als Spiel behandeln" }, "Strg+G", Next::Game);
             }
-            if let Action::App(_) | Action::Cmd(_) = i.action {
+            if let Action::App(_) | Action::Cmd(_) | Action::Act(..) = i.action {
                 add("Kürzel festlegen", "Strg+N", Next::Name);
             }
             match i.action {
                 Action::File(..) => add("Pfad kopieren", "Strg+Umschalt+C", Next::CopyPath),
-                Action::App(_) | Action::Cmd(_) | Action::Snippet(..) => {
+                Action::App(_) | Action::Cmd(_) | Action::Snippet(..) | Action::Act(..) => {
                     add(if i.pinned { "Nicht mehr anpinnen" } else { "Anpinnen" }, "Strg+P", Next::Pin)
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add("Bild entfernen", "Entf", Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add("Standort löschen", "Entf", Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add("Nur kopieren", "Strg+↵", Next::CopyClip);
@@ -907,7 +956,7 @@ impl Launcher {
             self.fit_height()?;
             self.select(0, false)?;
         }
-        self.panel = Some(Panel { entries: self.entries(), sel: 0 });
+        self.panel = Some(Panel { entries: self.entries(), sel: 0, first: 0 });
         self.paint_panel()?;
         let secs = self.secs(MOVE_S);
         if secs > 0.0 {
@@ -929,7 +978,7 @@ impl Launcher {
     }
 
     fn panel_top(&self) -> f32 {
-        let n = self.panel.as_ref().map_or(0, |p| p.entries.len());
+        let n = self.panel.as_ref().map_or(0, |p| p.entries.len().min(P_SHOWN));
         H - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32
     }
 
@@ -938,23 +987,31 @@ impl Launcher {
         let p = self.panel.as_ref()?;
         let (x, y) = (x as f32 / self.scale - (W - 8.0 - P_W), y as f32 / self.scale - self.panel_top() - P_PAD);
         let i = (y / P_ROW).floor();
-        ((0.0..P_W).contains(&x) && i >= 0.0 && (i as usize) < p.entries.len()).then_some(i as usize)
+        ((0.0..P_W).contains(&x) && (0.0..P_SHOWN as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
     }
 
     fn paint_panel(&mut self) -> Result<()> {
         let Some(p) = &self.panel else { return Ok(()) };
         let (g, f, t, s) = (&self.gfx, &self.fonts, self.theme, self.scale);
-        let h = 2.0 * P_PAD + P_ROW * p.entries.len() as f32;
+        let h = 2.0 * P_PAD + P_ROW * p.entries.len().min(P_SHOWN) as f32;
+        let bar = Bar::new(P_PAD, h - 2.0 * P_PAD, P_SHOWN as f32, p.entries.len() as f32);
         let (pw, ph) = ((P_W * s).round() as u32, (h * s).round() as u32);
         self.over.draw(g, pw, ph, s, |c| {
             c.fill(rect(0.0, 0.0, P_W, h), 8.0, t.panel());
             c.stroke(rect(0.5, 0.5, P_W - 0.5, h - 0.5), 8.0, 1.0, t.line());
-            for (i, e) in p.entries.iter().enumerate() {
-                let y = P_PAD + P_ROW * i as f32;
+            if let Some(b) = &bar {
+                let y = b.y(p.first as f32);
+                c.fill(rect(P_W - 4.5, y, P_W - 1.5, y + b.len), 1.5, t.text3());
+            }
+            for (i, e) in p.entries.iter().enumerate().skip(p.first).take(P_SHOWN) {
+                let y = P_PAD + P_ROW * (i - p.first) as f32;
                 if i == p.sel {
                     c.fill(rect(P_PAD, y, P_W - P_PAD, y + P_ROW), 5.0, t.select());
                 }
                 c.text(e.label, &f.body, rect(P_PAD + 12.0, y, P_W, y + P_ROW), t.text());
+                if e.keys.is_empty() {
+                    continue;
+                }
                 let k = rect(P_W - P_PAD - 24.0 - g.width(&e.keys, &f.small), y + 7.0, P_W - P_PAD - 10.0, y + P_ROW - 7.0);
                 c.fill(k, 5.0, t.key());
                 c.text(&e.keys, &f.small, rect(k.left + 7.0, k.top, k.right, k.bottom), t.text2());
@@ -970,7 +1027,10 @@ impl Launcher {
 
     fn panel_select(&mut self, i: usize) -> Result<()> {
         match &mut self.panel {
-            Some(p) if p.sel != i => p.sel = i,
+            Some(p) if p.sel != i => {
+                p.sel = i;
+                p.first = p.first.min(i).max((i + 1).saturating_sub(P_SHOWN));
+            }
             _ => return Ok(()),
         }
         self.paint_panel()
@@ -997,7 +1057,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.names { "Programme durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { "Textbausteine suchen …" } else if self.clips { "Zwischenablage durchsuchen …" } else if self.games { "Spiele durchsuchen …" } else if self.names { "Programme durchsuchen …" } else if self.acts { "Aktionen durchsuchen …" } else if self.files { "Dateien und Ordner suchen …" } else if self.auto { "Auto Dark Mode" } else if self.sheer { "Stufe wählen oder Zahl von 0 bis 100 …" } else { "Apps und Befehle suchen …" };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1035,7 +1095,7 @@ impl Launcher {
         let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1465,7 +1525,18 @@ impl Launcher {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
-        if self.items.is_empty() || !self.full() || self.panel.is_some() || self.grab.is_some() {
+        if let Some(p) = &mut self.panel {
+            let max = p.entries.len().saturating_sub(P_SHOWN);
+            let to = if delta > 0 { p.first.saturating_sub(1) } else { (p.first + 1).min(max) };
+            if to == p.first {
+                return Ok(());
+            }
+            // Die Auswahl bleibt unter dem Zeiger.
+            p.sel = (p.sel + to - p.first).min(p.entries.len() - 1);
+            p.first = to;
+            return self.paint_panel();
+        }
+        if self.items.is_empty() || !self.full() || self.grab.is_some() {
             return Ok(());
         }
         let mut lines = 3u32;
@@ -1523,7 +1594,7 @@ fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::bo
 }
 
 fn draw_item(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
-    let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _)) = a else { return false };
+    let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _) | Action::Act(_, id)) = a else { return false };
     draw_icon(icons, c, id, r)
 }
 

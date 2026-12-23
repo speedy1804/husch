@@ -15,6 +15,8 @@ pub enum Cmd {
     Games,
     /// Datei-Index neu aufbauen
     Reindex,
+    /// Seite mit den Aktionen der Programme
+    Acts,
     /// Seite mit allen Textbausteinen
     Texts,
     NewText,
@@ -99,6 +101,7 @@ pub const ALL: &[Command] = &[
         words: "steam epic gog ubisoft ea riot rockstar xbox gaming zocken bibliothek library",
         glyph: '\u{E7FC}',
     },
+    crate::actions::PAGE,
     Command {
         cmd: Cmd::Files,
         id: "husch:files",
@@ -306,6 +309,8 @@ mod tests {
             ("export", Cmd::Export),
             ("import settings", Cmd::Import),
             ("einstellungen imp", Cmd::Import),
+            ("aktionen", Cmd::Acts),
+            ("integrationen", Cmd::Acts),
             ("search files", Cmd::Files),
             ("datei", Cmd::Files),
             ("index", Cmd::Reindex),

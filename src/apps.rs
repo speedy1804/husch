@@ -3,7 +3,7 @@
 //! Dafuer startet Husch kurz sich selbst als Hilfsprozess (`--worker`). Windows
 //! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
 //! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
-use crate::{clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize};
+use crate::{actions, clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -16,7 +16,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{Com::*, Threading::{GetExitCodeProcess, WaitForSingleObject}},
+        System::{Com::*, Registry::HKEY_CLASSES_ROOT, Threading::{GetExitCodeProcess, WaitForSingleObject}},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::*,
@@ -143,6 +143,10 @@ pub fn worker(args: &[String]) {
             let _ = crate::store::path("gestartet.txt").map(|p| std::fs::write(p, id));
         }
         [c, id] if c == "launch" => open(&target(id), folder(id)),
+        // Leerer Pfad: erst danach fragen, falls die Aktion einen braucht
+        [c, id, path] if c == "act" => {
+            let _ = act(id, path);
+        }
         [c, id] if c == "admin" => admin(&target(id), folder(id)),
         [c, file] if c == "admin-file" => admin(&HSTRING::from(file), Path::new(file).parent()),
         [c, h, fit] if c == "fit"
@@ -405,11 +409,16 @@ fn pick(kind: &str, owner: HWND) -> Result<String> {
         let (title, name, spec) = match kind {
             "export" => (w!("Husch-Einstellungen exportieren"), w!("Husch-Einstellungen"), w!("*.ini")),
             "import" => (w!("Husch-Einstellungen importieren"), w!("Husch-Einstellungen"), w!("*.ini")),
+            "folder" => (w!("Ordner auswählen"), w!(""), w!("")),
             "game" => (w!("Spiel auswählen"), w!("Programme und Verknüpfungen"), w!("*.exe;*.lnk;*.url;*.bat;*.cmd")),
             _ => (w!("Hintergrundbild auswählen"), w!("Bilder"), w!("*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.heic;*.jxl")),
         };
         d.SetTitle(title)?;
-        d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }])?;
+        if kind == "folder" {
+            d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+        } else {
+            d.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }])?;
+        }
         if kind == "export" {
             d.SetFileName(w!("Husch-Einstellungen.ini"))?;
             d.SetDefaultExtension(w!("ini"))?;
@@ -547,6 +556,11 @@ pub fn launch_file(path: &str, reveal: bool) {
     hand_over(&[if reveal { "reveal" } else { "open" }, path]);
 }
 
+/// Fuehrt eine Aktion eines Programms aus, etwa "Neues Fenster".
+pub fn launch_act(id: &str, path: &str) {
+    hand_over(&["act", id, path]);
+}
+
 /// Bittet Windows, eine App als Administrator zu starten. Husch selbst bekommt dabei keine Rechte.
 pub fn launch_admin(id: &str) {
     hand_over(&["admin", id]);
@@ -647,7 +661,7 @@ pub fn front() -> HWND {
 fn admin(file: &HSTRING, dir: Option<&Path>) {
     unsafe {
         let owner = front();
-        let Err(e) = execute(file, dir, Some(owner)) else { return };
+        let Err(e) = execute(file, "", dir, Some(owner)) else { return };
         // Wer die Abfrage ablehnt, braucht keine Meldung.
         if e.code() != ERROR_CANCELLED.to_hresult() {
             let text = w!("Das lässt sich nicht als Administrator starten.");
@@ -657,12 +671,54 @@ fn admin(file: &HSTRING, dir: Option<&Path>) {
 }
 
 fn open(file: &HSTRING, dir: Option<&Path>) {
-    let _ = execute(file, dir, None);
+    let _ = execute(file, "", dir, None);
+}
+
+/// Programmdatei und Startangaben aus dem Eintrag im Startmenue
+fn linked(id: &str) -> Result<(String, String)> {
+    const TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25), pid: 2 };
+    const ARGS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x436F2667_14E2_4FEB_B30A_146C53B5B674), pid: 100 };
+    unsafe {
+        let i: IShellItem2 = SHCreateItemFromParsingName(&target(id), None)?;
+        Ok((take(i.GetString(&TARGET)?), i.GetString(&ARGS).map(|a| take(a)).unwrap_or_default()))
+    }
+}
+
+/// Leere Excel-Mappe als Vorlage. Office bringt sie mit, die Kopie sorgt nur fuer den Namen "Mappe1".
+fn blank_book() -> Option<String> {
+    let from = games::value(HKEY_CLASSES_ROOT, r".xlsx\Excel.Sheet.12\ShellNew", "FileName")?;
+    let to = crate::store::path("Mappe.xlsx")?;
+    if !to.is_file() {
+        std::fs::create_dir_all(to.parent()?).ok()?;
+        std::fs::copy(from, &to).ok()?;
+    }
+    Some(to.to_str()?.into())
+}
+
+fn act(id: &str, path: &str) -> Option<()> {
+    let spec = actions::by_id(id)?;
+    let (exe, own) = match spec.alias() {
+        Some(a) => (format!(r"{}\Microsoft\WindowsApps\{a}", std::env::var("LOCALAPPDATA").ok()?), String::new()),
+        None => linked(actions::owner(id)).ok()?,
+    };
+    let path = match path {
+        "" if spec.is_excel() => blank_book().unwrap_or_default(),
+        "" if spec.needs != actions::Needs::Nothing && !cfg!(feature = "dry") => pick("folder", HWND::default()).ok()?,
+        p => p.into(),
+    };
+    // Ohne Vorlage startet Excel wenigstens ganz normal.
+    let args = if spec.is_excel() && path.is_empty() { String::new() } else { spec.args(&path)? };
+    let args = format!("{own} {args}");
+    if cfg!(feature = "dry") {
+        return std::fs::write(crate::store::path("gestartet.txt")?, format!("{exe}|{}", args.trim())).ok();
+    }
+    execute(&HSTRING::from(&exe), args.trim(), None, None).ok()
 }
 
 /// Mit `admin` (Fenster fuer die Abfrage) startet Windows das Programm mit Administratorrechten.
-fn execute(file: &HSTRING, dir: Option<&Path>, admin: Option<HWND>) -> Result<()> {
+fn execute(file: &HSTRING, args: &str, dir: Option<&Path>, admin: Option<HWND>) -> Result<()> {
     let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
+    let args = HSTRING::from(args);
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let mut i = SHELLEXECUTEINFOW {
@@ -671,6 +727,7 @@ fn execute(file: &HSTRING, dir: Option<&Path>, admin: Option<HWND>) -> Result<()
             hwnd: admin.unwrap_or_default(),
             lpVerb: if admin.is_some() { w!("runas") } else { PCWSTR::null() },
             lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(args.as_ptr()) },
             lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
