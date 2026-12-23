@@ -505,8 +505,7 @@ impl Settings {
                     s.layer.animate_opacity(&s.gfx.ease(0.0, 1.0, 0.2)?)?;
                     s.gfx.commit()?;
                 }
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                crate::window::focus_own(hwnd);
+                crate::window::show_own(hwnd);
                 Ok(s)
             };
             let r = build();

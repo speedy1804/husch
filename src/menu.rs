@@ -150,8 +150,7 @@ impl Menu {
                 s.gfx.commit()?;
             }
             SetWindowPos(hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE)?;
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            crate::window::focus_own(hwnd);
+            crate::window::show_own(hwnd);
             Ok(s)
         }
     }

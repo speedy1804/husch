@@ -141,6 +141,17 @@ pub fn focus(h: HWND) -> BOOL {
     unsafe { SetForegroundWindow(h) }
 }
 
+/// Zeigt ein eigenes Fenster und holt es nach vorn.
+pub fn show_own(h: HWND) {
+    unsafe {
+        // Acrylic und Mica zeigt Windows nur bei aktiven Fenstern. Ohne das hier waere das Fenster
+        // erst grau und wuerde fast 300 ms lang ueberblenden.
+        DefWindowProcW(h, WM_NCACTIVATE, WPARAM(1), LPARAM(0));
+        let _ = ShowWindow(h, SW_SHOW);
+    }
+    focus_own(h);
+}
+
 /// Holt ein eigenes Fenster sicher nach vorn. Ohne Fokus wuerde es Tasten verpassen und
 /// beim Klick daneben offen bleiben. Windows erlaubt den Wechsel nur dem Programm mit der
 /// letzten Eingabe; ein leeres Mausereignis (keine Bewegung, keine Taste) genuegt dafuer.

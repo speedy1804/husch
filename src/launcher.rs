@@ -1185,8 +1185,7 @@ impl Launcher {
             let x = wa.left + (wa.right - wa.left - w) / 2;
             let y = wa.top + ((wa.bottom - wa.top - h) as f32 * 0.36) as i32;
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, self.px(self.shown_h), SWP_NOACTIVATE)?;
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-            crate::window::focus_own(self.hwnd);
+            crate::window::show_own(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             let blink = GetCaretBlinkTime();
             if blink != u32::MAX && blink != 0 {

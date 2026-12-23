@@ -2102,6 +2102,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         // Kein Ziehen am unsichtbaren Rand.
         WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
         WM_ERASEBKGND => return LRESULT(1),
+        // Auch beim Ausblenden soll das Acrylic bleiben und nicht grau werden.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(hwnd, msg, WPARAM(1), lp) },
         // Windows schickt diese Nachrichten mitten in andere Aufrufe hinein, deshalb erst einreihen.
         WM_ACTIVATE if wp.0 & 0xFFFF == 0 => {
             post(M_HIDE);
