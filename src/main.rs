@@ -199,6 +199,17 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
         Ok(n) => found.insert(0, sum(format!("= {}", n.format(12, true)), n.format(12, false))),
         Err(calc::Error::Math(m)) => found.insert(0, sum(m.into(), String::new())),
         Err(calc::Error::Syntax) => {
+            match calc::percent(q) {
+                Some(Ok((text, n))) => {
+                    found.insert(0, sum(format!("= {text}"), n.format(12, false)));
+                    return found;
+                }
+                Some(Err(calc::Error::Math(m))) => {
+                    found.insert(0, sum(m.into(), String::new()));
+                    return found;
+                }
+                _ => {}
+            }
             let Some((hits, asked)) = units::convert(q) else { return found };
             let row = |h: &units::Hit| {
                 let title = format!("{} {}", h.value.format(10, true), h.unit);

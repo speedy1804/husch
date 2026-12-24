@@ -182,6 +182,7 @@ fn lex(s: &str) -> Res<Vec<Tok>> {
                     "durch" | "geteilt" | "divided" | "by" => '/',
                     "hoch" => '^',
                     "mod" | "modulo" => 'm',
+                    "prozent" | "percent" => '%',
                     "div" => 'd',
                     "wurzel" | "sqrt" | "root" => 'r',
                     "pi" => {
@@ -351,9 +352,135 @@ pub fn eval(s: &str) -> Res<Num> {
     run(t)
 }
 
+/// Prozentfragen in Worten: Anteil ("20 von 80 in %"), Ganzes ("20 ist 25% von") und
+/// Aenderung ("von 80 auf 100"). Das Ergebnis traegt schon sein Zeichen: "25 %", "+25 %"; dazu die Zahl.
+pub fn percent(s: &str) -> Option<Res<(String, Num)>> {
+    if s.chars().count() > LIMIT || !s.contains(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let s = s.to_lowercase().replace('%', " % ").replace("->", " auf ").replace('→', " auf ").replace('?', " ").replace('=', " = ");
+    let mut words: Vec<&str> = Vec::new();
+    for w in s.split_whitespace() {
+        match w {
+            "prozent" | "percent" => words.push("%"),
+            // "wie viel", "wieviel", "what" und "was" fragen alle dasselbe.
+            "viel" | "viele" | "much" if matches!(words.last(), Some(&("wie" | "how"))) => *words.last_mut()? = "was",
+            "wieviel" | "what" | "wovon" => words.push("was"),
+            "of" => words.push("von"),
+            "sind" | "is" | "are" | "=" => words.push("ist"),
+            "als" | "as" => words.push("in"),
+            w => words.push(w),
+        }
+    }
+    if let [rest @ .., "ist"] = words.as_slice() {
+        words = rest.to_vec();
+    }
+    let split = |w: &[&str], at: &str| w.iter().position(|x| *x == at).map(|i| (w[..i].join(" "), w[i + 1..].join(" ")));
+    // Hier sind nur Zahlen und Rechnungen gemeint, keine Prozente von Prozenten.
+    let plain = |t: &str| if t.contains('%') { None } else { value(t).map(|n| n.f) };
+    let ratio = |a: f64, b: f64, by: f64, plus: bool| {
+        if b == 0.0 {
+            return Err(Error::Math(tr("Durch 0 kann man nicht teilen")));
+        }
+        let n = Num::real(a / b * by);
+        if !n.f.is_finite() {
+            return Err(Error::Math(tr("Das Ergebnis ist zu groß")));
+        }
+        let sign = if plus && n.f > 0.0 { "+" } else { "" };
+        Ok((format!("{sign}{}{}", n.format(12, true), if by == 100.0 { " %" } else { "" }), n))
+    };
+    let share = |a: &str, b: &str| Some(ratio(plain(a)?, plain(b)?, 100.0, false));
+    let whole = |a: &str, p: &[&str]| match p {
+        [p @ .., "%"] => Some(ratio(plain(a)?, plain(&p.join(" "))?, 1.0, false).map(|(_, n)| Num::real(n.f * 100.0)).map(|n| (n.format(12, true), n))),
+        _ => None,
+    };
+
+    let (asked, w) = match words.as_slice() {
+        [w @ .., "in", "%"] => (true, w),
+        w => (false, w),
+    };
+    match w {
+        ["von" | "from", w @ ..] => {
+            let (a, b) = ["auf", "to", "zu", "nach"].iter().find_map(|l| split(w, l))?;
+            let (a, b) = (plain(&a)?, plain(&b)?);
+            Some(ratio(b - a, a.abs(), 100.0, true))
+        }
+        w if asked => match split(w, "von") {
+            Some((a, b)) => share(&a, &b),
+            None => Some(ratio(plain(&w.join(" "))?, 1.0, 100.0, false)),
+        },
+        ["was", "%", "von", w @ ..] => split(w, "ist").and_then(|(b, a)| share(&a, &b)),
+        ["was", "%", "ist", w @ ..] => split(w, "von").and_then(|(a, b)| share(&a, &b)),
+        w => {
+            let at = |l: &[&str]| w.windows(l.len()).position(|x| x == l).map(|i| (&w[..i], &w[i + l.len()..]));
+            if let Some((a, b)) = at(&["ist", "was", "%", "von"]).or_else(|| at(&["in", "%", "von"])) {
+                return share(&a.join(" "), &b.join(" "));
+            }
+            if let Some((p, a)) = at(&["von", "was", "ist"]) {
+                return whole(&a.join(" "), p);
+            }
+            let (a, p) = at(&["ist"])?;
+            match p {
+                [p @ .., "von"] | [p @ .., "von", "was"] => whole(&a.join(" "), p),
+                _ => None,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn percent_questions() {
+        let show = |q: &str| match (eval(q), percent(q)) {
+            (Err(Error::Syntax), Some(Ok((s, _)))) => s,
+            (Err(Error::Syntax), Some(Err(Error::Math(m)))) => m.into(),
+            (Err(Error::Syntax), None) => "-".into(),
+            x => format!("{x:?}"),
+        };
+        for (q, want) in [
+            ("20 von 80 in %", "25 %"),
+            ("20 von 80 in%", "25 %"),
+            ("20 of 80 in percent", "25 %"),
+            ("20 of 80 as %", "25 %"),
+            ("20/80 in %", "25 %"),
+            ("0,25 in Prozent", "25 %"),
+            ("1 von 3 in %", "33,3333333333 %"),
+            ("(10+10) von 1000 in %", "2 %"),
+            ("wie viel Prozent sind 20 von 80?", "25 %"),
+            ("wieviel % von 80 sind 20", "25 %"),
+            ("what percent of 80 is 20", "25 %"),
+            ("20 ist wie viel Prozent von 80", "25 %"),
+            ("20 in % von 80", "25 %"),
+            ("5 von 0 in %", "Durch 0 kann man nicht teilen"),
+            ("20 ist 25% von", "80"),
+            ("20 sind 25 Prozent von was?", "80"),
+            ("20 is 25% of what", "80"),
+            ("20 = 25% von", "80"),
+            ("25% von was ist 20", "80"),
+            ("119 ist 119% von", "100"),
+            ("20 ist 0% von", "Durch 0 kann man nicht teilen"),
+            ("von 80 auf 100", "+25 %"),
+            ("von 100 auf 80", "-20 %"),
+            ("von 100 auf 100 in %", "0 %"),
+            ("from 80 to 100", "+25 %"),
+            ("von 80 -> 1000", "+1.150 %"),
+            ("von 1,99 auf 2,49", "+25,1256281407 %"),
+            ("von -10 auf 10", "+200 %"),
+            ("von 0 auf 5", "Durch 0 kann man nicht teilen"),
+            ("20 ist 25% von 90", "-"),
+            ("20 ist 25%", "-"),
+            ("von 5 km to miles", "-"),
+            ("von 80 auf", "-"),
+            ("20% in %", "-"),
+            ("10 cm in m", "-"),
+            ("wie viel 7", "-"),
+            ("was ist 7", "-"),
+        ] {
+            assert_eq!(show(q), want, "Frage: {q}");
+        }
+    }
     fn show(s: &str) -> String {
         match eval(s) {
             Ok(n) => n.format(12, true),
@@ -384,6 +511,9 @@ mod tests {
             ("5,5 % 2", "1,5"),
             ("20%", "0,2"),
             ("20% von 150", "30"),
+            ("20 Prozent von 150", "30"),
+            ("80 plus 19 percent", "95,2"),
+            ("119 / 119%", "100"),
             ("80 + 19%", "95,2"),
             ("100 - 10%", "90"),
             ("200 * 10%", "20"),
