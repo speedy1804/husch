@@ -6,7 +6,7 @@ use crate::{
     bar::Bar,
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, GLASS, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
+    config::{Auto, Config, GLASS, HIGH, SIZE, WIDE, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -114,6 +114,10 @@ enum Ctl {
     Glass,
     /// Transparenz zurueck auf den Standard
     Reset,
+    /// Breite und Hoehe des Suchfensters
+    Wide,
+    High,
+    ResetSize,
     FileKey,
     /// Dateisuche sofort oder erst nach der Leertaste
     FileNow,
@@ -157,7 +161,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 101 + HITS;
+    const COUNT: usize = 104 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -180,7 +184,10 @@ impl Ctl {
             Ctl::Act(n) => 19 + n as usize,
             Ctl::Lang => 99,
             Ctl::Find => 100,
-            Ctl::Hit(n) => 101 + n as usize,
+            Ctl::Wide => 101,
+            Ctl::High => 102,
+            Ctl::ResetSize => 103,
+            Ctl::Hit(n) => 104 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -203,7 +210,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
+        matches!(self, Ctl::Percent | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
     }
 
     /// Zeile der Textbausteine
@@ -239,7 +246,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 27] = [
+const SPOTS: [Spot; 28] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
@@ -248,6 +255,7 @@ const SPOTS: [Spot; 27] = [
     spot(Tab::View, Ctl::Mode(true), "Fenstermodus", "kompakt erweitert compact expanded größe layout"),
     spot(Tab::View, Ctl::Favorites, "Favoriten im Kompakt-Modus", "angepinnt pins symbole pinned icons"),
     spot(Tab::View, Ctl::Glass, "Transparenz des Suchfensters", "durchsichtig acryl glas deckkraft acrylic opacity blur"),
+    spot(Tab::View, Ctl::Wide, "Größe des Suchfensters", "fenstergröße breite höhe launcher zurücksetzen standard width height resize reset"),
     spot(Tab::View, Ctl::Resume, "Nach dem Schließen im Untermenü bleiben", "sekunden zurück startseite merken seconds timeout"),
     spot(Tab::Windows, Ctl::Percent, "Größe bei „Fast maximieren“", "prozent fenster percent window size"),
     spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
@@ -301,6 +309,10 @@ const MODES: [(Auto, &str); 3] = [(Auto::Off, "Aus"), (Auto::Times, "Uhrzeiten")
 
 fn mode_index(a: Auto) -> usize {
     MODES.iter().position(|m| m.0 == a).unwrap_or(0)
+}
+
+fn within(e: &Edit, range: std::ops::RangeInclusive<u32>) -> Option<u32> {
+    e.string().trim().parse().ok().filter(|n| range.contains(n))
 }
 
 fn lang_index(l: Lang) -> usize {
@@ -366,6 +378,8 @@ pub struct Settings {
     percent: Edit,
     file_key: Edit,
     resume: Edit,
+    wide: Edit,
+    high: Edit,
     days: Edit,
     /// Dieser Knopf wartet seit dann auf die Bestaetigung
     sure: Option<(Ctl, Instant)>,
@@ -603,6 +617,8 @@ impl Settings {
                     percent: Edit::default(),
                     file_key: Edit::default(),
                     resume: Edit::default(),
+                    wide: Edit::default(),
+                    high: Edit::default(),
                     days: Edit::default(),
                     sure: None,
                     a: Edit::default(),
@@ -679,6 +695,8 @@ impl Settings {
         self.percent.set(&self.cfg.percent.to_string());
         self.file_key.set(&self.cfg.file_key);
         self.resume.set(&self.cfg.resume.to_string());
+        self.wide.set(&self.cfg.size.0.to_string());
+        self.high.set(&self.cfg.size.1.to_string());
         self.days.set(&self.cfg.clip_days.to_string());
         let deg = |v: Option<f64>| v.map(|v| if lang::en() { v.to_string() } else { v.to_string().replace('.', ",") }).unwrap_or_default();
         let (a, b) = match self.shown {
@@ -778,6 +796,8 @@ impl Settings {
             Ctl::Percent => Some(&mut self.percent),
             Ctl::FileKey => Some(&mut self.file_key),
             Ctl::Resume => Some(&mut self.resume),
+            Ctl::Wide => Some(&mut self.wide),
+            Ctl::High => Some(&mut self.high),
             Ctl::ClipDays => Some(&mut self.days),
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
@@ -796,6 +816,8 @@ impl Settings {
         match c {
             Ctl::Percent => self.percent.string().trim().parse().is_ok_and(|p: i32| (50..=100).contains(&p)),
             Ctl::Resume => parse_resume(&self.resume.string()).is_some(),
+            Ctl::Wide => within(&self.wide, WIDE).is_some(),
+            Ctl::High => within(&self.high, HIGH).is_some(),
             Ctl::ClipDays => parse_days(&self.days.string()).is_some(),
             Ctl::FileKey => valid_key(self.file_key.string().trim()),
             Ctl::FieldA => ok(&self.a, 90.0),
@@ -811,6 +833,7 @@ impl Settings {
             self.cfg.percent = self.percent.string().trim().parse().unwrap_or(old.percent);
         }
         self.cfg.resume = parse_resume(&self.resume.string()).unwrap_or(old.resume);
+        self.cfg.size = (within(&self.wide, WIDE).unwrap_or(old.size.0), within(&self.high, HIGH).unwrap_or(old.size.1));
         self.cfg.clip_days = parse_days(&self.days.string()).unwrap_or(old.clip_days);
         if self.valid(Ctl::FileKey) {
             self.cfg.file_key = self.file_key.string().trim().into();
@@ -985,6 +1008,7 @@ impl Settings {
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
         v.retain(|c| self.cfg.glass != GLASS || c.0 != Ctl::Reset);
+        v.retain(|c| self.cfg.size != SIZE || c.0 != Ctl::ResetSize);
         v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
         v
     }
@@ -1069,7 +1093,10 @@ impl Settings {
                     switch(Ctl::Favorites, below),
                     wide(Ctl::Glass, below + STEP, 208.0, 0.0),
                     wide(Ctl::Reset, below + STEP, 316.0, 216.0),
-                    wide(Ctl::Resume, below + 2.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::Wide, below + 2.0 * STEP, 152.0, 88.0),
+                    wide(Ctl::High, below + 2.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::ResetSize, below + 2.0 * STEP, 316.0, 216.0),
+                    wide(Ctl::Resume, below + 3.0 * STEP, 64.0, 0.0),
                 ]
             }
             Tab::Texts => {
@@ -1202,7 +1229,7 @@ impl Settings {
         let (bar, grab, on_bar) = (self.bar(), self.grab, self.on_bar);
         let status = self.status();
         let ok = |c| self.valid(c);
-        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays)];
+        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays), ok(Ctl::Wide), ok(Ctl::High)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
         let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
         // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
@@ -1306,7 +1333,10 @@ impl Settings {
                     c.alpha.set(1.0);
                     let sub = if t.transparency { tr("Wie weit der Hintergrund durchscheint") } else { tr("In Windows sind Transparenzeffekte ausgeschaltet") };
                     row(y + STEP, tr("Transparenz des Suchfensters"), sub);
-                    row(y + 2.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
+                    row(y + 2.0 * STEP, tr("Größe des Suchfensters"), tr("Breite × Höhe, oder einfach am Rand ziehen"));
+                    let top = y + 2.0 * STEP;
+                    c.text("×", center, rect(W - EDGE - 14.0 - 88.0, top, W - EDGE - 14.0 - 64.0, top + ROW), t.text2());
+                    row(y + 3.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
                 }
                 Tab::Files => {
                     row(nth(0.0), tr("Kürzel für die Dateisuche"), tr("Im Suchfeld eintippen, 1 bis 5 Zeichen"));
@@ -1478,7 +1508,8 @@ impl Settings {
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
                     }
                     Ctl::Reset if cfg.glass == GLASS => {}
-                    Ctl::Reset => {
+                    Ctl::ResetSize if cfg.size == SIZE => {}
+                    Ctl::Reset | Ctl::ResetSize => {
                         button(*r, border);
                         c.text(tr("Zurücksetzen"), center, *r, ink);
                     }
@@ -1557,12 +1588,14 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
+                    Ctl::Percent | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::Resume => (er, valid[4]),
+                            Ctl::Wide => (&self.wide, valid[6]),
+                            Ctl::High => (&self.high, valid[7]),
                             Ctl::ClipDays => (ed, valid[5]),
                             Ctl::Filter => (&self.filter, true),
                             Ctl::Find => (&self.find, true),
@@ -1896,6 +1929,13 @@ impl Settings {
                 self.move_focus(Some(Ctl::Glass));
                 Reply::Changed
             }
+            Ctl::ResetSize => {
+                self.commit();
+                self.cfg.size = SIZE;
+                self.fill_fields();
+                self.move_focus(Some(Ctl::Wide));
+                Reply::Changed
+            }
             Ctl::Here => {
                 self.locating = true;
                 self.message = "";
@@ -2008,6 +2048,8 @@ impl Settings {
             Ctl::Percent => &self.percent,
             Ctl::FileKey => &self.file_key,
             Ctl::Resume => &self.resume,
+            Ctl::Wide => &self.wide,
+            Ctl::High => &self.high,
             Ctl::ClipDays => &self.days,
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
@@ -2401,7 +2443,7 @@ mod tests {
         for t in TABS.map(|t| t.0) {
             for (c, _) in Settings::places(t, 1.0) {
                 // Zweite Haelfte einer Zeile oder Teil einer Tabelle
-                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_)) || c.line().is_some();
+                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_)) || c.line().is_some();
                 assert!(part || spots().any(|s| s.ctl == c && s.tab == t), "{c:?} fehlt in SPOTS");
             }
         }
@@ -2409,7 +2451,7 @@ mod tests {
     #[test]
     fn finds_settings() {
         for (q, want) in [
-            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fast max", Ctl::Percent),
+            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
             ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest),
         ] {

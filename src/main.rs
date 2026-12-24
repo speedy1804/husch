@@ -148,6 +148,10 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
+fn size_text((w, h): (u32, u32)) -> String {
+    format!("{w} × {h}")
+}
+
 /// Zeile ohne Besonderheiten
 fn simple(section: &'static str, title: &str, sub: &str, glyph: char, action: Action) -> Item {
     Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false }
@@ -268,6 +272,10 @@ impl App {
             let items = self.lang_page(q.trim());
             return self.ui.set_items(items, keep);
         }
+        if self.ui.sizes {
+            let items = self.size_page(q.trim());
+            return self.ui.set_items(items, keep);
+        }
         if self.ui.sheer {
             let items = self.glass_page(q.trim());
             self.ui.set_items(items, keep)?;
@@ -312,6 +320,7 @@ impl App {
             }
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
+            Cmd::Size => size_text(self.cfg.size),
             Cmd::Lang => tr(lang::LANGS.iter().find(|l| l.0 == self.cfg.lang).map_or("", |l| l.2)).into(),
             Cmd::Games if self.cfg.games_key != (0, 0) => hotkey_name(self.cfg.games_key),
             Cmd::Clips if !self.cfg.clips => tr("Aus").into(),
@@ -1161,6 +1170,54 @@ impl App {
         items
     }
 
+    /// Zeilen der Seite "Fenstergröße". Auch eine getippte Groesse gilt.
+    fn size_page(&self, q: &str) -> Vec<Item> {
+        let now = self.cfg.size;
+        let row = |title: &str, s: (u32, u32)| {
+            let kind = if s == now { tr("✓  Aktiv") } else { "" };
+            Item { kind, ..simple(tr("Größe des Suchfensters"), title, &size_text(s), '\u{E799}', Action::Size(Some(s))) }
+        };
+        if let Some(s) = config::parse_size(q) {
+            return vec![row(tr("Eigener Wert"), s)];
+        }
+        let mut steps = vec![((600, 394), tr("Klein")), (config::SIZE, tr("Standard")), ((900, 594), tr("Groß")), ((1100, 754), tr("Sehr groß"))];
+        if steps.iter().all(|s| s.0 != now) {
+            steps.push((now, tr("Eigener Wert")));
+            steps.sort();
+        }
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen einstellen"), "", '\u{E713}', Action::Size(None));
+        let mut items: Vec<Item> = steps.into_iter().map(|(s, t)| row(t, s)).chain([manage]).collect();
+        items.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        items
+    }
+
+    fn enter_size(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.sizes = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.choose(&Action::Size(Some(self.cfg.size)))?;
+        self.ui.slide_page(true)
+    }
+
+    /// Merkt sich die Groesse, auf die das Fenster gezogen wurde.
+    fn keep_size(&mut self) -> Result<()> {
+        let size = self.ui.size;
+        if self.ui.dragging() || size == self.cfg.size {
+            return Ok(());
+        }
+        // Erst sichern, was im Einstellungsfenster steht, das hat eine eigene Kopie.
+        self.save_settings();
+        self.cfg.size = size;
+        self.cfg.save();
+        self.ui.set_size(size)?;
+        if let Some(s) = &mut self.settings {
+            s.sync(&self.cfg);
+            self.reply(Reply::None);
+        }
+        if self.ui.visible && self.ui.sizes { self.search(true) } else { Ok(()) }
+    }
+
     fn enter_glass(&mut self) -> Result<()> {
         self.leave_sub();
         self.ui.sheer = true;
@@ -1190,6 +1247,7 @@ impl App {
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
+            self.ui.set_size(self.cfg.size)?;
             self.speak();
             self.show_acts();
             self.bind();
@@ -1283,7 +1341,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
         })
     }
 
@@ -1531,6 +1589,7 @@ impl App {
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.sizes = false;
         self.ui.langs = false;
         self.ui.games = false;
         self.ui.acts = false;
@@ -1577,6 +1636,7 @@ impl App {
         }
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.sizes = false;
         self.ui.langs = false;
         self.ui.games = false;
         if std::mem::take(&mut self.ui.files) {
@@ -1685,6 +1745,7 @@ impl App {
         self.ui.flash = None;
         (self.ui.compact, self.ui.favorites) = (self.cfg.compact, self.cfg.favorites);
         self.ui.file_keys = self.file_keys();
+        self.ui.set_size(self.cfg.size)?;
         self.search(resume)?;
         self.tint();
         self.ui.show()?;
@@ -1910,6 +1971,23 @@ impl App {
                 if let Action::Lang(l) = a {
                     return self.change(|c| c.lang = l);
                 }
+                if a == Action::Cmd(Cmd::Size) {
+                    self.usage.add("husch:size");
+                    return self.enter_size();
+                }
+                if a == Action::Cmd(Cmd::ResetSize) {
+                    self.usage.add("husch:reset-size");
+                    return self.change(|c| c.size = config::SIZE);
+                }
+                if let Action::Size(Some(s)) = a {
+                    return self.change(|c| c.size = s);
+                }
+                if a == Action::Size(None) {
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    self.open_settings(Some(Tab::View));
+                    return Ok(());
+                }
                 if a == Action::Cmd(Cmd::Glass) {
                     self.usage.add("husch:glass");
                     return self.enter_glass();
@@ -1997,7 +2075,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -2237,6 +2315,7 @@ impl App {
                     let _ = self.tick(true);
                 }
                 self.tint();
+                let _ = self.ui.set_size(self.cfg.size);
                 // Steht das Suchfenster noch offen, soll es denselben Stand zeigen.
                 if self.ui.visible && !self.ui.files {
                     let _ = self.search(true);
@@ -2307,7 +2386,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             let r = a.ui.hide(false);
             a.settle();
-            r
+            r.and_then(|_| a.keep_size())
         }),
         M_THEME => with(App::refresh_theme),
         WM_HOTKEY if wp.0 as i32 == HK_OPEN => with(App::open),
@@ -2362,9 +2441,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             r
         }),
         WM_MOUSELEAVE => with(|a| a.ui.mouse_leave()),
-        WM_CAPTURECHANGED => with(|a| a.ui.lost_mouse()),
+        WM_SETCURSOR if lp.0 as u32 & 0xFFFF == HTCLIENT && with(|a| a.ui.cursor()) == Some(true) => return LRESULT(1),
+        WM_CAPTURECHANGED => with(|a| a.ui.lost_mouse().and_then(|_| a.keep_size())),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => with(|a| a.ui.press(x, y, msg == WM_LBUTTONDBLCLK)),
-        WM_LBUTTONUP => with(|a| a.ui.click(x, y).and_then(|n| a.next(n))),
+        WM_LBUTTONUP => with(|a| {
+            let n = a.ui.click(x, y)?;
+            a.keep_size()?;
+            a.next(n)
+        }),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),
         // Aufgewacht oder Uhr/Zeitzone geaendert: Verpasstes nachholen.
         WM_POWERBROADCAST | WM_TIMECHANGE => {
@@ -2612,8 +2696,8 @@ fn run() -> Result<()> {
             WS_POPUP | WS_THICKFRAME,
             0,
             0,
-            750,
-            474,
+            config::SIZE.0 as i32,
+            config::SIZE.1 as i32,
             None,
             None,
             Some(inst),

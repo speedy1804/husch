@@ -10,6 +10,10 @@ pub enum Cmd {
     AutoDark,
     /// Seite mit der Transparenz des Suchfensters
     Glass,
+    /// Seite mit der Groesse des Suchfensters
+    Size,
+    /// Groesse zurueck auf den Standard
+    ResetSize,
     /// Seite mit der Sprache von Husch
     Lang,
     Files,
@@ -100,6 +104,22 @@ pub const ALL: &[Command] = &[
         names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
         words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
         glyph: '\u{E790}',
+    },
+    Command {
+        cmd: Cmd::Size,
+        id: "husch:size",
+        de: "Fenstergröße",
+        names: &["Window Size", "Resize Window", "Husch-Größe"],
+        words: "suchfenster launcher breite höhe größer kleiner width height bigger smaller",
+        glyph: '\u{E799}',
+    },
+    Command {
+        cmd: Cmd::ResetSize,
+        id: "husch:reset-size",
+        de: "Fenstergröße zurücksetzen",
+        names: &["Reset Window Size"],
+        words: "suchfenster launcher standard breite höhe default",
+        glyph: '\u{E777}',
     },
     Command {
         cmd: Cmd::Games,
@@ -357,6 +377,10 @@ mod tests {
             ("lauter", Cmd::Sys(Sys::Louder)),
             ("leiser", Cmd::Sys(Sys::Quieter)),
             ("sprache", Cmd::Lang),
+            ("fenstergr", Cmd::Size),
+            ("window size", Cmd::Size),
+            ("reset window", Cmd::ResetSize),
+            ("größe zurück", Cmd::ResetSize),
             ("language", Cmd::Lang),
             ("english", Cmd::Lang),
             ("clipboard history", Cmd::Clips),

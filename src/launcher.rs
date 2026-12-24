@@ -6,7 +6,7 @@ use crate::{
     anim::Anim,
     apps::Pixels,
     commands::Cmd,
-    config::Auto,
+    config::{Auto, HIGH, SIZE, WIDE},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     system::Sys,
@@ -28,14 +28,13 @@ use windows::{
 };
 use windows_numerics::Matrix3x2;
 
-const W: f32 = 750.0;
-const H: f32 = 474.0;
 const SEARCH: f32 = 60.0;
 const FOOT: f32 = 40.0;
 const ROW: f32 = 40.0;
 const HEAD: f32 = 30.0;
 const PAD: f32 = 8.0;
-const LIST_H: f32 = H - SEARCH - FOOT;
+/// So breit ist der Rand, an dem man das Fenster groesser und kleiner zieht.
+const EDGE: f32 = 5.0;
 const OPEN_S: f32 = 0.15;
 const CLOSE_S: f32 = 0.10;
 const MOVE_S: f32 = 0.12;
@@ -69,6 +68,8 @@ pub enum Action {
     Plan(Plan),
     /// Transparenz in Prozent; `None` = in den Einstellungen einstellen
     Glass(Option<u32>),
+    /// Groesse des Suchfensters, `None` = in den Einstellungen
+    Size(Option<(u32, u32)>),
     Lang(Lang),
     /// Textbaustein: Text und Kennung
     Snippet(Rc<str>, Rc<str>),
@@ -237,6 +238,17 @@ struct Fonts {
     pin: IDWriteTextFormat,
 }
 
+/// Der Rand wird gerade gezogen.
+struct Drag {
+    /// Richtung: -1 links, 1 rechts, 0 gar nicht, und ob nach unten
+    edge: (f32, bool),
+    /// Maus und Groesse beim Anfassen
+    from: POINT,
+    size: (f32, f32),
+    /// Nach einem Doppelklick bewegt sich nichts mehr.
+    still: bool,
+}
+
 pub struct Launcher {
     pub hwnd: HWND,
     pub edit: Edit,
@@ -283,6 +295,8 @@ pub struct Launcher {
     pub auto: bool,
     /// Seite "Transparenz"
     pub sheer: bool,
+    /// Seite "Fenstergröße"
+    pub sizes: bool,
     pub langs: bool,
     /// Seite "Textbausteine"
     pub texts: bool,
@@ -315,6 +329,12 @@ pub struct Launcher {
     height: Anim,
     /// Hoehe des zuletzt gezeigten Bildes; so wird auch der Endwert noch gesetzt
     shown_h: f32,
+    /// Gezeigte Groesse, ganz aufgeklappt
+    w: f32,
+    h: f32,
+    /// Eingestellte Groesse; auf einem kleinen Bildschirm faellt die gezeigte kleiner aus
+    pub size: (u32, u32),
+    drag: Option<Drag>,
     /// Symbol unter dem Zeiger
     fav: Option<usize>,
     caret_on: bool,
@@ -411,6 +431,7 @@ impl Launcher {
                 files: false,
                 auto: false,
                 sheer: false,
+                sizes: false,
                 langs: false,
                 ask: None,
                 texts: false,
@@ -426,8 +447,12 @@ impl Launcher {
                 compact: false,
                 favorites: false,
                 browse: false,
-                height: Anim::new(H),
-                shown_h: H,
+                height: Anim::new(SIZE.1 as f32),
+                shown_h: SIZE.1 as f32,
+                w: SIZE.0 as f32,
+                h: SIZE.1 as f32,
+                size: SIZE,
+                drag: None,
                 fav: None,
                 caret_on: true,
                 text_x: 0.0,
@@ -439,6 +464,139 @@ impl Launcher {
             l.set_theme(theme)?;
             Ok(l)
         }
+    }
+
+    fn list_h(&self) -> f32 {
+        self.h - SEARCH - FOOT
+    }
+
+    /// Der Bildschirm mit dem Fenster ohne Taskleiste
+    fn work_area(&self) -> RECT {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+        }
+        mi.rcWork
+    }
+
+    /// Eingestellte Groesse, soweit sie auf den Bildschirm passt
+    fn fitting(&self, a: RECT) -> (f32, f32) {
+        let most = |px: i32| (px as f32 / self.scale - 16.0).floor();
+        ((self.size.0 as f32).min(most(a.right - a.left)), (self.size.1 as f32).min(most(a.bottom - a.top)))
+    }
+
+    /// Mittig, und die Oberkante liegt bei jeder Groesse gleich, solange das Fenster unten noch passt.
+    fn place(&self, a: RECT) -> (i32, i32) {
+        let x = a.left + (a.right - a.left - self.px(self.w)) / 2;
+        let y = a.top + ((a.bottom - a.top - self.px(SIZE.1 as f32)) as f32 * 0.36) as i32;
+        (x, y.min(a.bottom - self.px(self.h + 8.0)).max(a.top))
+    }
+
+    /// Neue Groesse aus den Einstellungen. Ist das Fenster zu, gilt sie ab dem naechsten Oeffnen.
+    pub fn set_size(&mut self, size: (u32, u32)) -> Result<()> {
+        if self.size == size {
+            return Ok(());
+        }
+        self.size = size;
+        if !self.visible {
+            return Ok(());
+        }
+        let a = self.work_area();
+        (self.w, self.h) = self.fitting(a);
+        let at = self.place(a);
+        self.resized(at)
+    }
+
+    /// Zeichnet nach einer Aenderung von `w` und `h` alles neu und setzt das Fenster an seinen Platz.
+    fn resized(&mut self, (x, y): (i32, i32)) -> Result<()> {
+        self.height = Anim::new(if self.full() { self.h } else { SEARCH });
+        self.shown_h = self.height.get();
+        self.paint_static()?;
+        // Die Auswahl bleibt im Bild.
+        if self.items.is_empty() { self.paint()? } else { self.select(self.sel, false)? }
+        unsafe { SetWindowPos(self.hwnd, None, x, y, self.px(self.w), self.px(self.shown_h), SWP_NOZORDER | SWP_NOACTIVATE) }
+    }
+
+    /// Liegt die Stelle am ziehbaren Rand? Links, rechts, unten und die beiden unteren Ecken.
+    fn edge_at(&self, x: i32, y: i32) -> Option<(f32, bool)> {
+        if self.panel.is_some() {
+            return None;
+        }
+        let (x, y, h) = (x as f32 / self.scale, y as f32 / self.scale, self.height.get());
+        // Neben der Bildlaufleiste ist der Rand schmaler, sie soll sich weiter greifen lassen.
+        let list = self.full() && (SEARCH..self.h - FOOT).contains(&y) && self.bar(self.rows().1).is_some();
+        let right = |near: f32| if list { near.min(3.0) } else { near };
+        let side = |near: f32| if x < near { -1.0 } else if x >= self.w - right(near) { 1.0 } else { 0.0 };
+        let low = |near: f32| self.full() && y >= h - near;
+        // An den Ecken darf man etwas ungenauer treffen.
+        match (side(EDGE), low(EDGE)) {
+            (0.0, false) => None,
+            (s, true) => Some((if s == 0.0 { side(3.0 * EDGE) } else { s }, true)),
+            (s, false) => Some((s, low(3.0 * EDGE))),
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn pointer(&self, x: i32, y: i32) -> POINT {
+        let mut p = POINT { x, y };
+        unsafe {
+            // Das Fenster wandert beim Ziehen mit, deshalb zaehlt die Stelle auf dem Bildschirm.
+            // Tests haben keine echte Maus.
+            let _ = if cfg!(feature = "dry") { ClientToScreen(self.hwnd, &mut p).ok() } else { GetCursorPos(&mut p) };
+        }
+        p
+    }
+
+    fn drag_to(&mut self, x: i32, y: i32) -> Result<()> {
+        let p = self.pointer(x, y);
+        let Some(d) = self.drag.as_ref().filter(|d| !d.still) else { return Ok(()) };
+        let a = self.work_area();
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut r)? };
+        let fit = |v: f32, range: std::ops::RangeInclusive<u32>, px: i32| {
+            let most = (px as f32 / self.scale).floor().min(*range.end() as f32);
+            v.round().min(most).max(*range.start() as f32)
+        };
+        let (side, low) = d.edge;
+        let (mut w, mut h) = (self.w, self.h);
+        if side != 0.0 {
+            // Das Fenster bleibt mittig, also waechst es auf beiden Seiten.
+            w = fit(d.size.0 + 2.0 * side * (p.x - d.from.x) as f32 / self.scale, WIDE, a.right - a.left - self.px(16.0));
+            self.size.0 = w as u32;
+        }
+        if low {
+            h = fit(d.size.1 + (p.y - d.from.y) as f32 / self.scale, HIGH, a.bottom - r.top);
+            self.size.1 = h as u32;
+        }
+        if (w, h) == (self.w, self.h) {
+            return Ok(());
+        }
+        (self.w, self.h) = (w, h);
+        let x = if side != 0.0 { a.left + (a.right - a.left - self.px(w)) / 2 } else { r.left };
+        self.resized((x, r.top))
+    }
+
+    /// Zeigt am Rand den passenden Mauszeiger. `false` = der gewoehnliche
+    pub fn cursor(&self) -> bool {
+        let mut p = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+            let _ = ScreenToClient(self.hwnd, &mut p);
+            let Some((side, low)) = self.edge_at(p.x, p.y) else { return false };
+            let id = match (low, side) {
+                (false, _) => IDC_SIZEWE,
+                (true, 0.0) => IDC_SIZENS,
+                (true, s) if s > 0.0 => IDC_SIZENWSE,
+                _ => IDC_SIZENESW,
+            };
+            if let Ok(c) = LoadCursorW(None, id) {
+                SetCursor(Some(c));
+            }
+        }
+        true
     }
 
     fn px(&self, v: f32) -> i32 {
@@ -486,7 +644,7 @@ impl Launcher {
             unsafe { c.dc.Clear(Some(&t.back(glass))) };
             Ok(())
         })?;
-        let (w, h) = (self.px(W), self.px(H));
+        let (w, h) = (self.px(self.w), self.px(self.h));
         unsafe {
             self.back.visual.SetTransform2(&Matrix3x2 {
                 m11: w as f32 / 8.0,
@@ -497,11 +655,11 @@ impl Launcher {
                 m32: 0.0,
             })?;
             self.mark.visual.SetOffsetX2(PAD * s)?;
-            self.list.SetClip2(&rect(0.0, self.px(SEARCH) as f32, w as f32, self.px(H - FOOT) as f32))?;
+            self.list.SetClip2(&rect(0.0, self.px(SEARCH) as f32, w as f32, self.px(self.h - FOOT) as f32))?;
         }
-        let (mw, mh) = (self.px(W - 2.0 * PAD), self.px(ROW));
+        let (mw, mh) = (self.px(self.w - 2.0 * PAD), self.px(ROW));
         self.mark.draw(&self.gfx, mw as u32, mh as u32, s, |c| {
-            c.fill(rect(0.0, 0.0, W - 2.0 * PAD, ROW), 8.0, t.select());
+            c.fill(rect(0.0, 0.0, self.w - 2.0 * PAD, ROW), 8.0, t.select());
             c.fill(rect(0.0, 12.0, 3.0, ROW - 12.0), 1.5, t.accent);
             Ok(())
         })
@@ -509,7 +667,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.langs || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.sizes || self.langs || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -527,13 +685,13 @@ impl Launcher {
     /// Klappt das Fenster passend zum Suchtext auf oder zu.
     fn fit_height(&mut self) -> Result<()> {
         let secs = if self.visible { self.secs(MOVE_S) } else { 0.0 };
-        self.height.go(if self.full() { H } else { SEARCH }, secs);
+        self.height.go(if self.full() { self.h } else { SEARCH }, secs);
         self.moving |= self.height.active();
         if self.visible { self.apply_height() } else { Ok(()) }
     }
 
     fn apply_height(&self) -> Result<()> {
-        let (w, h) = (self.px(W), self.px(self.height.get()));
+        let (w, h) = (self.px(self.w), self.px(self.height.get()));
         unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
     }
 
@@ -568,7 +726,7 @@ impl Launcher {
             return Vec::new();
         }
         let n = self.items.iter().take_while(|i| i.pinned).count();
-        let left = W - 12.0 - 40.0 * n as f32;
+        let left = self.w - 12.0 - 40.0 * n as f32;
         (0..n).map(|i| (i, left + 40.0 * i as f32)).map(|(i, x)| (i, rect(x, 11.0, x + 38.0, 49.0))).collect()
     }
 
@@ -760,20 +918,20 @@ impl Launcher {
     }
 
     /// Bildlaufleiste fuer eine Liste dieser Hoehe
-    fn bar(total: f32) -> Option<Bar> {
-        Bar::new(SEARCH + 2.0, LIST_H - 4.0, LIST_H, total)
+    fn bar(&self, total: f32) -> Option<Bar> {
+        Bar::new(SEARCH + 2.0, self.list_h() - 4.0, self.list_h(), total)
     }
 
     /// Steht die Maus auf der Bildlaufleiste?
     fn bar_at(&self, x: i32, y: i32) -> Option<Bar> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        let near = self.full() && self.panel.is_none() && (W - 14.0..W).contains(&x) && (SEARCH..H - FOOT).contains(&y);
-        if near { Self::bar(self.rows().1) } else { None }
+        let near = self.full() && self.panel.is_none() && (self.w - 14.0..self.w).contains(&x) && (SEARCH..self.h - FOOT).contains(&y);
+        if near { self.bar(self.rows().1) } else { None }
     }
 
     /// Die Liste folgt direkt der Maus.
     fn pull(&mut self, y: i32) -> Result<()> {
-        let Some((g, b)) = self.grab.zip(Self::bar(self.rows().1)) else { return Ok(()) };
+        let Some((g, b)) = self.grab.zip(self.bar(self.rows().1)) else { return Ok(()) };
         self.scroll = Anim::new(b.pull(g, y as f32 / self.scale));
         self.keep_seen();
         self.place_mark(false)?;
@@ -783,7 +941,7 @@ impl Launcher {
     /// Ist der ausgewaehlte Eintrag aus dem Bild gerutscht, gilt der naechste sichtbare.
     fn keep_seen(&mut self) {
         let (rows, to) = (self.rows().0, self.scroll.target());
-        let seen = |i: &usize| rows[*i].0 >= to && rows[*i].0 + ROW <= to + LIST_H;
+        let seen = |i: &usize| rows[*i].0 >= to && rows[*i].0 + ROW <= to + self.list_h();
         if self.sel < rows.len() && !seen(&self.sel) {
             let up = rows[self.sel].0 > to;
             let mut v = (0..rows.len()).filter(seen);
@@ -795,7 +953,7 @@ impl Launcher {
 
     /// Laesst die Bildlaufleiste los. `false` = sie war gar nicht angefasst.
     fn let_go(&mut self) -> bool {
-        let held = self.grab.take().is_some();
+        let held = self.grab.take().is_some() | self.drag.take().is_some();
         if held {
             unsafe {
                 let _ = ReleaseCapture();
@@ -806,15 +964,16 @@ impl Launcher {
 
     /// Ein anderes Fenster hat die Maus uebernommen.
     pub fn lost_mouse(&mut self) -> Result<()> {
+        self.drag = None;
         if self.grab.take().is_some() { self.paint() } else { Ok(()) }
     }
 
     fn scroll_to(&mut self, to: f32, secs: f32) {
-        let max = (self.rows().1 - LIST_H).max(0.0);
+        let max = (self.rows().1 - self.list_h()).max(0.0);
         let (to, now) = (to.clamp(0.0, max), self.scroll.get());
         // Sehr weite Wege (vom Ende zum Anfang) nur auf dem letzten Stueck zeigen.
-        if (to - now).abs() > LIST_H * 1.5 && secs > 0.0 {
-            let near = to + LIST_H * (now - to).signum();
+        if (to - now).abs() > self.list_h() * 1.5 && secs > 0.0 {
+            let near = to + self.list_h() * (now - to).signum();
             self.mark_y = Anim::new(self.mark_y.get() + near - now);
             self.scroll.restart(near, to, secs);
         } else {
@@ -831,7 +990,7 @@ impl Launcher {
         let (y, head) = rows[i];
         // Oben und unten bleibt je ein Nachbar sichtbar, so sieht man, wie es weitergeht.
         let top = if head { y - HEAD - 4.0 } else { y - ROW };
-        let to = self.scroll.target().min(top).max(y + 2.0 * ROW - LIST_H);
+        let to = self.scroll.target().min(top).max(y + 2.0 * ROW - self.list_h());
         let secs = if animate { self.secs(MOVE_S) } else { 0.0 };
         self.scroll_to(to, secs);
         self.place_mark(animate)?;
@@ -850,7 +1009,7 @@ impl Launcher {
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
-            Some(Action::Glass(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
+            Some(Action::Glass(Some(_)) | Action::Size(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
             Some(Action::Plan(Plan::Wall(_))) => tr("Bild auswählen"),
             Some(Action::Plan(Plan::Here)) => tr("Standort ermitteln"),
             Some(Action::Sure(_)) => tr("Auswählen"),
@@ -919,7 +1078,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
@@ -981,24 +1140,30 @@ impl Launcher {
         self.gfx.commit()
     }
 
+    /// So viele Aktionen passen in das Fenster.
+    fn shown(&self) -> usize {
+        (((self.h - FOOT - 12.0 - 2.0 * P_PAD) / P_ROW) as usize).min(P_SHOWN)
+    }
+
     fn panel_top(&self) -> f32 {
-        let n = self.panel.as_ref().map_or(0, |p| p.entries.len().min(P_SHOWN));
-        H - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32
+        let n = self.panel.as_ref().map_or(0, |p| p.entries.len().min(self.shown()));
+        self.h - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32
     }
 
     /// Zeile der offenen Liste an dieser Stelle des Fensters
     fn panel_at(&self, x: i32, y: i32) -> Option<usize> {
         let p = self.panel.as_ref()?;
-        let (x, y) = (x as f32 / self.scale - (W - 8.0 - P_W), y as f32 / self.scale - self.panel_top() - P_PAD);
+        let (x, y) = (x as f32 / self.scale - (self.w - 8.0 - P_W), y as f32 / self.scale - self.panel_top() - P_PAD);
         let i = (y / P_ROW).floor();
-        ((0.0..P_W).contains(&x) && (0.0..P_SHOWN as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
+        ((0.0..P_W).contains(&x) && (0.0..self.shown() as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
     }
 
     fn paint_panel(&mut self) -> Result<()> {
+        let shown = self.shown();
         let Some(p) = &self.panel else { return Ok(()) };
         let (g, f, t, s) = (&self.gfx, &self.fonts, self.theme, self.scale);
-        let h = 2.0 * P_PAD + P_ROW * p.entries.len().min(P_SHOWN) as f32;
-        let bar = Bar::new(P_PAD, h - 2.0 * P_PAD, P_SHOWN as f32, p.entries.len() as f32);
+        let h = 2.0 * P_PAD + P_ROW * p.entries.len().min(shown) as f32;
+        let bar = Bar::new(P_PAD, h - 2.0 * P_PAD, shown as f32, p.entries.len() as f32);
         let (pw, ph) = ((P_W * s).round() as u32, (h * s).round() as u32);
         self.over.draw(g, pw, ph, s, |c| {
             c.fill(rect(0.0, 0.0, P_W, h), 8.0, t.panel());
@@ -1007,7 +1172,7 @@ impl Launcher {
                 let y = b.y(p.first as f32);
                 c.fill(rect(P_W - 4.5, y, P_W - 1.5, y + b.len), 1.5, t.text3());
             }
-            for (i, e) in p.entries.iter().enumerate().skip(p.first).take(P_SHOWN) {
+            for (i, e) in p.entries.iter().enumerate().skip(p.first).take(shown) {
                 let y = P_PAD + P_ROW * (i - p.first) as f32;
                 if i == p.sel {
                     c.fill(rect(P_PAD, y, P_W - P_PAD, y + P_ROW), 5.0, t.select());
@@ -1023,17 +1188,18 @@ impl Launcher {
             Ok(())
         })?;
         unsafe {
-            self.over.visual.SetOffsetX2(((W - 8.0 - P_W) * s).round())?;
+            self.over.visual.SetOffsetX2(((self.w - 8.0 - P_W) * s).round())?;
             self.over.visual.SetOffsetY2((self.panel_top() * s).round())?;
         }
         self.gfx.commit()
     }
 
     fn panel_select(&mut self, i: usize) -> Result<()> {
+        let shown = self.shown();
         match &mut self.panel {
             Some(p) if p.sel != i => {
                 p.sel = i;
-                p.first = p.first.min(i).max((i + 1).saturating_sub(P_SHOWN));
+                p.first = p.first.min(i).max((i + 1).saturating_sub(shown));
             }
             _ => return Ok(()),
         }
@@ -1053,15 +1219,17 @@ impl Launcher {
     }
 
     pub fn paint(&mut self) -> Result<()> {
-        let (w, h) = (self.px(W) as u32, self.px(H) as u32);
+        let (fw, fh) = (self.w, self.h);
+        let (w, h) = (self.px(fw) as u32, self.px(fh) as u32);
         let (rows, total) = self.rows();
+        let bar = self.bar(total);
         let (g, f, t) = (&self.gfx, &self.fonts, self.theme);
         let query = &self.edit;
 
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
-        let field = rect(52.0, 0.0, favs.first().map_or(W - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
+        let field = rect(52.0, 0.0, favs.first().map_or(fw - 20.0, |f| f.1.left - 8.0), SEARCH);
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1096,10 +1264,10 @@ impl Launcher {
         // Neben der Vorschau bleibt der Liste weniger Platz.
         let picture = self.picture();
         let view = picture.and_then(|p| self.views.iter().find(|v| v.0 == p));
-        let right = if picture.is_some() { W - VIEW_W - 24.0 } else { W };
+        let right = if picture.is_some() { fw - VIEW_W - 24.0 } else { fw };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.langs { "\u{F2B7}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1128,17 +1296,17 @@ impl Launcher {
                 }
             }
             if full {
-                c.fill(rect(0.0, SEARCH - 1.0, W, SEARCH), 0.0, t.line());
+                c.fill(rect(0.0, SEARCH - 1.0, fw, SEARCH), 0.0, t.line());
             }
 
-            c.clip(rect(0.0, SEARCH, W, H - FOOT), || {
+            c.clip(rect(0.0, SEARCH, fw, fh - FOOT), || {
                 for (i, (it, (y, head))) in items.iter().zip(&rows).enumerate() {
                     let y = SEARCH + y - scroll;
-                    if y > H - FOOT + HEAD || y + ROW < SEARCH {
+                    if y > fh - FOOT + HEAD || y + ROW < SEARCH {
                         continue;
                     }
                     if *head {
-                        c.text(it.section, &f.head, rect(20.0, y - HEAD, W - 20.0, y), t.text2());
+                        c.text(it.section, &f.head, rect(20.0, y - HEAD, fw - 20.0, y), t.text2());
                     }
                     let y = y + shift(i);
                     if !draw_item(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
@@ -1162,9 +1330,11 @@ impl Launcher {
                     }
                 }
                 if let Some((_, Some(b), w, h)) = view {
-                    let (w, h) = (*w as f32 / px, *h as f32 / px);
+                    // In einem niedrigen Fenster passt das Bild sonst nicht.
+                    let k = ((fh - SEARCH - FOOT - 36.0) / (*h as f32 / px)).min(1.0);
+                    let (w, h) = (*w as f32 / px * k, *h as f32 / px * k);
                     let snap = |v: f32| (v * px).round() / px;
-                    let (x, y) = (snap(W - 18.0 - w), snap(SEARCH + 18.0));
+                    let (x, y) = (snap(fw - 18.0 - w), snap(SEARCH + 18.0));
                     let card = rect(x - 6.0, y - 6.0, x + w + 6.0, y + h + 6.0);
                     c.fill(card, 8.0, t.panel());
                     c.stroke(card, 8.0, 1.0, t.line());
@@ -1174,35 +1344,35 @@ impl Launcher {
                     }
                 }
                 if items.is_empty() {
-                    c.text(empty, &f.body, rect(20.0, SEARCH, W - 20.0, SEARCH + 56.0), t.text2());
+                    c.text(empty, &f.body, rect(20.0, SEARCH, fw - 20.0, SEARCH + 56.0), t.text2());
                 }
-                if let Some(b) = Self::bar(total) {
+                if let Some(b) = &bar {
                     let y = b.y(scroll);
                     let (wide, ink) = if on_bar { (7.0, t.text2()) } else { (3.0, t.text3()) };
-                    c.fill(rect(W - 2.0 - wide, y, W - 2.0, y + b.len), wide / 2.0, ink);
+                    c.fill(rect(fw - 2.0 - wide, y, fw - 2.0, y + b.len), wide / 2.0, ink);
                 }
             });
 
-            let fy = H - FOOT;
-            c.fill(rect(0.0, fy, W, fy + 1.0), 0.0, t.line());
-            let mut x = W - 14.0;
+            let fy = fh - FOOT;
+            c.fill(rect(0.0, fy, fw, fy + 1.0), 0.0, t.line());
+            let mut x = fw - 14.0;
             let keys: &[(&str, &str)] = &[(tr("Aktionen"), tr("Strg+K")), (run, "↵")];
             for &(label, key) in keys {
                 if label == run && items.is_empty() {
                     continue;
                 }
                 let kw = g.width(key, &f.small) + 14.0;
-                let k = rect(x - kw, fy + 10.0, x, H - 9.0);
+                let k = rect(x - kw, fy + 10.0, x, fh - 9.0);
                 c.fill(k, 5.0, t.key());
                 c.text(key, &f.small, rect(k.left + 7.0, k.top, k.right, k.bottom), t.text2());
                 let lw = g.width(label, &f.small);
-                c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, H), t.text2());
+                c.text(label, &f.small, rect(k.left - 7.0 - lw, fy, k.left, fh), t.text2());
                 x = k.left - 7.0 - lw - 18.0;
                 if key == tr("Strg+K") {
-                    more.set(rect(x + 10.0, fy, W, H));
+                    more.set(rect(x + 10.0, fy, fw, fh));
                 }
             }
-            c.text(left, &f.small, rect(18.0, fy, x, H), t.text2());
+            c.text(left, &f.small, rect(18.0, fy, x, fh), t.text2());
             Ok(())
         })?;
         self.more = more.get();
@@ -1222,11 +1392,18 @@ impl Launcher {
             let (mut dx, mut dy) = (96, 96);
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             let scale = dx as f32 / 96.0;
-            if scale != self.scale {
+            let other = scale != self.scale;
+            if other {
                 self.scale = scale;
                 self.icons.borrow_mut().clear();
                 self.views.clear();
+            }
+            let fit = self.fitting(mi.rcWork);
+            if other || fit != (self.w, self.h) {
+                (self.w, self.h) = fit;
                 self.paint_static()?;
+                // Der Rest der Liste und die Auswahl richten sich nach der neuen Hoehe.
+                self.select(self.sel, false)?;
             }
             self.caret_on = true;
             self.place_mark(false)?;
@@ -1242,13 +1419,11 @@ impl Launcher {
             self.gfx.commit()?;
             self.browse = false;
             self.fav = None;
-            self.height = Anim::new(if self.full() { H } else { SEARCH });
+            self.height = Anim::new(if self.full() { self.h } else { SEARCH });
             self.shown_h = self.height.get();
             // Die Oberkante liegt in beiden Modi gleich, aufgeklappt wird nach unten.
-            let (w, h, wa) = (self.px(W), self.px(H), mi.rcWork);
-            let x = wa.left + (wa.right - wa.left - w) / 2;
-            let y = wa.top + ((wa.bottom - wa.top - h) as f32 * 0.36) as i32;
-            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, self.px(self.shown_h), SWP_NOACTIVATE)?;
+            let (x, y) = self.place(mi.rcWork);
+            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, self.px(self.w), self.px(self.shown_h), SWP_NOACTIVATE)?;
             crate::window::show_own(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             let blink = GetCaretBlinkTime();
@@ -1418,7 +1593,7 @@ impl Launcher {
 
     fn hit(&self, y: i32) -> Option<usize> {
         let y = y as f32 / self.scale;
-        if !(SEARCH..H - FOOT).contains(&y) {
+        if !(SEARCH..self.h - FOOT).contains(&y) {
             return None;
         }
         let y = y - SEARCH + self.scroll.get();
@@ -1439,6 +1614,9 @@ impl Launcher {
     pub fn mouse_move(&mut self, x: i32, y: i32) -> Result<()> {
         if self.grab.is_some() {
             return self.pull(y);
+        }
+        if self.drag.is_some() {
+            return self.drag_to(x, y);
         }
         // Nur echte Bewegungen zaehlen, sonst wuerde ein ruhender Zeiger beim Oeffnen auswaehlen.
         let mut p = POINT::default();
@@ -1483,6 +1661,14 @@ impl Launcher {
 
     /// Klick ins Suchfeld: setzt den Textcursor, ein Doppelklick markiert alles.
     pub fn press(&mut self, x: i32, y: i32, double: bool) -> Result<()> {
+        if let Some(edge) = self.edge_at(x, y) {
+            self.drag = Some(Drag { edge, from: self.pointer(x, y), size: (self.w, self.h), still: double });
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            // Ein Doppelklick auf den Rand stellt die uebliche Groesse wieder her.
+            return if double { self.set_size(SIZE) } else { Ok(()) };
+        }
         if let Some(b) = self.bar_at(x, y) {
             self.grab = Some(b.grab(self.scroll.get(), y as f32 / self.scale));
             unsafe {
@@ -1529,8 +1715,9 @@ impl Launcher {
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {
+        let shown = self.shown();
         if let Some(p) = &mut self.panel {
-            let max = p.entries.len().saturating_sub(P_SHOWN);
+            let max = p.entries.len().saturating_sub(shown);
             let to = if delta > 0 { p.first.saturating_sub(1) } else { (p.first + 1).min(max) };
             if to == p.first {
                 return Ok(());
@@ -1549,7 +1736,7 @@ impl Launcher {
             let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, p, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         }
         // Weite pro Raste wie in Windows eingestellt; "ganze Seite" ist auf die Liste begrenzt.
-        let notch = (lines as f32 * ROW * 0.8).min(LIST_H - ROW);
+        let notch = (lines as f32 * ROW * 0.8).min(self.list_h() - ROW);
         // Touchpads liefern viele kleine Schritte, die sollen direkt am Finger bleiben.
         let secs = self.secs(if delta.unsigned_abs() >= 120 { SCROLL_S } else { 0.06 });
         self.scroll_to(self.scroll.target() - delta as f32 / 120.0 * notch, secs);
@@ -1562,7 +1749,7 @@ impl Launcher {
             let _ = ScreenToClient(self.hwnd, &mut p);
         }
         let (x, y) = (p.x as f32 / self.scale, p.y as f32 / self.scale - SEARCH);
-        let under = ((0.0..W).contains(&x) && (0.0..LIST_H).contains(&y))
+        let under = ((0.0..self.w).contains(&x) && (0.0..self.list_h()).contains(&y))
             .then(|| rows.iter().position(|(r, _)| (*r..*r + ROW).contains(&(y + to))))
             .flatten();
         if let Some(i) = under {

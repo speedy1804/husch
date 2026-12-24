@@ -65,6 +65,8 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Compact mode: starts as just the search box, optionally with pinned entries as icons
 - Search window transparency from 0 to 100 %, as the command "Transparency" (with a live preview as you move through the
   steps) or as a slider in the settings
+- Resizable search window: drag its left, right or bottom edge, use the "Window size" command or type a size in the settings.
+  Double-click the edge or run "Reset window size" to get the default back
 - Interface in English or German: follows the language of Windows, or pick one in the settings under "General" or with the
   "Language" command. The search understands both languages either way, and numbers follow the chosen one (1,234.5 or 1.234,5)
 - Open Windows settings pages directly, such as "Bluetooth", "Display" or "Default apps"

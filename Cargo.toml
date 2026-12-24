@@ -1,6 +1,6 @@
 [package]
 name = "husch"
-version = "1.18.0"
+version = "1.19.0"
 edition = "2024"
 description = "Schlanker, nativer Launcher fuer Windows 11"
 publish = false
