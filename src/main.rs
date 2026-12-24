@@ -22,6 +22,7 @@ mod names;
 mod pages;
 mod pictures;
 mod pins;
+mod quotes;
 mod running;
 mod schedule;
 mod search;
@@ -184,7 +185,7 @@ fn file_key(path: &str, dir: bool) -> String {
 }
 
 /// Stellt Ergebnisse von Rechner und Umrechner zu den Suchtreffern.
-fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
+fn answers(q: &str, mut found: Vec<Item>, quotes: bool) -> Vec<Item> {
     let item = |section, kind, glyph, title: String, copy: String| Item {
         section,
         title: title.into(),
@@ -199,7 +200,13 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
         Some(Ok((text, copy))) => found.insert(0, sum(format!("= {text}"), copy)),
         Some(Err(m)) => found.insert(0, sum(m.into(), String::new())),
         None => {
-            let Some((hits, asked)) = units::convert(q) else { return found };
+            let Some((hits, asked)) = units::convert(q) else {
+                if let Some(f) = quotes::find(q).filter(|_| quotes) {
+                    let at = if f.sure { 0 } else { found.len() };
+                    found.insert(at, simple(tr("Kurse"), &f.text, tr("Aktueller Kurs im Browser"), '\u{E774}', Action::Quote(f.text.as_str().into())));
+                }
+                return found;
+            };
             let row = |h: &units::Hit| {
                 let title = format!("{} {}", h.value.format(10, true), h.unit);
                 item(tr("Umrechner"), tr("Umrechnung"), '\u{E8AB}', title, h.value.format(10, false))
@@ -303,7 +310,7 @@ impl App {
         if let Some(rest) = self.cfg.kill_search(&q) {
             return self.enter_kill(rest);
         }
-        let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q)) };
+        let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q), self.cfg.quotes) };
         self.ui.set_items(items, keep)?;
         self.load_icons();
         Ok(())
@@ -1453,7 +1460,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) => return None,
         })
     }
 
@@ -2109,6 +2116,10 @@ impl App {
                 }
                 if let Action::Lang(l) = a {
                     return self.change(|c| c.lang = l);
+                }
+                if let Action::Quote(text) = &a {
+                    apps::show_quote(text);
+                    return self.ui.hide(false);
                 }
                 if let Action::Kill(..) = a {
                     return self.kill();

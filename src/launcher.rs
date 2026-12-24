@@ -87,6 +87,8 @@ pub enum Action {
     Acts(Acts),
     /// Laufendes Programm beenden: Kennung und Schluessel fuer das Symbol
     Kill(Rc<str>, Rc<str>),
+    /// Frage nach einem Kurs, fuer den Browser
+    Quote(Rc<str>),
 }
 
 /// Zeilen unter den Aktionen der Programme
@@ -1016,6 +1018,7 @@ impl Launcher {
             Some(Action::Names(Names::Drop)) => tr("Entfernen"),
             Some(Action::App(_) | Action::Cmd(_) | Action::Act(..)) if self.names => tr("Kürzel eingeben"),
             Some(Action::Kill(..)) => tr("Beenden"),
+            Some(Action::Quote(_)) => tr("Im Browser öffnen"),
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
@@ -1088,7 +1091,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);

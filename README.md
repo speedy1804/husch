@@ -93,7 +93,9 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.
   Also answers `20% of 100`, `20 of 80 in %`, `20 is 25% of` and `from 80 to 100` (the change in percent).
   The settings page "Calculator" shows clickable examples and a field to try them out
-- Unit converter, such as `10 cm to inches` or `20 °C in F` (no currencies, that would require internet access)
+- Unit converter, such as `10 cm to inches` or `20 °C in F`
+- Currencies, crypto and stocks: `50 USD in EUR`, `0.5 BTC` or `stock apple` open the current rate on Google in your browser,
+  only when you press Enter. Husch itself never fetches rates. Can be turned off on the settings page "Calculator"
 - File search with `'` and Space (shortcut configurable): finds files and folders on all fixed drives in milliseconds
   and can stay open for up to 2 minutes after closing. The index refreshes itself daily, or
   immediately with "Rebuild file index"

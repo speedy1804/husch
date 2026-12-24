@@ -164,6 +164,10 @@ pub fn worker(args: &[String]) {
             let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, format!("{HOME}{sub}")));
         }
         [c, sub] if c == "page" => open(&HSTRING::from(format!("{HOME}{sub}")), None),
+        [c, hl, text] if c == "quote" && cfg!(feature = "dry") => {
+            let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, crate::quotes::url(hl, text)));
+        }
+        [c, hl, text] if c == "quote" => open(&HSTRING::from(crate::quotes::url(hl, text)), None),
         [c, name] if c == "system" && !crate::system::Sys::parse(name).is_some_and(|s| s.run().is_ok()) => {
             std::process::exit(1);
         }
@@ -569,6 +573,11 @@ pub fn show_latest() {
 
 pub fn show_home() {
     hand_over(&["page", ""]);
+}
+
+/// Zeigt den Kurs zu dieser Frage im Browser.
+pub fn show_quote(text: &str) {
+    hand_over(&["quote", if crate::lang::en() { "en" } else { "de" }, text]);
 }
 
 /// Oeffnet eine Seite der Windows-Einstellungen.

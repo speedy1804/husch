@@ -165,11 +165,13 @@ enum Ctl {
     Try,
     /// Beispiel, das ein Klick ins Feld uebernimmt
     Sample(u8),
+    /// Fragen nach Kursen im Browser oeffnen
+    Quotes,
     Lang,
 }
 
 impl Ctl {
-    const COUNT: usize = 131 + HITS;
+    const COUNT: usize = 132 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -198,7 +200,8 @@ impl Ctl {
             Ctl::High => 102,
             Ctl::ResetSize => 103,
             Ctl::KillKey => 104,
-            Ctl::Hit(n) => 131 + n as usize,
+            Ctl::Quotes => 131,
+            Ctl::Hit(n) => 132 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -257,7 +260,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 30] = [
+const SPOTS: [Spot; 31] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
@@ -274,6 +277,7 @@ const SPOTS: [Spot; 30] = [
     spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
     spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
     spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent einheiten umrechnen beispiele hilfe calculator percent units convert examples help"),
+    spot(Tab::Calc, Ctl::Quotes, "Kurse im Browser", "währung währungen aktien krypto bitcoin dollar euro wechselkurs google currency stocks crypto exchange rate"),
     spot(Tab::Design, Ctl::Auto, "Automatischer Wechsel", "dunkel hell dark light auto uhrzeit sonne sonnenaufgang sonnenuntergang zeitplan theme sunrise sunset schedule times"),
     spot(Tab::Design, Ctl::Here, "Standort holen", "breitengrad längengrad koordinaten ort location latitude longitude"),
     spot(Tab::Design, Ctl::Wall(false), "Hintergrundbild hell", "wallpaper bild light picture background"),
@@ -297,8 +301,8 @@ const SAMPLES: [(&str, [&str; 4], [&str; 4]); 6] = [
     ("Prozent", ["20% von 150", "80 + 19%", "100 - 15%", "119 / 119%"], ["20% of 150", "80 + 19%", "100 - 15%", "119 / 119%"]),
     ("Prozent andersherum", ["20 von 80 in %", "20 ist 25% von", "von 80 auf 100", "wie viel % sind 5 von 40"], ["20 of 80 in %", "20 is 25% of", "from 80 to 100", "what % is 5 of 40"]),
     ("Für Profis", ["17 mod 5", "17 // 5", "2 * pi", "0xff"], ["17 mod 5", "17 // 5", "2 * pi", "0xff"]),
-    ("Länge, Gewicht, Temperatur", ["10 cm in Zoll", "5 Meilen in km", "3 kg in Pfund", "20 °C in °F"], ["10 cm in inches", "5 miles in km", "3 kg in pounds", "20 °C in °F"]),
-    ("Zeit, Tempo, Daten, Leistung", ["2 Stunden in Minuten", "100 km/h in mph", "1 GB in MiB", "150 PS in kW"], ["2 hours in minutes", "100 km/h in mph", "1 GB in MiB", "150 hp in kW"]),
+    ("Einheiten", ["10 cm in Zoll", "3 kg in Pfund", "20 °C in °F", "100 km/h in mph"], ["10 cm in inches", "3 kg in pounds", "20 °C in °F", "100 km/h in mph"]),
+    ("Kurse im Browser", ["50 USD in EUR", "0,5 BTC", "Bitcoin Kurs", "Aktie Apple"], ["50 EUR in USD", "0.5 BTC", "Bitcoin price", "Stock Apple"]),
 ];
 /// Oberste Karte mit Beispielen, Abstand und Hoehe der Karten und einer Zeile
 const S_TOP: f32 = TOP + STEP;
@@ -309,6 +313,9 @@ fn sample(n: usize) -> &'static str {
     let g = &SAMPLES[n / 4];
     if lang::en() { g.2[n % 4] } else { g.1[n % 4] }
 }
+
+/// Ab diesem Beispiel sind es Fragen fuer den Browser, sie stehen in der letzten Karte.
+const S_WEB: usize = (SAMPLES.len() - 1) * 4;
 
 /// Karte der n-ten Gruppe, zwei nebeneinander
 fn sample_card(n: usize) -> D2D_RECT_F {
@@ -472,6 +479,7 @@ pub struct Settings {
     a_now: Anim,
     a_clips: Anim,
     a_games: Anim,
+    a_quotes: Anim,
     a_acts: [Anim; GROUPS.len()],
     a_seg: Anim,
     a_lang: Anim,
@@ -613,6 +621,7 @@ impl Settings {
                     a_fav: Anim::new(cfg.favorites as i32 as f32),
                     a_clips: Anim::new(cfg.clips as i32 as f32),
                     a_games: Anim::new(cfg.games as i32 as f32),
+                    a_quotes: Anim::new(cfg.quotes as i32 as f32),
                     a_acts: cfg.acts.map(|on| Anim::new(on as i32 as f32)),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
@@ -1093,6 +1102,12 @@ impl Settings {
         }
     }
 
+    /// Frage nach einem Kurs im Feld zum Ausprobieren
+    fn quote(&self) -> Option<crate::quotes::Quote> {
+        let q = self.sum.string();
+        crate::quotes::find(&q).filter(|_| self.cfg.quotes && crate::units::answer(&q).is_none())
+    }
+
     fn end_search(&mut self) {
         let was = self.searching();
         self.find.set("");
@@ -1191,6 +1206,8 @@ impl Settings {
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0)), wide(Ctl::Reindex, row(2.0), 208.0, 0.0)],
             Tab::Calc => {
                 let mut v = vec![(Ctl::Try, rect(M + 14.0, TOP + 12.0, M + 334.0, TOP + 44.0))];
+                let web = sample_card(S_WEB / 4);
+                v.push((Ctl::Quotes, rect(web.right - 54.0, web.top + 8.0, web.right - 14.0, web.top + 28.0)));
                 for n in 0..SAMPLES.len() * 4 {
                     let c = sample_card(n / 4);
                     let y = c.top + 32.0 + S_ROW * (n % 4) as f32;
@@ -1229,7 +1246,7 @@ impl Settings {
             Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
             Tab::Names => return tr("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.").into(),
             Tab::Files => return tr("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.").into(),
-            Tab::Calc => return tr("Das alles geht direkt im Suchfenster, dort kopiert Enter das Ergebnis. Währungen gibt es nicht.").into(),
+            Tab::Calc => return tr("Das alles geht direkt im Suchfenster, dort kopiert Enter das Ergebnis. Kurse öffnet erst Enter, im Browser bei Google.").into(),
             Tab::Games => {
                 return match self.recording {
                     Some(_) => tr("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab."),
@@ -1270,7 +1287,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_seg, self.a_lang, self.a_expand, self.a_swap, self.a_tab, self.a_page];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_quotes, self.a_seg, self.a_lang, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_acts).chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -1302,7 +1319,8 @@ impl Settings {
         let (switch, seg, lang_seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_lang.get(), self.a_swap.get(), self.hover_seg);
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.map(|s| s.0);
-        let games = self.a_games.get();
+        let web = self.quote().is_some();
+        let (games, quotes) = (self.a_games.get(), self.a_quotes.get());
         let acts = self.a_acts.map(|a| a.get());
         let marks_note = match self.marks {
             (0, 0) => tr("Noch nichts selbst markiert").to_string(),
@@ -1414,6 +1432,7 @@ impl Settings {
                     let (s, ink) = match crate::units::answer(&q) {
                         Some(Ok((s, _))) => (format!("= {s}"), t.text()),
                         Some(Err(m)) => (m.into(), t.text2()),
+                        None if web => (tr("Enter öffnet den Kurs im Browser").into(), t.text2()),
                         None if q.trim().is_empty() => (tr("Oder unten ein Beispiel anklicken").into(), t.text2()),
                         None => (String::new(), t.text2()),
                     };
@@ -1559,7 +1578,11 @@ impl Settings {
                         let hl = t.select();
                         c.fill(*r, 4.0, D2D1_COLOR_F { a: hl.a * hov[i] * (1.0 - 0.4 * prs[i]), ..hl });
                         let (q, inner) = (sample(*n as usize), rect(r.left + 8.0, r.top, r.right - 8.0, r.bottom));
-                        c.text(q, body, inner, ink);
+                        let web = *n as usize >= S_WEB;
+                        c.text(q, body, inner, if web { mix(t.text3(), ink, quotes) } else { ink });
+                        if web {
+                            c.text("\u{E8A7}", icon, rect(inner.right - 18.0, r.top, inner.right + 2.0, r.bottom), mix(t.text3(), t.accent, quotes));
+                        }
                         if let Some(Ok((s, _))) = crate::units::answer(q) {
                             let left = inner.right - g.width(&s, body) - 1.0;
                             c.text(&s, body, rect(left, r.top, inner.right + 2.0, r.bottom), t.accent);
@@ -1630,13 +1653,14 @@ impl Settings {
                         button(*r, border);
                         c.text(tr("Datei auswählen …"), center, *r, ink);
                     }
-                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Act(_) => {
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Quotes | Ctl::Act(_) => {
                         let own = *k == Ctl::Favorites;
                         let switch = match k {
                             Ctl::Favorites => favorites,
                             Ctl::FileNow => now,
                             Ctl::ClipsOn => clips,
                             Ctl::GamesOn => games,
+                            Ctl::Quotes => quotes,
                             Ctl::Act(n) => acts[*n as usize],
                             _ => switch,
                         };
@@ -1879,6 +1903,7 @@ impl Settings {
         self.a_now.go(self.cfg.file_now as i32 as f32, n);
         self.a_clips.go(self.cfg.clips as i32 as f32, n);
         self.a_games.go(self.cfg.games as i32 as f32, n);
+        self.a_quotes.go(self.cfg.quotes as i32 as f32, n);
         for (a, on) in self.a_acts.iter_mut().zip(self.cfg.acts) {
             a.go(on as i32 as f32, n);
         }
@@ -1959,7 +1984,9 @@ impl Settings {
                 self.move_focus(Some(Ctl::Try))
             }
             Ctl::Try => {
-                if let Some(Ok((_, n))) = crate::units::answer(&self.sum.string()) {
+                if let Some(f) = self.quote() {
+                    crate::apps::show_quote(&f.text);
+                } else if let Some(Ok((_, n))) = crate::units::answer(&self.sum.string()) {
                     crate::edit::copy_text(self.hwnd, &n.encode_utf16().collect::<Vec<_>>());
                     self.message = tr("Ergebnis kopiert.");
                 }
@@ -1990,6 +2017,13 @@ impl Settings {
                 self.cfg.clips ^= true;
                 let n = self.secs(NORMAL);
                 self.a_clips.go(self.cfg.clips as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Quotes => {
+                self.commit();
+                self.cfg.quotes ^= true;
+                let n = self.secs(NORMAL);
+                self.a_quotes.go(self.cfg.quotes as i32 as f32, n);
                 Reply::Changed
             }
             Ctl::GamesOn => {
@@ -2569,7 +2603,7 @@ mod tests {
         for (q, want) in [
             ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
-            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes),
         ] {
             let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");
@@ -2581,7 +2615,8 @@ mod tests {
         for l in [Lang::De, Lang::En] {
             lang::set(l);
             for n in 0..SAMPLES.len() * 4 {
-                assert!(matches!(crate::units::answer(sample(n)), Some(Ok(_))), "{}", sample(n));
+                let (own, web) = (matches!(crate::units::answer(sample(n)), Some(Ok(_))), crate::quotes::find(sample(n)).is_some_and(|f| f.sure));
+                assert_eq!((own, web), (n < S_WEB, n >= S_WEB), "{}", sample(n));
             }
         }
         // Die Karten enden ueber der Zeile ganz unten.
