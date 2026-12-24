@@ -1,8 +1,6 @@
 //! Laufende Programme auflisten und beenden.
 //!
-//! Beendet wird zuerst hoeflich: jedes Fenster bekommt dieselbe Nachricht wie beim Klick auf das X.
-//! Fragt das Programm dann noch etwas ("Speichern?"), bleibt es offen. Nur was sich danach ohne
-//! Fenster im Hintergrund haelt, etwa neben der Uhr, wird wirklich abgebrochen.
+//! Beendet wird wie mit "Task beenden" im Task-Manager: sofort und ohne Rueckfrage des Programms.
 use crate::{apps::{Event, Out}, window::is_shell};
 use std::{
     collections::HashMap,
@@ -36,8 +34,8 @@ pub struct Running {
     /// Oberstes Fenster zuerst
     windows: Vec<isize>,
     pids: Vec<u32>,
-    /// Nur die Fenster schliessen: am Explorer haengt auch die Taskleiste.
-    keep: bool,
+    /// Der Explorer: an ihm haengt die Taskleiste, er startet nach dem Beenden neu.
+    pub shell: bool,
 }
 
 impl Running {
@@ -49,8 +47,8 @@ impl Running {
 /// Warum ein Programm noch laeuft
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stay {
-    /// Es zeigt noch ein Fenster, meist eine Rueckfrage.
-    Open,
+    /// Es ist immer noch da oder kommt gleich wieder.
+    Alive,
     /// Windows erlaubt es nicht, das Programm hat mehr Rechte.
     Denied,
 }
@@ -173,7 +171,7 @@ fn group(procs: &[Proc], front: &[(isize, u32, String)], windir: &str) -> Vec<Ru
         match all.iter_mut().find(|r| r.id == id) {
             Some(r) => r.pids.push(p.pid),
             None => all.push(Running {
-                keep: id == format!("{windir}\\explorer.exe"),
+                shell: id == format!("{windir}\\explorer.exe"),
                 path: p.path.clone(),
                 pids: vec![p.pid],
                 id,
@@ -197,7 +195,6 @@ fn group(procs: &[Proc], front: &[(isize, u32, String)], windir: &str) -> Vec<Ru
         let r = &all[i];
         let boss = all.iter().position(|b| {
             b.id != r.id
-                && !b.keep
                 && (b.windows.is_empty() || r.windows.is_empty())
                 && r.id.starts_with(folder(&b.id))
                 && !r.id.contains("\\steamapps\\")
@@ -218,7 +215,7 @@ fn group(procs: &[Proc], front: &[(isize, u32, String)], windir: &str) -> Vec<Ru
         }
     }
     // Was Windows selbst mitbringt, zaehlt nur mit offenem Fenster.
-    all.retain(|r| !r.windows.is_empty() || !r.id.starts_with(&format!("{windir}\\")));
+    all.retain(|r| r.shell || !r.windows.is_empty() || !r.id.starts_with(&format!("{windir}\\")));
     // Offene in der Reihenfolge, in der sie zuletzt benutzt wurden, dann der Rest
     let place = |r: &Running| r.windows.first().and_then(|w| front.iter().position(|f| f.0 == *w)).unwrap_or(usize::MAX);
     all.sort_by_key(place);
@@ -237,7 +234,7 @@ fn list() -> Vec<Running> {
             match inner {
                 Ok(w) if !w.is_invalid() => pid = pid_of(w),
                 _ => {
-                    lone.push(Running { id: format!("fenster:{}", h.0 as isize), name: title.clone(), title, windows: vec![h.0 as isize], keep: true, ..Default::default() });
+                    lone.push(Running { id: format!("fenster:{}", h.0 as isize), name: title.clone(), title, windows: vec![h.0 as isize], ..Default::default() });
                     continue;
                 }
             }
@@ -294,10 +291,10 @@ pub fn scan(out: Out) {
     thread::spawn(move || send(&out));
 }
 
-/// Beendet ein Programm und meldet danach den neuen Stand. `force` = ohne Rueckfrage des Programms
-pub fn end(out: Out, id: String, force: bool) {
+/// Beendet ein Programm und meldet danach den neuen Stand.
+pub fn end(out: Out, id: String) {
     thread::spawn(move || {
-        out.send(Event::Ended(stop(&id, force)));
+        out.send(Event::Ended(stop(&id)));
         send(&out);
     });
 }
@@ -320,23 +317,44 @@ fn wait(most: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-fn stop(id: &str, force: bool) -> std::result::Result<(), Stay> {
+/// `Ok(true)` = es war der Explorer, er laeuft schon wieder.
+fn stop(id: &str) -> std::result::Result<bool, Stay> {
     // Tests beenden nur ihre eigenen Probeprogramme.
     if cfg!(feature = "dry") && !id.contains("\\husch-probe") {
         return Err(Stay::Denied);
     }
-    let Some(r) = find(id) else { return Ok(()) };
-    let parts = r.pids.clone();
-    let end = finish(id, force, r)?;
-    // Hilfsprogramme, die ihr Hauptprogramm ueberleben, sind auch nicht mehr noetig.
-    let base = folder(id);
-    let left = || processes().into_iter().filter(|p| parts.contains(&p.pid) && key(&p.path).starts_with(base)).collect::<Vec<_>>();
-    if end && !wait(Duration::from_secs(1), || left().is_empty()) {
-        for p in left() {
-            let _ = terminate(p.pid);
+    // Manche Programme starten sich oder ihre Helfer sofort neu, deshalb mehrere Anlaeufe.
+    for _ in 0..3 {
+        let Some(r) = find(id) else { return Ok(false) };
+        if r.pids.is_empty() {
+            // Store-App ohne erkennbaren Prozess: Windows beendet sie mit ihrem Fenster.
+            let w = HWND(r.windows[0] as _);
+            let _ = unsafe { PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            return if wait(Duration::from_secs(3), || !is_open(w)) { Ok(false) } else { Err(Stay::Alive) };
+        }
+        let mut denied = false;
+        for pid in &r.pids {
+            denied |= terminate(*pid).is_err_and(|e| e.code() == E_ACCESSDENIED);
+        }
+        let base = folder(id);
+        let gone = wait(Duration::from_secs(2), || !processes().iter().any(|p| r.pids.contains(&p.pid) && key(&p.path).starts_with(base)));
+        if !gone {
+            return Err(if denied { Stay::Denied } else { Stay::Alive });
+        }
+        if r.shell {
+            return restart_shell();
         }
     }
-    Ok(())
+    if find(id).is_none() { Ok(false) } else { Err(Stay::Alive) }
+}
+
+/// Meist startet Windows den Explorer selbst neu, sonst machen wir es.
+fn restart_shell() -> std::result::Result<bool, Stay> {
+    let up = || !unsafe { GetShellWindow() }.is_invalid();
+    if !wait(Duration::from_secs(3), up) {
+        let _ = std::process::Command::new(format!("{}\\explorer.exe", text(|b| unsafe { GetWindowsDirectoryW(Some(b)) } as i32))).spawn();
+    }
+    Ok(true)
 }
 
 fn terminate(pid: u32) -> Result<()> {
@@ -346,41 +364,6 @@ fn terminate(pid: u32) -> Result<()> {
         let _ = CloseHandle(p);
         r
     }
-}
-
-/// `Ok(false)` = nur die Fenster sind zu, das Programm soll weiterlaufen.
-fn finish(id: &str, force: bool, r: Running) -> std::result::Result<bool, Stay> {
-    if !r.windows.is_empty() && (r.keep || !force) {
-        let mut denied = false;
-        for w in &r.windows {
-            let e = unsafe { PostMessageW(Some(HWND(*w as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-            denied |= e.is_err_and(|e| e.code() == E_ACCESSDENIED);
-        }
-        if denied {
-            return Err(Stay::Denied);
-        }
-        let shut = || r.windows.iter().all(|w| !is_open(HWND(*w as _)) || pid_of(HWND(*w as _)) == 0);
-        if !wait(Duration::from_secs(3), shut) {
-            return Err(Stay::Open);
-        }
-        if r.keep {
-            return Ok(false);
-        }
-        // Zeit zum Aufraeumen lassen, etwa fuer die Sitzung eines Browsers
-        wait(Duration::from_secs(4), || find(id).is_none());
-    }
-    let Some(r) = find(id) else { return Ok(true) };
-    if !force && !r.windows.is_empty() {
-        return Err(Stay::Open);
-    }
-    let mut denied = false;
-    for pid in &r.pids {
-        denied |= terminate(*pid).is_err_and(|e| e.code() == E_ACCESSDENIED);
-    }
-    if wait(Duration::from_secs(2), || find(id).is_none()) {
-        return Ok(true);
-    }
-    Err(if denied { Stay::Denied } else { Stay::Open })
 }
 
 #[cfg(test)]
@@ -407,7 +390,7 @@ mod tests {
         let w = |h, pid, t: &str| (h, pid, t.to_string());
         let front = [w(100, 13, "Spiel"), w(101, 12, "Steam"), w(102, 21, "App"), w(103, 21, "Noch eins"), w(104, 1, "Ordner")];
         let all = group(&procs, &front, r"c:\windows");
-        let short: Vec<_> = all.iter().map(|r| (file(&r.path), r.open(), r.pids.len(), r.keep)).collect();
+        let short: Vec<_> = all.iter().map(|r| (file(&r.path), r.open(), r.pids.len(), r.shell)).collect();
         assert_eq!(short, [
             ("spiel.exe", 1, 1, false),
             ("steam.exe", 1, 3, false),
@@ -417,8 +400,8 @@ mod tests {
             ("haupt.exe", 0, 2, false),
         ]);
         assert_eq!(all[2].title, "App");
-        // Ohne Fenster ist vom Explorer nichts zu beenden.
-        assert!(group(&procs, &[], r"c:\windows").iter().all(|r| !r.keep));
+        // Der Explorer laesst sich auch ohne Ordnerfenster neu starten.
+        assert!(group(&procs, &[], r"c:\windows").iter().any(|r| r.shell));
     }
 
     /// Zum Nachsehen: `cargo test --release shows_all -- --ignored --nocapture`
@@ -429,7 +412,7 @@ mod tests {
         let all = list();
         println!("{} in {:?}", all.len(), start.elapsed());
         for r in all {
-            println!("{} | {:?} | {} Fenster, {} Prozesse, nur Fenster: {}", file(&r.path), describe(&r.path), r.open(), r.pids.len(), r.keep);
+            println!("{} | {:?} | {} Fenster, {} Prozesse, Explorer: {}", file(&r.path), describe(&r.path), r.open(), r.pids.len(), r.shell);
         }
     }
 

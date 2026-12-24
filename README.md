@@ -65,9 +65,9 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Compact mode: starts as just the search box, optionally with pinned entries as icons
 - Search window transparency from 0 to 100 %, as the command "Transparency" (with a live preview as you move through the
   steps) or as a slider in the settings
-- Quit running apps: type "kill" and a space, then the name (such as "kill discord"), or use the "Kill app" command.
-  Enter closes the app the normal way, so it can still ask about unsaved work, and also ends what keeps running in the
-  background. Ctrl+Enter forces it to quit. The word "kill" can be changed in the settings under "Window management"
+- Kill running apps: type "kill" and a space, then the name (such as "kill discord"), or use the "Kill app" command.
+  Enter ends the whole process at once, like "End task" in the Task Manager, so unsaved work is lost. Windows Explorer
+  restarts afterwards. The word "kill" can be changed in the settings under "Window management"
 - Resizable search window: drag its left, right or bottom edge, use the "Window size" command or type a size in the settings.
   Double-click the edge or run "Reset window size" to get the default back
 - Interface in English or German: follows the language of Windows, or pick one in the settings under "General" or with the

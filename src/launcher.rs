@@ -182,8 +182,6 @@ pub struct Item {
 #[derive(Clone, Copy)]
 pub enum Next {
     Nothing,
-    /// Programm sofort beenden, ohne dass es noch fragen kann
-    Force,
     Search,
     Hide,
     Run,
@@ -1092,9 +1090,6 @@ impl Launcher {
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
                 Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) => {}
             }
-            if let Action::Kill(..) = i.action {
-                add(tr("Sofort beenden, ohne zu speichern"), tr("Strg+↵"), Next::Force);
-            }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
                 add(tr("Löschen"), tr("Strg+D"), Next::Remove);
@@ -1565,7 +1560,6 @@ impl Launcher {
             VK_D if cmd => return Ok(Next::Remove),
             VK_ESCAPE | VK_BACK if self.sub() && self.edit.text.is_empty() => return Ok(Next::Leave),
             VK_RETURN if cmd && shift => return Ok(Next::Admin),
-            VK_RETURN if ctrl && self.kills => return Ok(Next::Force),
             VK_RETURN if ctrl && self.clips => return Ok(Next::CopyClip),
             VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
             VK_C if cmd && shift && self.files => return Ok(Next::CopyPath),

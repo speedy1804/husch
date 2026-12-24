@@ -51,7 +51,7 @@ pub enum Event {
     /// Laufende Programme
     Running(Vec<crate::running::Running>),
     /// Ein Programm sollte beendet werden.
-    Ended(std::result::Result<(), crate::running::Stay>),
+    Ended(std::result::Result<bool, crate::running::Stay>),
     ThemeFailed,
     /// Windows hat einen Systembefehl abgelehnt.
     SystemFailed,

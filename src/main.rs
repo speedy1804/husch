@@ -714,7 +714,7 @@ impl App {
             .filter_map(|r| {
                 // Unbekanntes ohne Fenster sind meist Hilfsprogramme, die zeigt nur die Suche.
                 if q.is_empty() {
-                    return (r.of.open() > 0 || r.app.is_some()).then_some((0.0, 0.0, r));
+                    return (r.of.open() > 0 || r.app.is_some() || r.of.shell).then_some((0.0, 0.0, r));
                 }
                 let of = |t: &str| search::score(q, &search::normalize(t));
                 let own = r.app.as_ref().and_then(|(id, name)| self.with_own(q, id, name, of(name)));
@@ -732,6 +732,7 @@ impl App {
         let row = |r: &Running| {
             let (open, name) = (r.of.open(), r.app.as_ref().map_or(r.of.name.as_str(), |a| &a.1));
             let sub = match open {
+                _ if r.of.shell => tr("Startet danach neu, mit der Taskleiste").into(),
                 1 if r.of.title != name => r.of.title.clone(),
                 0 | 1 => String::new(),
                 n => say!("{n} Fenster", "{n} windows"),
@@ -743,27 +744,27 @@ impl App {
         hits.iter().map(|h| row(h.2)).collect()
     }
 
-    fn kill(&mut self, force: bool) -> Result<()> {
+    fn kill(&mut self) -> Result<()> {
         let Some(Action::Kill(id, _)) = self.ui.selected() else { return Ok(()) };
-        running::end(self.out.clone(), id.to_string(), force);
+        running::end(self.out.clone(), id.to_string());
         self.ui.flash = Some(tr("Wird beendet …"));
         // Weitertippen sucht gleich das naechste.
         self.ui.edit.select_all();
         self.ui.paint()
     }
 
-    fn ended(&mut self, r: std::result::Result<(), running::Stay>) -> Result<()> {
+    fn ended(&mut self, r: std::result::Result<bool, running::Stay>) -> Result<()> {
         let text = match r {
-            Ok(()) => tr("Ist beendet"),
-            Err(running::Stay::Open) => tr("Das Programm fragt noch etwas. Strg+Enter beendet es sofort"),
-            Err(running::Stay::Denied) => tr("Das Programm läuft mit Adminrechten, Husch darf es nicht beenden"),
+            Ok(false) => tr("Ist beendet"),
+            Ok(true) => tr("Explorer neu gestartet"),
+            Err(running::Stay::Alive) => tr("Das Programm lässt sich nicht beenden"),
+            Err(running::Stay::Denied) => tr("Windows lässt es nicht zu, das Programm hat mehr Rechte als Husch"),
         };
         if self.ui.visible {
             self.ui.flash = Some(text);
             return self.ui.paint();
         }
-        // Zeigt das Programm selbst eine Rueckfrage, sieht man sie schon.
-        if r == Err(running::Stay::Denied) {
+        if r.is_err() {
             tray::notify(self.ui.hwnd, tr("Programm nicht beendet"), text);
         }
         Ok(())
@@ -1913,12 +1914,11 @@ impl App {
             self.later = Some(n);
             return Ok(());
         }
-        if self.ui.kills && self.running.is_none() && matches!(n, Next::Run | Next::Force) {
+        if self.ui.kills && self.running.is_none() && matches!(n, Next::Run) {
             self.later = Some(n);
             return Ok(());
         }
         match n {
-            Next::Force => self.kill(true),
             Next::Leave if self.draft.is_some() => {
                 self.keep_input();
                 match &mut self.draft {
@@ -2111,7 +2111,7 @@ impl App {
                     return self.change(|c| c.lang = l);
                 }
                 if let Action::Kill(..) = a {
-                    return self.kill(false);
+                    return self.kill();
                 }
                 if a == Action::Cmd(Cmd::Kill) {
                     self.usage.add("husch:kill");
