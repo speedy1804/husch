@@ -160,10 +160,10 @@ pub fn worker(args: &[String]) {
                 std::process::exit(1);
             }
         // Tests sollen keinen Browser oeffnen, sie bekommen nur die Adresse.
-        [c] if c == "page" && cfg!(feature = "dry") => {
-            let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, LATEST));
+        [c, sub] if c == "page" && cfg!(feature = "dry") => {
+            let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, format!("{HOME}{sub}")));
         }
-        [c] if c == "page" => open(&HSTRING::from(LATEST), None),
+        [c, sub] if c == "page" => open(&HSTRING::from(format!("{HOME}{sub}")), None),
         [c, name] if c == "system" && !crate::system::Sys::parse(name).is_some_and(|s| s.run().is_ok()) => {
             std::process::exit(1);
         }
@@ -560,11 +560,15 @@ pub fn launch(id: &str) {
     hand_over(&["launch", id]);
 }
 
-/// Seite mit der neuesten Version. Husch oeffnet sie nur im Browser und fragt dort nichts selbst ab.
-const LATEST: &str = "https://github.com/speedy1804/husch/releases/latest";
+/// Husch oeffnet diese Seiten nur im Browser und fragt dort nichts selbst ab.
+const HOME: &str = "https://github.com/speedy1804/husch";
 
 pub fn show_latest() {
-    hand_over(&["page"]);
+    hand_over(&["page", "/releases/latest"]);
+}
+
+pub fn show_home() {
+    hand_over(&["page", ""]);
 }
 
 /// Oeffnet eine Seite der Windows-Einstellungen.

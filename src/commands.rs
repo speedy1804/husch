@@ -36,6 +36,10 @@ pub enum Cmd {
     Quit,
     /// Seite mit den laufenden Programmen, um sie zu beenden
     Kill,
+    /// Was der Rechner alles kann
+    Calc,
+    /// Seite von Husch auf GitHub
+    Home,
     Sys(Sys),
     /// Seite der Windows-Einstellungen
     Page(&'static str),
@@ -195,6 +199,22 @@ pub const ALL: &[Command] = &[
         names: &["Settings", "Einstellungen", "Husch Settings"],
         words: "optionen preferences hotkey autostart",
         glyph: '\u{E713}',
+    },
+    Command {
+        cmd: Cmd::Calc,
+        id: "husch:calc",
+        de: "Rechner-Beispiele",
+        names: &["Calculator Examples", "Taschenrechner"],
+        words: "prozent einheiten umrechnen hilfe percent units convert help",
+        glyph: '\u{E8EF}',
+    },
+    Command {
+        cmd: Cmd::Home,
+        id: "husch:github",
+        de: "Husch auf GitHub",
+        names: &["Husch on GitHub", "GitHub-Seite von Husch"],
+        words: "website version download code",
+        glyph: '\u{E71B}',
     },
     Command {
         cmd: Cmd::Lang,
@@ -388,6 +408,9 @@ mod tests {
             ("leiser", Cmd::Sys(Sys::Quieter)),
             ("sprache", Cmd::Lang),
             ("kill", Cmd::Kill),
+            ("taschenr", Cmd::Calc),
+            ("calculator ex", Cmd::Calc),
+            ("husch git", Cmd::Home),
             ("programm b", Cmd::Kill),
             ("programm schl", Cmd::Kill),
             ("husch be", Cmd::Quit),

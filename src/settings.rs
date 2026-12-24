@@ -76,6 +76,7 @@ pub enum Tab {
     View,
     Windows,
     Files,
+    Calc,
     Design,
     Texts,
     Clips,
@@ -84,11 +85,12 @@ pub enum Tab {
     Acts,
 }
 
-const TABS: [(Tab, char, &str); 10] = [
+const TABS: [(Tab, char, &str); 11] = [
     (Tab::General, '\u{E713}', "Allgemein"),
     (Tab::View, '\u{E8A9}', "Ansicht"),
     (Tab::Windows, '\u{E7C4}', "Fenstermanagement"),
     (Tab::Files, '\u{E8B7}', "Dateisuche"),
+    (Tab::Calc, '\u{E8EF}', "Rechner"),
     (Tab::Design, '\u{E793}', "Dark Mode"),
     (Tab::Texts, '\u{E8D2}', "Snippets"),
     (Tab::Clips, '\u{F0E3}', "Zwischenablage"),
@@ -159,11 +161,15 @@ enum Ctl {
     Filter,
     /// Aktionen der n-ten Gruppe zeigen
     Act(u8),
+    /// Rechnung zum Ausprobieren
+    Try,
+    /// Beispiel, das ein Klick ins Feld uebernimmt
+    Sample(u8),
     Lang,
 }
 
 impl Ctl {
-    const COUNT: usize = 105 + HITS;
+    const COUNT: usize = 131 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -184,13 +190,15 @@ impl Ctl {
             Ctl::Import => 18,
             Ctl::Tab(t) => 89 + t as usize,
             Ctl::Act(n) => 19 + n as usize,
-            Ctl::Lang => 99,
+            Ctl::Lang => 105,
+            Ctl::Try => 106,
+            Ctl::Sample(n) => 107 + n as usize,
             Ctl::Find => 100,
             Ctl::Wide => 101,
             Ctl::High => 102,
             Ctl::ResetSize => 103,
             Ctl::KillKey => 104,
-            Ctl::Hit(n) => 105 + n as usize,
+            Ctl::Hit(n) => 131 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -213,7 +221,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
+        matches!(self, Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find)
     }
 
     /// Zeile der Textbausteine
@@ -249,7 +257,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 29] = [
+const SPOTS: [Spot; 30] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
@@ -265,6 +273,7 @@ const SPOTS: [Spot; 29] = [
     spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
     spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
     spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
+    spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent einheiten umrechnen beispiele hilfe calculator percent units convert examples help"),
     spot(Tab::Design, Ctl::Auto, "Automatischer Wechsel", "dunkel hell dark light auto uhrzeit sonne sonnenaufgang sonnenuntergang zeitplan theme sunrise sunset schedule times"),
     spot(Tab::Design, Ctl::Here, "Standort holen", "breitengrad längengrad koordinaten ort location latitude longitude"),
     spot(Tab::Design, Ctl::Wall(false), "Hintergrundbild hell", "wallpaper bild light picture background"),
@@ -280,6 +289,33 @@ const SPOTS: [Spot; 29] = [
     spot(Tab::Games, Ctl::ResetGames, "Eigene Markierungen", "zurücksetzen ausgeblendet reset hidden"),
     spot(Tab::Names, Ctl::Filter, "Kürzel für Programme", "alias eigener name umbenennen spitzname abkürzung rename shortcut"),
 ];
+
+/// Beispiele fuer den Rechner: Ueberschrift, dann je vier auf Deutsch und Englisch.
+/// Die Ergebnisse rechnet Husch beim Zeichnen selbst aus.
+const SAMPLES: [(&str, [&str; 4], [&str; 4]); 6] = [
+    ("Grundrechnen", ["12,5 * 4 + 3", "(8 + 4) / 5", "2^10", "wurzel(144)"], ["12.5 * 4 + 3", "(8 + 4) / 5", "2^10", "sqrt(144)"]),
+    ("Prozent", ["20% von 150", "80 + 19%", "100 - 15%", "119 / 119%"], ["20% of 150", "80 + 19%", "100 - 15%", "119 / 119%"]),
+    ("Prozent andersherum", ["20 von 80 in %", "20 ist 25% von", "von 80 auf 100", "wie viel % sind 5 von 40"], ["20 of 80 in %", "20 is 25% of", "from 80 to 100", "what % is 5 of 40"]),
+    ("Für Profis", ["17 mod 5", "17 // 5", "2 * pi", "0xff"], ["17 mod 5", "17 // 5", "2 * pi", "0xff"]),
+    ("Länge, Gewicht, Temperatur", ["10 cm in Zoll", "5 Meilen in km", "3 kg in Pfund", "20 °C in °F"], ["10 cm in inches", "5 miles in km", "3 kg in pounds", "20 °C in °F"]),
+    ("Zeit, Tempo, Daten, Leistung", ["2 Stunden in Minuten", "100 km/h in mph", "1 GB in MiB", "150 PS in kW"], ["2 hours in minutes", "100 km/h in mph", "1 GB in MiB", "150 hp in kW"]),
+];
+/// Oberste Karte mit Beispielen, Abstand und Hoehe der Karten und einer Zeile
+const S_TOP: f32 = TOP + STEP;
+const S_STEP: f32 = 142.0;
+const S_ROW: f32 = 25.0;
+
+fn sample(n: usize) -> &'static str {
+    let g = &SAMPLES[n / 4];
+    if lang::en() { g.2[n % 4] } else { g.1[n % 4] }
+}
+
+/// Karte der n-ten Gruppe, zwei nebeneinander
+fn sample_card(n: usize) -> D2D_RECT_F {
+    let half = (W - EDGE - M - 6.0) / 2.0;
+    let (x, y) = (M + (half + 6.0) * (n % 2) as f32, S_TOP + S_STEP * (n / 2) as f32);
+    rect(x, y, x + half, y + S_STEP - 6.0)
+}
 
 /// Alle Einstellungen samt den Schaltern der Aktionen
 fn spots() -> impl Iterator<Item = Spot> {
@@ -325,7 +361,7 @@ fn lang_index(l: Lang) -> usize {
 
 #[cfg(test)]
 pub fn all_texts() -> impl Iterator<Item = &'static str> {
-    TABS.iter().map(|t| t.2).chain(MODES.iter().map(|m| m.1)).chain(SPOTS.iter().map(|s| s.de))
+    TABS.iter().map(|t| t.2).chain(MODES.iter().map(|m| m.1)).chain(SPOTS.iter().map(|s| s.de)).chain(SAMPLES.iter().map(|s| s.0))
 }
 
 /// Was die App nach einer Eingabe tun soll.
@@ -395,6 +431,7 @@ pub struct Settings {
     /// Alle Programme und Befehle: Kennung und Name
     programs: Vec<(String, String)>,
     filter: Edit,
+    sum: Edit,
     /// Suche nach Einstellungen: Eingabe, Treffer und der gewaehlte davon
     find: Edit,
     hits: Vec<Spot>,
@@ -610,6 +647,7 @@ impl Settings {
                     texts: Vec::new(),
                     programs: Vec::new(),
                     filter: Edit::default(),
+                    sum: Edit::default(),
                     find: Edit::default(),
                     hits: Vec::new(),
                     pick: 0,
@@ -810,6 +848,7 @@ impl Settings {
             Ctl::FieldA => Some(&mut self.a),
             Ctl::FieldB => Some(&mut self.b),
             Ctl::Filter => Some(&mut self.filter),
+            Ctl::Try => Some(&mut self.sum),
             Ctl::Find => Some(&mut self.find),
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get_mut(self.first + r as usize),
             Ctl::Name(r) => self.texts.get_mut(self.first + r as usize).map(|t| &mut t.0),
@@ -1150,6 +1189,15 @@ impl Settings {
             ],
             Tab::Acts => (0..GROUPS.len()).map(|n| switch(Ctl::Act(n as u8), row(n as f32))).collect(),
             Tab::Files => vec![wide(Ctl::FileKey, row(0.0), 64.0, 0.0), switch(Ctl::FileNow, row(1.0)), wide(Ctl::Reindex, row(2.0), 208.0, 0.0)],
+            Tab::Calc => {
+                let mut v = vec![(Ctl::Try, rect(M + 14.0, TOP + 12.0, M + 334.0, TOP + 44.0))];
+                for n in 0..SAMPLES.len() * 4 {
+                    let c = sample_card(n / 4);
+                    let y = c.top + 32.0 + S_ROW * (n % 4) as f32;
+                    v.push((Ctl::Sample(n as u8), rect(c.left + 6.0, y, c.right - 6.0, y + S_ROW)));
+                }
+                v
+            }
             Tab::Design => {
                 let y = row(1.0) - 12.0 * (1.0 - expand);
                 let mut v = vec![
@@ -1181,6 +1229,7 @@ impl Settings {
             Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
             Tab::Names => return tr("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.").into(),
             Tab::Files => return tr("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.").into(),
+            Tab::Calc => return tr("Das alles geht direkt im Suchfenster, dort kopiert Enter das Ergebnis. Währungen gibt es nicht.").into(),
             Tab::Games => {
                 return match self.recording {
                     Some(_) => tr("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab."),
@@ -1358,6 +1407,24 @@ impl Settings {
                     row(nth(1.0), tr("Dateisuche sofort öffnen"), &now_note);
                     row(nth(2.0), tr("Datei-Index"), &index_note);
                 }
+                Tab::Calc => {
+                    row(TOP, "", "");
+                    let at = rect(M + 348.0, TOP, W - EDGE - 14.0, TOP + ROW);
+                    let q = self.sum.string();
+                    let (s, ink) = match crate::units::answer(&q) {
+                        Some(Ok((s, _))) => (format!("= {s}"), t.text()),
+                        Some(Err(m)) => (m.into(), t.text2()),
+                        None if q.trim().is_empty() => (tr("Oder unten ein Beispiel anklicken").into(), t.text2()),
+                        None => (String::new(), t.text2()),
+                    };
+                    c.clip(at, || c.text(&s, body, at, ink));
+                    for (n, g) in SAMPLES.iter().enumerate() {
+                        let r = sample_card(n);
+                        c.fill(r, 6.0, card);
+                        c.stroke(rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 6.0, 1.0, pick(0.04, rgba(0, 0.05)));
+                        c.text(tr(g.0), small, rect(r.left + 14.0, r.top + 5.0, r.right, r.top + 31.0), t.text2());
+                    }
+                }
                 Tab::Clips => {
                     row(nth(0.0), tr("Kopiertes merken"), tr("Öffnen: „Zwischenablage“ ins Suchfeld tippen"));
                     row(nth(1.0), tr("Verlauf direkt öffnen"), tr("Eigene Tastenkombination, zum Beispiel Alt+V"));
@@ -1488,6 +1555,16 @@ impl Settings {
                         c.fill(*r, 4.0, D2D1_COLOR_F { a: hl.a * hov[i] * (1.0 - 0.4 * prs[i]), ..hl });
                         c.text("✕", center, *r, mix(t.text2(), t.text(), hov[i]));
                     }
+                    Ctl::Sample(n) => {
+                        let hl = t.select();
+                        c.fill(*r, 4.0, D2D1_COLOR_F { a: hl.a * hov[i] * (1.0 - 0.4 * prs[i]), ..hl });
+                        let (q, inner) = (sample(*n as usize), rect(r.left + 8.0, r.top, r.right - 8.0, r.bottom));
+                        c.text(q, body, inner, ink);
+                        if let Some(Ok((s, _))) = crate::units::answer(q) {
+                            let left = inner.right - g.width(&s, body) - 1.0;
+                            c.text(&s, body, rect(left, r.top, inner.right + 2.0, r.bottom), t.accent);
+                        }
+                    }
                     Ctl::New => {
                         button(*r, border);
                         c.text(tr("Neues Snippet"), center, *r, ink);
@@ -1603,7 +1680,7 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
+                    Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
@@ -1614,6 +1691,7 @@ impl Settings {
                             Ctl::High => (&self.high, valid[7]),
                             Ctl::ClipDays => (ed, valid[5]),
                             Ctl::Filter => (&self.filter, true),
+                            Ctl::Try => (&self.sum, true),
                             Ctl::Find => (&self.find, true),
                             Ctl::Name(n) if tab == Tab::Names => (&names[from + *n as usize], true),
                             Ctl::Name(n) => (&texts[from + *n as usize].0, true),
@@ -1645,6 +1723,7 @@ impl Settings {
                         let hint = match k {
                             Ctl::Filter => tr("Programme durchsuchen …"),
                             Ctl::Find => tr("Einstellung suchen …"),
+                            Ctl::Try => tr("Rechnung eintippen …"),
                             Ctl::Name(_) if tab == Tab::Names => if lang::en() { "Alias" } else { "Kürzel" },
                             _ => "",
                         };
@@ -1875,6 +1954,17 @@ impl Settings {
             }
             Ctl::Drop(r) => self.remove(r as usize),
             Ctl::New => self.add(),
+            Ctl::Sample(n) => {
+                self.sum.set(sample(n as usize));
+                self.move_focus(Some(Ctl::Try))
+            }
+            Ctl::Try => {
+                if let Some(Ok((_, n))) = crate::units::answer(&self.sum.string()) {
+                    crate::edit::copy_text(self.hwnd, &n.encode_utf16().collect::<Vec<_>>());
+                    self.message = tr("Ergebnis kopiert.");
+                }
+                Reply::None
+            }
             Ctl::Autostart => {
                 autostart::set(!self.autostart);
                 self.autostart = autostart::enabled();
@@ -2074,6 +2164,7 @@ impl Settings {
             Ctl::FieldA => &self.a,
             Ctl::FieldB => &self.b,
             Ctl::Filter => &self.filter,
+            Ctl::Try => &self.sum,
             Ctl::Find => &self.find,
             Ctl::Name(r) if self.tab == Tab::Names => self.names.get(self.first + r as usize)?,
             Ctl::Name(r) => &self.texts.get(self.first + r as usize)?.0,
@@ -2220,12 +2311,17 @@ impl Settings {
     }
 
     pub fn char(&mut self, c: u16) {
-        // Wer einfach lostippt, sucht: im Bereich "Kürzel" nach Programmen, sonst nach Einstellungen.
+        // Wer einfach lostippt, sucht: im Bereich "Kürzel" nach Programmen, beim Rechner rechnet es, sonst nach Einstellungen.
         if c > 32 && self.recording.is_none() && !self.focus.is_some_and(Ctl::is_field) {
-            self.move_focus(Some(if self.tab == Tab::Names && !self.searching() { Ctl::Filter } else { Ctl::Find }));
+            self.move_focus(Some(match self.tab {
+                _ if self.searching() => Ctl::Find,
+                Tab::Names => Ctl::Filter,
+                Tab::Calc => Ctl::Try,
+                _ => Ctl::Find,
+            }));
         }
         let was = self.searching();
-        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find));
+        let free = matches!(self.focus, Some(Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find));
         if (c > 32 || c == 32 && free)
             && let Some(e) = self.focus.and_then(|f| self.field(f))
         {
@@ -2443,7 +2539,7 @@ mod tests {
     use super::*;
     #[test]
     fn controls_have_own_slots() {
-        let all = [Tab::General, Tab::View, Tab::Windows, Tab::Files, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
+        let all = [Tab::General, Tab::View, Tab::Windows, Tab::Files, Tab::Calc, Tab::Design, Tab::Texts, Tab::Clips, Tab::Games, Tab::Names, Tab::Acts];
         // Die beiden Tabellen teilen sich ihre Zeilen, zu sehen ist immer nur eine.
         let mut ctls: Vec<Ctl> = Vec::new();
         for (c, _) in all.iter().flat_map(|t| Settings::places(*t, 1.0)).chain(Settings::tabs()).chain(Settings::hit_places(HITS)).chain([(Ctl::Find, FIND)]) {
@@ -2463,7 +2559,7 @@ mod tests {
         for t in TABS.map(|t| t.0) {
             for (c, _) in Settings::places(t, 1.0) {
                 // Zweite Haelfte einer Zeile oder Teil einer Tabelle
-                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_)) || c.line().is_some();
+                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_) | Ctl::Sample(_)) || c.line().is_some();
                 assert!(part || spots().any(|s| s.ctl == c && s.tab == t), "{c:?} fehlt in SPOTS");
             }
         }
@@ -2473,12 +2569,23 @@ mod tests {
         for (q, want) in [
             ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
-            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try),
         ] {
             let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");
         }
         assert!(!spots().any(|s| s.score("qqxyz").is_some()));
+    }
+    #[test]
+    fn samples_work() {
+        for l in [Lang::De, Lang::En] {
+            lang::set(l);
+            for n in 0..SAMPLES.len() * 4 {
+                assert!(matches!(crate::units::answer(sample(n)), Some(Ok(_))), "{}", sample(n));
+            }
+        }
+        // Die Karten enden ueber der Zeile ganz unten.
+        assert!(sample_card(SAMPLES.len() - 1).bottom <= H - 42.0);
     }
     #[test]
     fn slider() {

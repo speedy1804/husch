@@ -91,14 +91,15 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   At most 200 entries, including 50 images totaling 100 MB, kept for 0 to 90 days, can be turned off.
   For files, Husch only remembers the path, not the contents
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.
-  Also answers `20% of 100`, `20 of 80 in %`, `20 is 25% of` and `from 80 to 100` (the change in percent)
+  Also answers `20% of 100`, `20 of 80 in %`, `20 is 25% of` and `from 80 to 100` (the change in percent).
+  The settings page "Calculator" shows clickable examples and a field to try them out
 - Unit converter, such as `10 cm to inches` or `20 °C in F` (no currencies, that would require internet access)
 - File search with `'` and Space (shortcut configurable): finds files and folders on all fixed drives in milliseconds
   and can stay open for up to 2 minutes after closing. The index refreshes itself daily, or
   immediately with "Rebuild file index"
 - Settings window with its own search (just start typing, or Ctrl+F) that jumps straight to the setting you need
 - Export and import settings, for example for a second device (without location and wallpapers)
-- Tray icon with its own menu, and autostart (can be turned off)
+- Tray icon with its own menu (open Husch, switch dark/light mode, GitHub page, version, settings), and autostart (can be turned off)
 
 </details>
 

@@ -195,21 +195,10 @@ fn answers(q: &str, mut found: Vec<Item>) -> Vec<Item> {
         pinned: false,
     };
     let sum = |title, copy| item(tr("Rechner"), tr("Ergebnis"), '\u{E8EF}', title, copy);
-    match calc::eval(q) {
-        Ok(n) => found.insert(0, sum(format!("= {}", n.format(12, true)), n.format(12, false))),
-        Err(calc::Error::Math(m)) => found.insert(0, sum(m.into(), String::new())),
-        Err(calc::Error::Syntax) => {
-            match calc::percent(q) {
-                Some(Ok((text, n))) => {
-                    found.insert(0, sum(format!("= {text}"), n.format(12, false)));
-                    return found;
-                }
-                Some(Err(calc::Error::Math(m))) => {
-                    found.insert(0, sum(m.into(), String::new()));
-                    return found;
-                }
-                _ => {}
-            }
+    match calc::answer(q) {
+        Some(Ok((text, copy))) => found.insert(0, sum(format!("= {text}"), copy)),
+        Some(Err(m)) => found.insert(0, sum(m.into(), String::new())),
+        None => {
             let Some((hits, asked)) = units::convert(q) else { return found };
             let row = |h: &units::Hit| {
                 let title = format!("{} {}", h.value.format(10, true), h.unit);
@@ -2234,6 +2223,8 @@ impl App {
             // Werden schon vor dem Schliessen des Fensters abgefangen.
             Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
+            Cmd::Calc => self.open_settings(Some(Tab::Calc)),
+            Cmd::Home => apps::show_home(),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
             Cmd::Export => self.transfer(true, HWND::default()),
@@ -2350,8 +2341,7 @@ impl App {
 
     fn open_menu(&mut self, x: i32, y: i32) {
         self.close_menu();
-        let hotkey = self.active.map(hotkey_name).unwrap_or_default();
-        self.menu = Menu::open(self.ui.gfx(), Theme::read(), hotkey, x, y).ok();
+        self.menu = Menu::open(self.ui.gfx(), Theme::read(), x, y).ok();
     }
 
     fn close_menu(&mut self) {
@@ -2380,6 +2370,8 @@ impl App {
                 let _ = self.open();
             }
             Entry::Theme => self.switch(!Theme::read().dark),
+            Entry::GitHub => apps::show_home(),
+            Entry::Version => {}
             Entry::Settings => self.open_settings(None),
             Entry::Quit => unsafe {
                 let _ = PostMessageW(Some(self.ui.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));

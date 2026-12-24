@@ -21,7 +21,7 @@ use windows::{
 };
 
 pub const CLASS: PCWSTR = w!("HuschMenu");
-const W: f32 = 270.0;
+const W: f32 = 184.0;
 const PAD: f32 = 4.0;
 const ITEM: f32 = 36.0;
 const SEP: f32 = 9.0;
@@ -30,13 +30,18 @@ const SEP: f32 = 9.0;
 pub enum Entry {
     Open,
     Theme,
+    GitHub,
+    /// Nur zum Lesen
+    Version,
     Settings,
     Quit,
 }
 
-const ENTRIES: [(Entry, char, &str); 4] = [
+const ENTRIES: [(Entry, char, &str); 6] = [
     (Entry::Open, '\u{E721}', "Husch öffnen"),
     (Entry::Theme, '\u{E793}', "Dark/Light Mode"),
+    (Entry::GitHub, '\u{E71B}', "GitHub"),
+    (Entry::Version, '\u{E8EC}', "Version"),
     (Entry::Settings, '\u{E713}', "Einstellungen"),
     (Entry::Quit, '\u{E7E8}', "Beenden"),
 ];
@@ -58,21 +63,24 @@ pub struct Menu {
     _target: IDCompositionTarget,
     layer: Layer,
     body: IDWriteTextFormat,
-    small: IDWriteTextFormat,
     icon: IDWriteTextFormat,
     theme: Theme,
     scale: f32,
     sel: Option<usize>,
     pressed: bool,
-    hotkey: String,
 }
 
-/// Oberkante jedes Eintrags; vor "Beenden" steht eine Trennlinie.
+/// Steht vor diesem Eintrag eine Trennlinie?
+fn parted(i: usize) -> bool {
+    matches!(ENTRIES[i].0, Entry::GitHub | Entry::Quit)
+}
+
+/// Oberkante jedes Eintrags
 fn top(i: usize) -> f32 {
-    PAD + ITEM * i as f32 + if i == ENTRIES.len() - 1 { SEP } else { 0.0 }
+    PAD + ITEM * i as f32 + SEP * (0..=i).filter(|n| parted(*n)).count() as f32
 }
 
-const H: f32 = PAD * 2.0 + ITEM * ENTRIES.len() as f32 + SEP;
+const H: f32 = PAD * 2.0 + ITEM * ENTRIES.len() as f32 + SEP * 2.0;
 
 /// Neben den Mauszeiger, aber immer ganz auf den Bildschirm.
 fn position(x: i32, y: i32, w: i32, h: i32, a: RECT) -> (i32, i32) {
@@ -82,7 +90,7 @@ fn position(x: i32, y: i32, w: i32, h: i32, a: RECT) -> (i32, i32) {
 }
 
 impl Menu {
-    pub fn open(gfx: Gfx, theme: Theme, hotkey: String, x: i32, y: i32) -> Result<Self> {
+    pub fn open(gfx: Gfx, theme: Theme, x: i32, y: i32) -> Result<Self> {
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let hwnd = CreateWindowExW(
@@ -99,7 +107,7 @@ impl Menu {
                 Some(inst),
                 None,
             )?;
-            let r = Self::build(hwnd, gfx, theme, hotkey, x, y);
+            let r = Self::build(hwnd, gfx, theme, x, y);
             if r.is_err() {
                 let _ = DestroyWindow(hwnd);
             }
@@ -107,7 +115,7 @@ impl Menu {
         }
     }
 
-    unsafe fn build(hwnd: HWND, gfx: Gfx, theme: Theme, hotkey: String, x: i32, y: i32) -> Result<Self> {
+    unsafe fn build(hwnd: HWND, gfx: Gfx, theme: Theme, x: i32, y: i32) -> Result<Self> {
         unsafe {
             let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
             DwmExtendFrameIntoClientArea(hwnd, &m)?;
@@ -127,8 +135,6 @@ impl Menu {
             let layer = gfx.layer()?;
             target.SetRoot(&layer.visual)?;
             let text = w!("Segoe UI Variable Text");
-            let small = gfx.format(text, 12.0, 400)?;
-            small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             let icon = gfx.format(w!("Segoe Fluent Icons"), 16.0, 400)?;
             icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let mut s = Self {
@@ -136,14 +142,12 @@ impl Menu {
                 _target: target,
                 layer,
                 body: gfx.format(text, 14.0, 400)?,
-                small,
                 icon,
                 gfx,
                 theme,
                 scale,
                 sel: None,
                 pressed: false,
-                hotkey,
             };
             s.paint()?;
             let (w, h) = ((W * scale).round() as i32, (H * scale).round() as i32);
@@ -164,14 +168,14 @@ impl Menu {
     pub fn paint(&mut self) -> Result<()> {
         let (w, h) = ((W * self.scale).round() as u32, (H * self.scale).round() as u32);
         let (t, sel, pressed) = (self.theme, self.sel, self.pressed);
-        let (body, small, icon, hotkey) = (&self.body, &self.small, &self.icon, &self.hotkey);
+        let (body, icon) = (&self.body, &self.icon);
         self.layer.draw(&self.gfx, w, h, self.scale, |c: &Canvas| {
             if !t.transparency {
                 c.fill(rect(0.0, 0.0, W, H), 0.0, t.back(0));
             }
             for (i, (e, glyph, name)) in ENTRIES.iter().enumerate() {
                 let y = top(i);
-                if *e == Entry::Quit {
+                if parted(i) {
                     c.fill(rect(0.0, y - 5.0, W, y - 4.0), 0.0, t.line());
                 }
                 if sel == Some(i) {
@@ -179,13 +183,11 @@ impl Menu {
                     hl.a *= if pressed { 0.6 } else { 1.0 };
                     c.fill(rect(PAD, y + 1.0, W - PAD, y + ITEM - 1.0), 4.0, hl);
                 }
-                let col = if pressed && sel == Some(i) { t.text2() } else { t.text() };
+                let col = if *e == Entry::Version { t.text3() } else if pressed && sel == Some(i) { t.text2() } else { t.text() };
                 let mut b = [0u8; 4];
                 c.text(glyph.encode_utf8(&mut b), icon, rect(12.0, y, 36.0, y + ITEM), col);
-                c.text(tr(name), body, rect(46.0, y, W, y + ITEM), col);
-                if *e == Entry::Open {
-                    c.text(hotkey, small, rect(100.0, y, W - 16.0, y + ITEM), t.text2());
-                }
+                let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+                c.text(if *e == Entry::Version { version } else { tr(name) }, body, rect(46.0, y, W, y + ITEM), col);
             }
             Ok(())
         })?;
@@ -194,7 +196,7 @@ impl Menu {
 
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        (0..ENTRIES.len()).find(|i| (PAD..W - PAD).contains(&x) && (top(*i)..top(*i) + ITEM).contains(&y))
+        (0..ENTRIES.len()).filter(|i| ENTRIES[*i].0 != Entry::Version).find(|i| (PAD..W - PAD).contains(&x) && (top(*i)..top(*i) + ITEM).contains(&y))
     }
 
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
@@ -212,10 +214,15 @@ impl Menu {
 
     pub fn key(&mut self, vk: VIRTUAL_KEY) -> Pick {
         let n = ENTRIES.len();
+        // Die Version laesst sich nicht auswaehlen, die Pfeile gehen darueber hinweg.
+        let step = |i: usize, by: usize| {
+            let i = (i + by) % n;
+            Some(if ENTRIES[i].0 == Entry::Version { (i + by) % n } else { i })
+        };
         match vk {
             VK_ESCAPE | VK_MENU => return Pick::Close,
-            VK_DOWN | VK_TAB => self.sel = Some(self.sel.map_or(0, |i| (i + 1) % n)),
-            VK_UP => self.sel = Some(self.sel.map_or(n - 1, |i| (i + n - 1) % n)),
+            VK_DOWN | VK_TAB => self.sel = step(self.sel.unwrap_or(n - 1), 1),
+            VK_UP => self.sel = step(self.sel.unwrap_or(0), n - 1),
             VK_RETURN | VK_SPACE => return self.sel.map_or(Pick::Nothing, |i| Pick::Run(ENTRIES[i].0)),
             _ => {}
         }

@@ -428,6 +428,19 @@ pub fn percent(s: &str) -> Option<Res<(String, Num)>> {
     }
 }
 
+/// Antwort auf eine Rechnung oder Prozentfrage: Anzeige und Zahl zum Kopieren. `None` = keins von beidem
+pub fn answer(s: &str) -> Option<Result<(String, String), &'static str>> {
+    let r = match eval(s) {
+        Err(Error::Syntax) => percent(s)?,
+        r => r.map(|n| (n.format(12, true), n)),
+    };
+    match r {
+        Ok((text, n)) => Some(Ok((text, n.format(12, false)))),
+        Err(Error::Math(m)) => Some(Err(m)),
+        Err(Error::Syntax) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

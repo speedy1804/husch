@@ -213,6 +213,14 @@ pub fn convert(s: &str) -> Option<(Vec<Hit>, bool)> {
     Some((to.take(4).map(|t| hit(v, from, t)).collect(), false))
 }
 
+/// Antwort wie im Suchfenster, dort die oberste: Anzeige und Zahl zum Kopieren, oder warum es nicht geht.
+pub fn answer(s: &str) -> Option<Result<(String, String), &'static str>> {
+    calc::answer(s).or_else(|| {
+        let h = convert(s)?.0.into_iter().next()?;
+        Some(Ok((format!("{} {}", h.value.format(10, true), h.unit), h.value.format(10, false))))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
