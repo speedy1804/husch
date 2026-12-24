@@ -33,6 +33,7 @@ mod store;
 mod system;
 mod theme;
 mod units;
+mod web;
 mod tray;
 mod window;
 
@@ -310,7 +311,11 @@ impl App {
         if let Some(rest) = self.cfg.kill_search(&q) {
             return self.enter_kill(rest);
         }
-        let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q), self.cfg.quotes) };
+        let mut items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q), self.cfg.quotes) };
+        // Solange die Programme noch laden, heisst "nichts gefunden" noch nichts.
+        if items.is_empty() && self.cfg.web && !q.trim().is_empty() && !self.apps.is_empty() {
+            items.push(simple(tr("Kein Treffer in Husch"), q.trim(), tr("Im Web suchen"), '\u{E721}', Action::Web(q.trim().into())));
+        }
         self.ui.set_items(items, keep)?;
         self.load_icons();
         Ok(())
@@ -1460,7 +1465,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
         })
     }
 
@@ -2116,6 +2121,10 @@ impl App {
                 }
                 if let Action::Lang(l) = a {
                     return self.change(|c| c.lang = l);
+                }
+                if let Action::Web(text) = &a {
+                    apps::search_web(text);
+                    return self.ui.hide(false);
                 }
                 if let Action::Quote(text) = &a {
                     apps::show_quote(text);

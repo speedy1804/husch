@@ -168,6 +168,18 @@ pub fn worker(args: &[String]) {
             let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, crate::quotes::url(hl, text)));
         }
         [c, hl, text] if c == "quote" => open(&HSTRING::from(crate::quotes::url(hl, text)), None),
+        [c, hl, text] if c == "web" => {
+            let exe = crate::web::browser().unwrap_or_default();
+            let args = crate::web::args(&exe, text);
+            if cfg!(feature = "dry") {
+                let _ = crate::store::path("seite.txt").map(|p| std::fs::write(p, format!("{exe}|{}", args.unwrap_or_default())));
+                return;
+            }
+            // Unbekannter Browser: dann eben die Seite von Google.
+            if !args.is_some_and(|a| execute(&HSTRING::from(&exe), &a, None, None).is_ok()) {
+                open(&HSTRING::from(crate::quotes::url(hl, text)), None);
+            }
+        }
         [c, name] if c == "system" && !crate::system::Sys::parse(name).is_some_and(|s| s.run().is_ok()) => {
             std::process::exit(1);
         }
@@ -573,6 +585,11 @@ pub fn show_latest() {
 
 pub fn show_home() {
     hand_over(&["page", ""]);
+}
+
+/// Sucht den Text im Standardbrowser.
+pub fn search_web(text: &str) {
+    hand_over(&["web", if crate::lang::en() { "en" } else { "de" }, text]);
 }
 
 /// Zeigt den Kurs zu dieser Frage im Browser.

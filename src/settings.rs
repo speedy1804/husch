@@ -167,11 +167,13 @@ enum Ctl {
     Sample(u8),
     /// Fragen nach Kursen im Browser oeffnen
     Quotes,
+    /// Im Web suchen, wenn Husch nichts findet
+    Web,
     Lang,
 }
 
 impl Ctl {
-    const COUNT: usize = 132 + HITS;
+    const COUNT: usize = 133 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -201,7 +203,8 @@ impl Ctl {
             Ctl::ResetSize => 103,
             Ctl::KillKey => 104,
             Ctl::Quotes => 131,
-            Ctl::Hit(n) => 132 + n as usize,
+            Ctl::Web => 132,
+            Ctl::Hit(n) => 133 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -260,9 +263,10 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 31] = [
+const SPOTS: [Spot; 32] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
+    spot(Tab::General, Ctl::Web, "Im Web suchen, wenn nichts passt", "websuche internet browser suchmaschine google fallback online web search engine"),
     spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
     spot(Tab::General, Ctl::Lang, "Sprache", "deutsch englisch english german übersetzung translation"),
     spot(Tab::General, Ctl::Latest, "Neueste Version ansehen", "update aktualisieren download github"),
@@ -480,6 +484,7 @@ pub struct Settings {
     a_clips: Anim,
     a_games: Anim,
     a_quotes: Anim,
+    a_web: Anim,
     a_acts: [Anim; GROUPS.len()],
     a_seg: Anim,
     a_lang: Anim,
@@ -622,6 +627,7 @@ impl Settings {
                     a_clips: Anim::new(cfg.clips as i32 as f32),
                     a_games: Anim::new(cfg.games as i32 as f32),
                     a_quotes: Anim::new(cfg.quotes as i32 as f32),
+                    a_web: Anim::new(cfg.web as i32 as f32),
                     a_acts: cfg.acts.map(|on| Anim::new(on as i32 as f32)),
                     a_now: Anim::new(cfg.file_now as i32 as f32),
                     a_seg: Anim::new(mode_index(cfg.auto) as f32),
@@ -1145,9 +1151,10 @@ impl Settings {
             Tab::General => vec![
                 wide(Ctl::Hotkey, row(0.0), 208.0, 0.0),
                 switch(Ctl::Autostart, row(1.0)),
-                wide(Ctl::Export, row(2.0), 208.0, 108.0),
-                wide(Ctl::Import, row(2.0), 100.0, 0.0),
-                wide(Ctl::Lang, row(3.0), 270.0, 0.0),
+                switch(Ctl::Web, row(2.0)),
+                wide(Ctl::Export, row(3.0), 208.0, 108.0),
+                wide(Ctl::Import, row(3.0), 100.0, 0.0),
+                wide(Ctl::Lang, row(4.0), 270.0, 0.0),
                 (Ctl::Latest, rect(r - 208.0, H - 40.0, r, H - 10.0)),
             ],
             Tab::Windows => vec![wide(Ctl::Percent, row(0.0), 64.0, 0.0), wide(Ctl::KillKey, row(1.0), 64.0, 0.0)],
@@ -1287,7 +1294,7 @@ impl Settings {
     }
 
     fn animating(&self) -> bool {
-        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_quotes, self.a_seg, self.a_lang, self.a_expand, self.a_swap, self.a_tab, self.a_page];
+        let all = [self.a_switch, self.a_mode, self.a_fav, self.a_now, self.a_clips, self.a_games, self.a_quotes, self.a_web, self.a_seg, self.a_lang, self.a_expand, self.a_swap, self.a_tab, self.a_page];
         all.iter().chain(&self.a_acts).chain(&self.a_hover).chain(&self.a_press).chain(&self.a_focus).any(Anim::active)
     }
 
@@ -1320,7 +1327,7 @@ impl Settings {
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.map(|s| s.0);
         let web = self.quote().is_some();
-        let (games, quotes) = (self.a_games.get(), self.a_quotes.get());
+        let (games, quotes, find_web) = (self.a_games.get(), self.a_quotes.get(), self.a_web.get());
         let acts = self.a_acts.map(|a| a.get());
         let marks_note = match self.marks {
             (0, 0) => tr("Noch nichts selbst markiert").to_string(),
@@ -1400,8 +1407,9 @@ impl Settings {
                 Tab::General => {
                     row(nth(0.0), tr("Husch öffnen"), if note.is_empty() { tr("Tastenkombination, gilt überall in Windows") } else { note });
                     row(nth(1.0), tr("Mit Windows starten"), tr("Wartet dann unsichtbar neben der Uhr"));
-                    row(nth(2.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
-                    row(nth(3.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
+                    row(nth(2.0), tr("Im Web suchen, wenn nichts passt"), tr("Mit deinem Standardbrowser und dessen Suchmaschine"));
+                    row(nth(3.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
+                    row(nth(4.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
                 }
                 Tab::Windows => {
                     row(nth(0.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100"));
@@ -1653,7 +1661,7 @@ impl Settings {
                         button(*r, border);
                         c.text(tr("Datei auswählen …"), center, *r, ink);
                     }
-                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Quotes | Ctl::Act(_) => {
+                    Ctl::Autostart | Ctl::Favorites | Ctl::FileNow | Ctl::ClipsOn | Ctl::GamesOn | Ctl::Quotes | Ctl::Web | Ctl::Act(_) => {
                         let own = *k == Ctl::Favorites;
                         let switch = match k {
                             Ctl::Favorites => favorites,
@@ -1661,6 +1669,7 @@ impl Settings {
                             Ctl::ClipsOn => clips,
                             Ctl::GamesOn => games,
                             Ctl::Quotes => quotes,
+                            Ctl::Web => find_web,
                             Ctl::Act(n) => acts[*n as usize],
                             _ => switch,
                         };
@@ -1904,6 +1913,7 @@ impl Settings {
         self.a_clips.go(self.cfg.clips as i32 as f32, n);
         self.a_games.go(self.cfg.games as i32 as f32, n);
         self.a_quotes.go(self.cfg.quotes as i32 as f32, n);
+        self.a_web.go(self.cfg.web as i32 as f32, n);
         for (a, on) in self.a_acts.iter_mut().zip(self.cfg.acts) {
             a.go(on as i32 as f32, n);
         }
@@ -2017,6 +2027,13 @@ impl Settings {
                 self.cfg.clips ^= true;
                 let n = self.secs(NORMAL);
                 self.a_clips.go(self.cfg.clips as i32 as f32, n);
+                Reply::Changed
+            }
+            Ctl::Web => {
+                self.commit();
+                self.cfg.web ^= true;
+                let n = self.secs(NORMAL);
+                self.a_web.go(self.cfg.web as i32 as f32, n);
                 Reply::Changed
             }
             Ctl::Quotes => {
@@ -2603,7 +2620,7 @@ mod tests {
         for (q, want) in [
             ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
-            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
         ] {
             let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");

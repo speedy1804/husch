@@ -72,6 +72,8 @@ pub struct Config {
     pub games: bool,
     /// Fragen nach Kursen im Browser oeffnen
     pub quotes: bool,
+    /// Im Web suchen, wenn Husch nichts findet
+    pub web: bool,
     /// Eigener Hotkey fuer die Seite "Spiele"
     pub games_key: (u32, u32),
     /// Aktionen der Programme zeigen, je Gruppe
@@ -107,6 +109,7 @@ impl Default for Config {
             clip_key: (0, 0),
             games: true,
             quotes: true,
+            web: true,
             games_key: (0, 0),
             acts: [true; GROUPS.len()],
         }
@@ -214,6 +217,7 @@ impl Config {
                 "clip_key" => c.clip_key = keys(v).unwrap_or((0, 0)),
                 "games" => c.games = v != "0",
                 "quotes" => c.quotes = v != "0",
+                "web" => c.web = v != "0",
                 "games_key" => c.games_key = keys(v).unwrap_or((0, 0)),
                 "actions_off" => {
                     let off: Vec<&str> = v.split(',').map(str::trim).collect();
@@ -264,10 +268,10 @@ impl Config {
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nactions_off = {}\n{snippets}{names}",
+            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nweb = {}\nactions_off = {}\n{snippets}{names}",
             self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
-            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, self.quotes as u8, off.join(",")
+            self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, self.quotes as u8, self.web as u8, off.join(",")
         )
     }
 
@@ -396,6 +400,7 @@ mod tests {
             clip_key: (1, 0x56),
             games: false,
             quotes: false,
+            web: false,
             games_key: (1, 0x47),
             acts: [true, false, true, true, true, false],
             ..Default::default()
