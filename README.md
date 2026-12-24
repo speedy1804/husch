@@ -93,6 +93,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.
   Also answers `20% of 100`, `20 of 80 in %`, `20 is 25% of` and `from 80 to 100` (the change in percent).
   The settings page "Calculator" shows clickable examples and a field to try them out
+- Number systems: `100 in binary`, `1001 in decimal`, `17 octal in hex` and every other direction
 - Unit converter, such as `10 cm to inches` or `20 °C in F`
 - Currencies, crypto and stocks: `50 USD in EUR`, `0.5 BTC` or `stock apple` open the current rate on Google in your browser,
   only when you press Enter. Husch itself never fetches rates. Can be turned off on the settings page "Calculator"

@@ -21,8 +21,12 @@ type Res<T> = Result<T, Error>;
 const LIMIT: usize = 200;
 
 impl Num {
-    fn int(i: i128) -> Self {
+    pub fn int(i: i128) -> Self {
         Self { f: i as f64, int: Some(i) }
+    }
+    /// Der genaue Wert, wenn es eine ganze Zahl ist
+    pub fn whole(&self) -> Option<i128> {
+        self.int
     }
     pub fn real(f: f64) -> Self {
         let whole = f.fract() == 0.0 && f.abs() < 9e15;
@@ -120,8 +124,12 @@ fn lex(s: &str) -> Res<Vec<Tok>> {
         i += 1;
         let op = match c[at] {
             x if x.is_whitespace() => continue,
-            '0' if matches!(c.get(i), Some('x' | 'b')) && c.get(i + 1).is_some_and(char::is_ascii_hexdigit) => {
-                let radix = if c[i] == 'x' { 16 } else { 2 };
+            '0' if matches!(c.get(i), Some('x' | 'b' | 'o')) && c.get(i + 1).is_some_and(char::is_ascii_hexdigit) => {
+                let radix = match c[i] {
+                    'x' => 16,
+                    'o' => 8,
+                    _ => 2,
+                };
                 i += 1;
                 let from = i;
                 while c.get(i).is_some_and(char::is_ascii_alphanumeric) {
@@ -344,7 +352,7 @@ pub fn eval(s: &str) -> Res<Num> {
     while matches!(t.last(), Some(Tok::Op(c)) if !matches!(c, ')' | '%')) {
         t.pop();
     }
-    let hex = s.trim().to_lowercase().starts_with("0x") || s.trim().to_lowercase().starts_with("0b");
+    let hex = ["0x", "0b", "0o"].iter().any(|p| s.trim().to_lowercase().starts_with(p));
     let calc = t.iter().skip(1).any(|t| matches!(t, Tok::Op(c) if !matches!(c, '(' | ')')));
     if !calc && !hex && t.first() != Some(&Tok::Op('r')) {
         return Err(Error::Syntax);
@@ -549,6 +557,7 @@ mod tests {
             ("5²", "25"),
             ("0xff", "255"),
             ("0b101+1", "6"),
+            ("0o17", "15"),
             ("1e3*2", "2.000"),
             ("3-3", "0"),
             ("0*-1,5", "0"),

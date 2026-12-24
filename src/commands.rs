@@ -205,7 +205,7 @@ pub const ALL: &[Command] = &[
         id: "husch:calc",
         de: "Rechner-Beispiele",
         names: &["Calculator Examples", "Taschenrechner", "Währungen", "Kurse", "Currencies", "Exchange rates"],
-        words: "prozent einheiten umrechnen hilfe percent units convert help",
+        words: "prozent einheiten binär oktal hex binary octal umrechnen hilfe percent units convert help",
         glyph: '\u{E8EF}',
     },
     Command {

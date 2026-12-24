@@ -280,7 +280,7 @@ const SPOTS: [Spot; 32] = [
     spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
     spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
     spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
-    spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent einheiten umrechnen beispiele hilfe calculator percent units convert examples help"),
+    spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent einheiten umrechnen binär oktal hex beispiele hilfe binary octal calculator percent units convert examples help"),
     spot(Tab::Calc, Ctl::Quotes, "Kurse im Browser", "währung währungen aktien krypto bitcoin dollar euro wechselkurs google currency stocks crypto exchange rate"),
     spot(Tab::Design, Ctl::Auto, "Automatischer Wechsel", "dunkel hell dark light auto uhrzeit sonne sonnenaufgang sonnenuntergang zeitplan theme sunrise sunset schedule times"),
     spot(Tab::Design, Ctl::Here, "Standort holen", "breitengrad längengrad koordinaten ort location latitude longitude"),
@@ -301,10 +301,10 @@ const SPOTS: [Spot; 32] = [
 /// Beispiele fuer den Rechner: Ueberschrift, dann je vier auf Deutsch und Englisch.
 /// Die Ergebnisse rechnet Husch beim Zeichnen selbst aus.
 const SAMPLES: [(&str, [&str; 4], [&str; 4]); 6] = [
-    ("Grundrechnen", ["12,5 * 4 + 3", "(8 + 4) / 5", "2^10", "wurzel(144)"], ["12.5 * 4 + 3", "(8 + 4) / 5", "2^10", "sqrt(144)"]),
+    ("Grundrechnen", ["12,5 * 4 + 3", "2^10", "wurzel(144)", "17 mod 5"], ["12.5 * 4 + 3", "2^10", "sqrt(144)", "17 mod 5"]),
     ("Prozent", ["20% von 150", "80 + 19%", "100 - 15%", "119 / 119%"], ["20% of 150", "80 + 19%", "100 - 15%", "119 / 119%"]),
     ("Prozent andersherum", ["20 von 80 in %", "20 ist 25% von", "von 80 auf 100", "wie viel % sind 5 von 40"], ["20 of 80 in %", "20 is 25% of", "from 80 to 100", "what % is 5 of 40"]),
-    ("Für Profis", ["17 mod 5", "17 // 5", "2 * pi", "0xff"], ["17 mod 5", "17 // 5", "2 * pi", "0xff"]),
+    ("Zahlensysteme", ["100 in binär", "1001 in dezimal", "1001 binär in oktal", "255 in hex"], ["100 in binary", "1001 in decimal", "1001 binary in octal", "255 in hex"]),
     ("Einheiten", ["10 cm in Zoll", "3 kg in Pfund", "20 °C in °F", "100 km/h in mph"], ["10 cm in inches", "3 kg in pounds", "20 °C in °F", "100 km/h in mph"]),
     ("Kurse im Browser", ["50 USD in EUR", "0,5 BTC", "Bitcoin Kurs", "Aktie Apple"], ["50 EUR in USD", "0.5 BTC", "Bitcoin price", "Stock Apple"]),
 ];
@@ -2620,7 +2620,7 @@ mod tests {
         for (q, want) in [
             ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
-            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("binär", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
         ] {
             let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");

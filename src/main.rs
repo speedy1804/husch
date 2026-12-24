@@ -6,6 +6,7 @@ mod anim;
 mod apps;
 mod autostart;
 mod bar;
+mod bases;
 mod calc;
 mod clips;
 mod commands;
@@ -201,6 +202,15 @@ fn answers(q: &str, mut found: Vec<Item>, quotes: bool) -> Vec<Item> {
         Some(Ok((text, copy))) => found.insert(0, sum(format!("= {text}"), copy)),
         Some(Err(m)) => found.insert(0, sum(m.into(), String::new())),
         None => {
+            if let Some((hits, asked)) = bases::convert(q) {
+                let row = |h: bases::Hit| {
+                    let sub = format!("{} → {}", h.from.label(), h.to.label());
+                    Item { sub: sub.into(), ..item(tr("Zahlensysteme"), tr("Umrechnung"), '\u{E8EF}', h.text, h.copy) }
+                };
+                let at = if asked { 0 } else { found.len() };
+                found.splice(at..at, hits.into_iter().map(row));
+                return found;
+            }
             let Some((hits, asked)) = units::convert(q) else {
                 if let Some(f) = quotes::find(q).filter(|_| quotes) {
                     let at = if f.sure { 0 } else { found.len() };
