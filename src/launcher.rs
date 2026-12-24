@@ -85,6 +85,8 @@ pub enum Action {
     /// Aktion eines Programms: ihre Kennung und die des Programms (fuer das Symbol)
     Act(Rc<str>, Rc<str>),
     Acts(Acts),
+    /// Laufendes Programm beenden: Kennung und Schluessel fuer das Symbol
+    Kill(Rc<str>, Rc<str>),
 }
 
 /// Zeilen unter den Aktionen der Programme
@@ -180,6 +182,8 @@ pub struct Item {
 #[derive(Clone, Copy)]
 pub enum Next {
     Nothing,
+    /// Programm sofort beenden, ohne dass es noch fragen kann
+    Force,
     Search,
     Hide,
     Run,
@@ -298,6 +302,8 @@ pub struct Launcher {
     /// Seite "Fenstergröße"
     pub sizes: bool,
     pub langs: bool,
+    /// Seite "Programm beenden"
+    pub kills: bool,
     /// Seite "Textbausteine"
     pub texts: bool,
     /// Seite "Zwischenablage-Verlauf"
@@ -433,6 +439,7 @@ impl Launcher {
                 sheer: false,
                 sizes: false,
                 langs: false,
+                kills: false,
                 ask: None,
                 texts: false,
                 clips: false,
@@ -667,7 +674,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.sizes || self.langs || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.sizes || self.langs || self.kills || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -795,6 +802,10 @@ impl Launcher {
         let mut asked = std::collections::HashSet::new();
         let ids = self.items.iter().filter_map(|i| match &i.action {
             Action::App(id) | Action::Act(_, id) if asked.insert(id.clone()) && !have.contains_key(id) => Some(id.to_string()),
+            // "F|Pfad" steht fuer das Symbol dieser einen Datei
+            Action::Kill(_, k) if asked.insert(k.clone()) && !have.contains_key(k) => {
+                Some(k.strip_prefix("F|").map_or(k.to_string(), |p| format!("{k}|{p}")))
+            }
             Action::File(p, k) if asked.insert(k.clone()) && !have.contains_key(k) => Some(format!("{k}|{p}")),
             Action::Clip(_, k, p) if !k.is_empty() && asked.insert(k.clone()) && !have.contains_key(k) => {
                 Some(if p.is_empty() { k.to_string() } else { format!("{k}|{p}") })
@@ -1006,6 +1017,7 @@ impl Launcher {
             Some(Action::Names(Names::Save)) => tr("Speichern"),
             Some(Action::Names(Names::Drop)) => tr("Entfernen"),
             Some(Action::App(_) | Action::Cmd(_) | Action::Act(..)) if self.names => tr("Kürzel eingeben"),
+            Some(Action::Kill(..)) => tr("Beenden"),
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
@@ -1078,7 +1090,10 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) => {}
+            }
+            if let Action::Kill(..) = i.action {
+                add(tr("Sofort beenden, ohne zu speichern"), tr("Strg+↵"), Next::Force);
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
@@ -1229,7 +1244,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(fw - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1267,7 +1282,7 @@ impl Launcher {
         let right = if picture.is_some() { fw - VIEW_W - 24.0 } else { fw };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1550,6 +1565,7 @@ impl Launcher {
             VK_D if cmd => return Ok(Next::Remove),
             VK_ESCAPE | VK_BACK if self.sub() && self.edit.text.is_empty() => return Ok(Next::Leave),
             VK_RETURN if cmd && shift => return Ok(Next::Admin),
+            VK_RETURN if ctrl && self.kills => return Ok(Next::Force),
             VK_RETURN if ctrl && self.clips => return Ok(Next::CopyClip),
             VK_RETURN if ctrl && self.files => return Ok(Next::Reveal),
             VK_C if cmd && shift && self.files => return Ok(Next::CopyPath),
@@ -1785,7 +1801,7 @@ fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::bo
 }
 
 fn draw_item(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {
-    let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _) | Action::Act(_, id)) = a else { return false };
+    let (Action::App(id) | Action::File(_, id) | Action::Clip(_, id, _) | Action::Act(_, id) | Action::Kill(_, id)) = a else { return false };
     draw_icon(icons, c, id, r)
 }
 

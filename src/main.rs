@@ -22,6 +22,7 @@ mod names;
 mod pages;
 mod pictures;
 mod pins;
+mod running;
 mod schedule;
 mod search;
 mod settings;
@@ -126,6 +127,14 @@ struct App {
     hold: bool,
     /// Taste kam, bevor die Treffer zum Text da waren
     later: Option<Next>,
+    /// Laufende Programme mit passendem Eintrag aus `apps`, `None` = noch nicht bekannt
+    running: Option<Vec<Running>>,
+}
+
+struct Running {
+    of: running::Running,
+    /// Kennung und Name aus der Programmliste, falls es dort steht
+    app: Option<(std::rc::Rc<str>, String)>,
 }
 
 thread_local! {
@@ -272,6 +281,12 @@ impl App {
             let items = self.lang_page(q.trim());
             return self.ui.set_items(items, keep);
         }
+        if self.ui.kills {
+            let items = self.kill_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            self.load_icons();
+            return Ok(());
+        }
         if self.ui.sizes {
             let items = self.size_page(q.trim());
             return self.ui.set_items(items, keep);
@@ -284,6 +299,9 @@ impl App {
         }
         if let Some(rest) = self.cfg.file_search(&q) {
             return self.enter_files(rest);
+        }
+        if let Some(rest) = self.cfg.kill_search(&q) {
+            return self.enter_kill(rest);
         }
         let items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q)) };
         self.ui.set_items(items, keep)?;
@@ -321,6 +339,7 @@ impl App {
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
             Cmd::Size => size_text(self.cfg.size),
+            Cmd::Kill => format!("{}  + {}", self.cfg.kill_key, tr("Leertaste")),
             Cmd::Lang => tr(lang::LANGS.iter().find(|l| l.0 == self.cfg.lang).map_or("", |l| l.2)).into(),
             Cmd::Games if self.cfg.games_key != (0, 0) => hotkey_name(self.cfg.games_key),
             Cmd::Clips if !self.cfg.clips => tr("Aus").into(),
@@ -656,6 +675,98 @@ impl App {
         let fits = |i: &Item| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some();
         items.extend([add, manage].into_iter().filter(fits));
         items
+    }
+
+    fn enter_kill(&mut self, text: &str) -> Result<()> {
+        self.leave_sub();
+        self.ui.kills = true;
+        self.ui.edit.set(text);
+        self.ui.empty = tr("Laufende Programme werden gesucht …");
+        running::scan(self.out.clone());
+        self.search(false)?;
+        self.ui.slide_page(true)
+    }
+
+    /// Laufende Programme sind da oder haben sich geaendert.
+    fn show_running(&mut self, all: Vec<running::Running>) -> Result<()> {
+        if !self.ui.kills {
+            return Ok(());
+        }
+        let app = |r: &running::Running| {
+            let a = apps::running(&self.apps, &r.path, &r.name)?;
+            Some((a.id.clone(), a.name.to_string()))
+        };
+        let first = self.running.is_none();
+        self.running = Some(all.into_iter().map(|of| Running { app: app(&of), of }).collect());
+        self.ui.empty = tr("Keine Treffer");
+        let later = self.later.take();
+        self.search(!first)?;
+        // Schneller getippt als gesucht: das Enter gilt jetzt.
+        match later {
+            Some(n) if self.ui.visible => self.act(n),
+            _ => Ok(()),
+        }
+    }
+
+    fn kill_page(&self, q: &str) -> Vec<Item> {
+        let all = self.running.iter().flatten();
+        let mut hits: Vec<(f32, f32, &Running)> = all
+            .filter_map(|r| {
+                // Unbekanntes ohne Fenster sind meist Hilfsprogramme, die zeigt nur die Suche.
+                if q.is_empty() {
+                    return (r.of.open() > 0 || r.app.is_some()).then_some((0.0, 0.0, r));
+                }
+                let of = |t: &str| search::score(q, &search::normalize(t));
+                let own = r.app.as_ref().and_then(|(id, name)| self.with_own(q, id, name, of(name)));
+                let file = of(running::file(&r.of.path.to_lowercase()).trim_end_matches(".exe"));
+                let s = [own, of(&r.of.name), file, of(&r.of.title).map(|s| s - 30.0)].into_iter().flatten().max_by(f32::total_cmp)?;
+                Some((s, if r.of.open() > 0 { s + 5.0 } else { s }, r))
+            })
+            .collect();
+        let least = search::least(hits.iter().map(|h| h.0));
+        hits.retain(|h| h.0 >= least);
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Der Abschnitt mit dem besten Treffer steht oben.
+        let front = hits.first().is_none_or(|h| h.2.of.open() > 0);
+        hits.sort_by_key(|h| (h.2.of.open() > 0) != front);
+        let row = |r: &Running| {
+            let (open, name) = (r.of.open(), r.app.as_ref().map_or(r.of.name.as_str(), |a| &a.1));
+            let sub = match open {
+                1 if r.of.title != name => r.of.title.clone(),
+                0 | 1 => String::new(),
+                n => say!("{n} Fenster", "{n} windows"),
+            };
+            let icon = r.app.as_ref().map_or_else(|| format!("F|{}", r.of.path).into(), |a| a.0.clone());
+            let section = if open > 0 { tr("Offene Programme") } else { tr("Im Hintergrund") };
+            simple(section, name, &sub, '\u{ECAA}', Action::Kill(r.of.id.as_str().into(), icon))
+        };
+        hits.iter().map(|h| row(h.2)).collect()
+    }
+
+    fn kill(&mut self, force: bool) -> Result<()> {
+        let Some(Action::Kill(id, _)) = self.ui.selected() else { return Ok(()) };
+        running::end(self.out.clone(), id.to_string(), force);
+        self.ui.flash = Some(tr("Wird beendet …"));
+        // Weitertippen sucht gleich das naechste.
+        self.ui.edit.select_all();
+        self.ui.paint()
+    }
+
+    fn ended(&mut self, r: std::result::Result<(), running::Stay>) -> Result<()> {
+        let text = match r {
+            Ok(()) => tr("Ist beendet"),
+            Err(running::Stay::Open) => tr("Das Programm fragt noch etwas. Strg+Enter beendet es sofort"),
+            Err(running::Stay::Denied) => tr("Das Programm läuft mit Adminrechten, Husch darf es nicht beenden"),
+        };
+        if self.ui.visible {
+            self.ui.flash = Some(text);
+            return self.ui.paint();
+        }
+        // Zeigt das Programm selbst eine Rueckfrage, sieht man sie schon.
+        if r == Err(running::Stay::Denied) {
+            tray::notify(self.ui.hwnd, tr("Programm nicht beendet"), text);
+        }
+        Ok(())
     }
 
     fn enter_games(&mut self, forward: bool) -> Result<()> {
@@ -1341,7 +1452,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) => return None,
         })
     }
 
@@ -1582,6 +1693,8 @@ impl App {
                 apps::Event::ThemeFailed => {
                     tray::notify(self.ui.hwnd, tr("Umschalten fehlgeschlagen"), tr("Theme oder Wallpaper ließ sich nicht setzen."));
                 }
+                apps::Event::Running(all) => self.show_running(all)?,
+                apps::Event::Ended(r) => self.ended(r)?,
                 apps::Event::IconsDone => {
                     self.loading_icons = false;
                     self.load_icons();
@@ -1653,6 +1766,12 @@ impl App {
         self.ui.sheer = false;
         self.ui.sizes = false;
         self.ui.langs = false;
+        if std::mem::take(&mut self.ui.kills) {
+            self.running = None;
+            self.later = None;
+            self.ui.empty = tr("Keine Treffer");
+            self.ui.drop_file_icons();
+        }
         self.ui.games = false;
         if std::mem::take(&mut self.ui.files) {
             self.files.close();
@@ -1733,7 +1852,7 @@ impl App {
         // Ein halb fertiger Textbaustein soll nicht verloren gehen, wenn man kurz woanders etwas kopiert.
         let limit = Duration::from_secs(if self.draft.is_some() || self.naming.is_some() { 120 } else { self.cfg.resume as u64 });
         let resume = std::mem::take(&mut self.back)
-            | self.closed.take().is_some_and(|t| self.ui.sub() && self.ui.ask.is_none() && t.elapsed() < limit);
+            | self.closed.take().is_some_and(|t| self.ui.sub() && self.ui.ask.is_none() && !self.ui.kills && t.elapsed() < limit);
         if !resume {
             self.leave_sub();
         }
@@ -1794,7 +1913,12 @@ impl App {
             self.later = Some(n);
             return Ok(());
         }
+        if self.ui.kills && self.running.is_none() && matches!(n, Next::Run | Next::Force) {
+            self.later = Some(n);
+            return Ok(());
+        }
         match n {
+            Next::Force => self.kill(true),
             Next::Leave if self.draft.is_some() => {
                 self.keep_input();
                 match &mut self.draft {
@@ -1986,6 +2110,13 @@ impl App {
                 if let Action::Lang(l) = a {
                     return self.change(|c| c.lang = l);
                 }
+                if let Action::Kill(..) = a {
+                    return self.kill(false);
+                }
+                if a == Action::Cmd(Cmd::Kill) {
+                    self.usage.add("husch:kill");
+                    return self.enter_kill("");
+                }
                 if a == Action::Cmd(Cmd::Size) {
                     self.usage.add("husch:size");
                     return self.enter_size();
@@ -2090,7 +2221,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Sys(s) => apps::system(self.out.clone(), s),
             Cmd::Page(uri) => apps::show_settings(uri),
@@ -2548,13 +2679,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later } = old;
+    let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read(), cfg.glass) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later };
+            let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running };
             app.show_acts();
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
@@ -2755,6 +2886,7 @@ fn run() -> Result<()> {
             locating: false,
             hold: false,
             later: None,
+            running: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(App::rescan);

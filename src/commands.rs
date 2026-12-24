@@ -34,6 +34,8 @@ pub enum Cmd {
     Export,
     Import,
     Quit,
+    /// Seite mit den laufenden Programmen, um sie zu beenden
+    Kill,
     Sys(Sys),
     /// Seite der Windows-Einstellungen
     Page(&'static str),
@@ -130,6 +132,14 @@ pub const ALL: &[Command] = &[
         glyph: '\u{E7FC}',
     },
     crate::actions::PAGE,
+    Command {
+        cmd: Cmd::Kill,
+        id: "husch:kill",
+        de: "Programm beenden",
+        names: &["Kill", "Kill Process", "Force Quit App", "Programm schließen"],
+        words: "app close exit task manager prozess process abschiessen taskkill",
+        glyph: '\u{E711}',
+    },
     Command {
         cmd: Cmd::Files,
         id: "husch:files",
@@ -377,6 +387,10 @@ mod tests {
             ("lauter", Cmd::Sys(Sys::Louder)),
             ("leiser", Cmd::Sys(Sys::Quieter)),
             ("sprache", Cmd::Lang),
+            ("kill", Cmd::Kill),
+            ("programm b", Cmd::Kill),
+            ("programm schl", Cmd::Kill),
+            ("husch be", Cmd::Quit),
             ("fenstergr", Cmd::Size),
             ("window size", Cmd::Size),
             ("reset window", Cmd::ResetSize),

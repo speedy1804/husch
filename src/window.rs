@@ -63,12 +63,17 @@ pub fn suitable(h: HWND) -> bool {
         let mut name = [0u16; 64];
         let n = GetClassNameW(h, &mut name) as usize;
         let name = String::from_utf16_lossy(&name[..n]);
-        !matches!(
-            name.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
-                | "XamlExplorerHostIslandWindow" | "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow"
-        )
+        !is_shell(&name)
     }
+}
+
+/// Fensterklasse, die zu Desktop und Taskleiste gehoert
+pub fn is_shell(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow" | "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow"
+    )
 }
 
 /// Aktives Fenster; ist es die Taskleiste oder der Desktop, das oberste normale Fenster.

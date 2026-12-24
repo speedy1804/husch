@@ -48,6 +48,10 @@ pub enum Event {
     Game(bool, String),
     Icon(String, u32, Option<Pixels>),
     IconsDone,
+    /// Laufende Programme
+    Running(Vec<crate::running::Running>),
+    /// Ein Programm sollte beendet werden.
+    Ended(std::result::Result<(), crate::running::Stay>),
     ThemeFailed,
     /// Windows hat einen Systembefehl abgelehnt.
     SystemFailed,
@@ -272,6 +276,29 @@ pub fn build(raw: &[Raw], marks: &Marks) -> Vec<App> {
     }
     v.sort_by(|a, b| a.key.cmp(&b.key));
     v
+}
+
+/// Eintrag der Programmliste zu einem laufenden Programm: Pfad der Exe und wie sie sich nennt
+pub fn running<'a>(all: &'a [App], path: &str, name: &str) -> Option<&'a App> {
+    let low = path.to_lowercase();
+    // Store-Apps: aus "...\WindowsApps\Name_1.0_x64__Kennung\..." wird "Name_Kennung!"
+    let store = low.split_once("\\windowsapps\\").and_then(|x| x.1.split('\\').next()).and_then(|p| {
+        Some(format!("{}_{}!", p.split('_').next()?, p.rsplit('_').next()?))
+    });
+    if let Some(s) = &store {
+        return all.iter().find(|a| a.id.to_lowercase().starts_with(s));
+    }
+    let key = normalize(name);
+    if let Some(a) = all.iter().find(|a| a.key == key) {
+        return Some(a);
+    }
+    let file = low.rsplit('\\').next().filter(|f| !f.is_empty())?;
+    let same = |a: &&App| {
+        let id = a.id.to_lowercase();
+        id.strip_suffix(file).is_some_and(|x| x.ends_with('\\')) || id.contains(&format!(".{file}."))
+    };
+    // Mehrere Eintraege fuer dieselbe Exe: der mit dem kuerzesten Namen ist das Programm selbst.
+    all.iter().filter(same).min_by_key(|a| a.key.len())
 }
 
 fn target(id: &str) -> HSTRING {
@@ -757,5 +784,18 @@ mod tests {
         let good = all.iter().take(20).filter(|a| icon(&a.0, 30).is_ok_and(|p| p.data.iter().any(|b| *b != 0))).count();
         println!("{} Apps, {good} von 20 Symbolen", all.len());
         assert!(good >= 15);
+    }
+
+    #[test]
+    fn matches_running() {
+        let ids = [("Microsoft.Office.WINWORD.EXE.15", "Word"), ("F0DC299D809B9700", "Zen"), ("{6D80}\\\\ShareX\\\\ShareX.exe", "ShareX"), ("Ms.Calc_8wek!App", "Rechner")];
+        let raw: Vec<Raw> = ids.map(|(i, n)| (i.replace("\\\\", "\\"), n.into(), String::new())).into();
+        let all = build(&raw, &Marks::default());
+        let of = |p: &str, n: &str| running(&all, p, n).map(|a| a.name.to_string());
+        assert_eq!(of(r"C:\Office\WINWORD.EXE", "Microsoft Word").as_deref(), Some("Word"));
+        assert_eq!(of(r"C:\Zen\zen.exe", "Zen").as_deref(), Some("Zen"));
+        assert_eq!(of(r"C:\ShareX\ShareX.exe", "Bildschirmfotos").as_deref(), Some("ShareX"));
+        assert_eq!(of(r"C:\Program Files\WindowsApps\Ms.Calc_11.2_x64__8wek\calc.exe", "x").as_deref(), Some("Rechner"));
+        assert_eq!((of(r"C:\a\X.exe", "Egal"), of("", "")), (None, None));
     }
 }

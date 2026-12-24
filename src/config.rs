@@ -43,6 +43,8 @@ pub struct Config {
     pub size: (u32, u32),
     /// Kuerzel, das im Suchfeld die Dateisuche oeffnet
     pub file_key: String,
+    /// Wort, das mit der Leertaste die Seite zum Beenden von Programmen oeffnet
+    pub kill_key: String,
     /// Sofort oeffnen statt erst nach der Leertaste
     pub file_now: bool,
     /// So viele Sekunden nach dem Schliessen geht es in der Dateisuche weiter, 0 = nie
@@ -85,6 +87,7 @@ impl Default for Config {
             glass: GLASS,
             size: SIZE,
             file_key: "'".into(),
+            kill_key: "kill".into(),
             file_now: false,
             resume: 60,
             auto: Auto::Off,
@@ -152,6 +155,20 @@ pub fn valid_key(s: &str) -> bool {
     (1..=5).contains(&s.chars().count()) && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Was hinter dem Kuerzel steht, Gross- und Kleinschreibung egal
+fn after<'a>(key: &str, text: &'a str) -> Option<&'a str> {
+    // Das typografische Apostroph zaehlt wie das gerade.
+    let same = |a: char, b: char| a == b || (a == '’' && b == '\'');
+    let mut rest = text.chars();
+    for k in crate::index::lower(key).chars() {
+        let c = rest.next()?;
+        if !same(crate::index::lower(c.encode_utf8(&mut [0; 4])).chars().next()?, k) {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
 impl Config {
     pub fn shows(&self, g: Group) -> bool {
         self.acts[g as usize]
@@ -168,17 +185,13 @@ impl Config {
 
     /// Text hinter dem Kuerzel, wenn die Eingabe damit die Dateisuche oeffnet.
     pub fn file_search<'a>(&self, text: &'a str) -> Option<&'a str> {
-        let key = crate::index::lower(&self.file_key);
-        // Das typografische Apostroph zaehlt wie das gerade.
-        let same = |a: char, b: char| a == b || (a == '’' && b == '\'');
-        let mut rest = text.chars();
-        for k in key.chars() {
-            let c = rest.next()?;
-            if !same(crate::index::lower(c.encode_utf8(&mut [0; 4])).chars().next()?, k) {
-                return None;
-            }
-        }
-        if self.file_now { Some(rest.as_str()) } else { rest.as_str().strip_prefix(' ') }
+        let rest = after(&self.file_key, text)?;
+        if self.file_now { Some(rest) } else { rest.strip_prefix(' ') }
+    }
+
+    /// Dasselbe fuer die Seite zum Beenden: "kill discord"
+    pub fn kill_search<'a>(&self, text: &'a str) -> Option<&'a str> {
+        after(&self.kill_key, text)?.strip_prefix(' ')
     }
 
     pub fn parse(text: &str) -> Self {
@@ -208,6 +221,7 @@ impl Config {
                 "glass" => c.glass = parse_glass(v).unwrap_or(c.glass),
                 "size" => c.size = parse_size(v).unwrap_or(c.size),
                 "file_key" if valid_key(v) => c.file_key = v.into(),
+                "kill_key" if valid_key(v) => c.kill_key = v.into(),
                 "file_now" => c.file_now = v == "1",
                 "resume" => c.resume = parse_resume(v).unwrap_or(c.resume),
                 "auto" => {
@@ -246,8 +260,8 @@ impl Config {
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nsize = {}x{}\nfile_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nactions_off = {}\n{snippets}{names}",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.size.0, self.size.1, self.file_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
+            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nactions_off = {}\n{snippets}{names}",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, off.join(",")
         )
@@ -352,6 +366,7 @@ mod tests {
         assert_eq!((c.file_search("'"), c.file_search("'a"), c.file_search("")), (Some(""), Some("a"), None));
         (c.file_key, c.file_now) = ("Äf".into(), false);
         assert_eq!((c.file_search("äF x"), c.file_search("äfx")), (Some("x"), None));
+        assert_eq!((c.kill_search("Kill disc"), c.kill_search("kill"), c.kill_search("killer x")), (Some("disc"), None, None));
         assert!(valid_key("ß") && !valid_key("") && !valid_key("a b") && !valid_key("123456"));
         assert_eq!(Config::parse("file_key = \n").file_key, "'");
     }
@@ -364,6 +379,7 @@ mod tests {
             glass: 0,
             size: (900, 600),
             file_key: "=ß".into(),
+            kill_key: "weg".into(),
             file_now: true,
             resume: 0,
             auto: Auto::Sun,

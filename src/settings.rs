@@ -107,6 +107,8 @@ enum Ctl {
     Hotkey,
     Autostart,
     Percent,
+    /// Wort fuer "Programm beenden"
+    KillKey,
     /// Fenstermodus, `true` = kompakt
     Mode(bool),
     Favorites,
@@ -161,7 +163,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 104 + HITS;
+    const COUNT: usize = 105 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -187,7 +189,8 @@ impl Ctl {
             Ctl::Wide => 101,
             Ctl::High => 102,
             Ctl::ResetSize => 103,
-            Ctl::Hit(n) => 104 + n as usize,
+            Ctl::KillKey => 104,
+            Ctl::Hit(n) => 105 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -210,7 +213,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
+        matches!(self, Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find)
     }
 
     /// Zeile der Textbausteine
@@ -246,7 +249,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 28] = [
+const SPOTS: [Spot; 29] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Export, "Einstellungen übertragen", "exportieren importieren export import sichern backup datei zweites gerät laptop"),
@@ -258,6 +261,7 @@ const SPOTS: [Spot; 28] = [
     spot(Tab::View, Ctl::Wide, "Größe des Suchfensters", "fenstergröße breite höhe launcher zurücksetzen standard width height resize reset"),
     spot(Tab::View, Ctl::Resume, "Nach dem Schließen im Untermenü bleiben", "sekunden zurück startseite merken seconds timeout"),
     spot(Tab::Windows, Ctl::Percent, "Größe bei „Fast maximieren“", "prozent fenster percent window size"),
+    spot(Tab::Windows, Ctl::KillKey, "Kürzel zum Beenden von Programmen", "kill schließen programm app close quit process"),
     spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
     spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
     spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
@@ -377,6 +381,7 @@ pub struct Settings {
     autostart: bool,
     percent: Edit,
     file_key: Edit,
+    kill_key: Edit,
     resume: Edit,
     wide: Edit,
     high: Edit,
@@ -616,6 +621,7 @@ impl Settings {
                     autostart: on,
                     percent: Edit::default(),
                     file_key: Edit::default(),
+                    kill_key: Edit::default(),
                     resume: Edit::default(),
                     wide: Edit::default(),
                     high: Edit::default(),
@@ -693,6 +699,7 @@ impl Settings {
 
     fn fill_fields(&mut self) {
         self.percent.set(&self.cfg.percent.to_string());
+        self.kill_key.set(&self.cfg.kill_key);
         self.file_key.set(&self.cfg.file_key);
         self.resume.set(&self.cfg.resume.to_string());
         self.wide.set(&self.cfg.size.0.to_string());
@@ -795,6 +802,7 @@ impl Settings {
         match c {
             Ctl::Percent => Some(&mut self.percent),
             Ctl::FileKey => Some(&mut self.file_key),
+            Ctl::KillKey => Some(&mut self.kill_key),
             Ctl::Resume => Some(&mut self.resume),
             Ctl::Wide => Some(&mut self.wide),
             Ctl::High => Some(&mut self.high),
@@ -820,6 +828,7 @@ impl Settings {
             Ctl::High => within(&self.high, HIGH).is_some(),
             Ctl::ClipDays => parse_days(&self.days.string()).is_some(),
             Ctl::FileKey => valid_key(self.file_key.string().trim()),
+            Ctl::KillKey => valid_key(self.kill_key.string().trim()),
             Ctl::FieldA => ok(&self.a, 90.0),
             Ctl::FieldB => ok(&self.b, 180.0),
             _ => true,
@@ -835,6 +844,9 @@ impl Settings {
         self.cfg.resume = parse_resume(&self.resume.string()).unwrap_or(old.resume);
         self.cfg.size = (within(&self.wide, WIDE).unwrap_or(old.size.0), within(&self.high, HIGH).unwrap_or(old.size.1));
         self.cfg.clip_days = parse_days(&self.days.string()).unwrap_or(old.clip_days);
+        if self.valid(Ctl::KillKey) {
+            self.cfg.kill_key = self.kill_key.string().trim().into();
+        }
         if self.valid(Ctl::FileKey) {
             self.cfg.file_key = self.file_key.string().trim().into();
         }
@@ -1084,7 +1096,7 @@ impl Settings {
                 wide(Ctl::Lang, row(3.0), 270.0, 0.0),
                 (Ctl::Latest, rect(r - 208.0, H - 40.0, r, H - 10.0)),
             ],
-            Tab::Windows => vec![wide(Ctl::Percent, row(0.0), 64.0, 0.0)],
+            Tab::Windows => vec![wide(Ctl::Percent, row(0.0), 64.0, 0.0), wide(Ctl::KillKey, row(1.0), 64.0, 0.0)],
             Tab::View => {
                 let below = TOP + MODE_H + STEP - ROW;
                 vec![
@@ -1229,7 +1241,7 @@ impl Settings {
         let (bar, grab, on_bar) = (self.bar(), self.grab, self.on_bar);
         let status = self.status();
         let ok = |c| self.valid(c);
-        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays), ok(Ctl::Wide), ok(Ctl::High)];
+        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays), ok(Ctl::Wide), ok(Ctl::High), ok(Ctl::KillKey)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
         let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
         // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
@@ -1324,7 +1336,10 @@ impl Settings {
                     row(nth(2.0), tr("Einstellungen übertragen"), tr("Als Datei, zum Beispiel für ein zweites Gerät"));
                     row(nth(3.0), tr("Sprache"), tr("Automatisch nimmt die Sprache von Windows"));
                 }
-                Tab::Windows => row(nth(0.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100")),
+                Tab::Windows => {
+                    row(nth(0.0), tr("Größe bei „Fast maximieren“"), tr("In Prozent des Bildschirms, 50 bis 100"));
+                    row(nth(1.0), tr("Kürzel zum Beenden von Programmen"), tr("Im Suchfeld eintippen, dann Leertaste und den Namen"));
+                }
                 Tab::View => {
                     row_h(TOP, MODE_H, tr("Fenstermodus"), tr("Ansicht beim Öffnen von Husch"));
                     let y = TOP + MODE_H + STEP - ROW;
@@ -1588,11 +1603,12 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
+                    Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Find => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
+                            Ctl::KillKey => (&self.kill_key, valid[8]),
                             Ctl::Resume => (er, valid[4]),
                             Ctl::Wide => (&self.wide, valid[6]),
                             Ctl::High => (&self.high, valid[7]),
@@ -1795,6 +1811,9 @@ impl Settings {
     fn move_focus(&mut self, to: Option<Ctl>) -> Reply {
         let changed = self.commit();
         // Ein leeres oder zu langes Kuerzel gilt nicht, dann steht wieder das alte da.
+        if self.focus == Some(Ctl::KillKey) && !self.valid(Ctl::KillKey) {
+            self.kill_key.set(&self.cfg.kill_key);
+        }
         if self.focus == Some(Ctl::FileKey) && !self.valid(Ctl::FileKey) {
             self.file_key.set(&self.cfg.file_key);
         }
@@ -2047,6 +2066,7 @@ impl Settings {
         let e = match c {
             Ctl::Percent => &self.percent,
             Ctl::FileKey => &self.file_key,
+            Ctl::KillKey => &self.kill_key,
             Ctl::Resume => &self.resume,
             Ctl::Wide => &self.wide,
             Ctl::High => &self.high,
@@ -2451,7 +2471,7 @@ mod tests {
     #[test]
     fn finds_settings() {
         for (q, want) in [
-            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent),
+            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
             ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest),
         ] {
