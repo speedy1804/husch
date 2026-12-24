@@ -1372,50 +1372,65 @@ impl App {
     }
 
     fn find(&self, q: &str) -> Vec<Item> {
-        let mut apps: Vec<(f32, &apps::App)> = self
+        // Je Treffer: wie gut der Text passt, und dasselbe mit der Nutzung
+        type Rated<'a, T> = Vec<(f32, f32, &'a T)>;
+        let rate = |s: f32, id: &str| (s, s + self.usage.boost(id));
+        let mut apps: Rated<apps::App> = self
             .apps
             .iter()
             .filter_map(|a| {
-                let mut s = self.with_own(q, &a.id, &a.name, search::score(q, &a.key))? + self.usage.boost(&a.id);
+                let (s, mut all) = rate(self.with_own(q, &a.id, &a.name, search::score(q, &a.key))?, &a.id);
                 let n = a.name.to_lowercase();
                 if n.contains("uninstall") || n.contains("deinstall") {
-                    s -= 40.0;
+                    all -= 40.0;
                 }
-                Some((s, a))
+                Some((s, all, a))
             })
             .collect();
-        let mut cmds: Vec<(f32, &commands::Command)> = commands::ALL
-            .iter()
-            .chain(commands::SYSTEM)
-            .filter_map(|c| Some((self.with_own(q, c.id, c.title(), c.score(q))? + self.usage.boost(c.id), c)))
-            .collect();
-        let mut pages: Vec<(f32, &commands::Command)> =
-            pages::ALL.iter().filter_map(|c| Some((self.with_own(q, c.id, c.title(), pages::score(c, q))? + self.usage.boost(c.id), c))).collect();
-        apps.sort_by(|a, b| b.0.total_cmp(&a.0));
-        cmds.sort_by(|a, b| b.0.total_cmp(&a.0));
-        pages.sort_by(|a, b| b.0.total_cmp(&a.0));
-        apps.truncate(30);
-        pages.truncate(6);
-        // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
-        let best = |s: Option<f32>| s.unwrap_or(f32::MIN);
-        let mut texts: Vec<(f32, &snippets::Snippet)> = self
+        let command = |c: &'static commands::Command, s: Option<f32>| {
+            let (s, all) = rate(self.with_own(q, c.id, c.title(), s)?, c.id);
+            Some((s, all, c))
+        };
+        let mut cmds: Rated<commands::Command> =
+            commands::ALL.iter().chain(commands::SYSTEM).filter_map(|c| command(c, c.score(q))).collect();
+        let mut pages: Rated<commands::Command> = pages::ALL.iter().filter_map(|c| command(c, pages::score(c, q))).collect();
+        let mut texts: Rated<snippets::Snippet> = self
             .texts()
             .filter_map(|s| {
                 let name = search::score(q, &search::normalize(&s.title()));
                 let text = search::score(q, &search::normalize(&s.preview())).filter(|v| *v > 50.0).map(|v| v - 10.0);
-                Some((name.into_iter().chain(text).max_by(f32::total_cmp)? + self.usage.boost(&s.id()), s))
+                let (v, all) = rate(name.into_iter().chain(text).max_by(f32::total_cmp)?, &s.id());
+                Some((v, all, s))
             })
             .collect();
-        texts.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut acts = self.rated_acts(q);
+        let mut acts: Rated<actions::Act> = self
+            .shown_acts()
+            .filter_map(|a| {
+                let (s, all) = rate(self.with_own(q, &a.id, &a.title, a.score(q))?, &a.id);
+                Some((s, all, a))
+            })
+            .collect();
+
+        fn scores<'a, T>(v: &'a Rated<T>) -> impl Iterator<Item = f32> + 'a {
+            v.iter().map(|x| x.0)
+        }
+        let every = scores(&apps).chain(scores(&cmds)).chain(scores(&pages)).chain(scores(&texts)).chain(scores(&acts));
+        let least = search::least(every);
+        /// Sortiert und liefert die Guete des besten Treffers.
+        fn top<T>(v: &mut Rated<T>, least: f32, most: usize) -> f32 {
+            v.retain(|x| x.0 >= least);
+            v.sort_by(|a, b| b.1.total_cmp(&a.1));
+            v.truncate(most);
+            v.first().map_or(f32::MIN, |x| x.1)
+        }
+        // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
         // "neues" passt auf jeden Browser, das soll nicht alles andere verdraengen.
-        acts.truncate(8);
         let mut all: [(f32, Vec<Item>); 5] = [
-            (best(texts.first().map(|x| x.0)), texts.iter().map(|x| self.text_item(x.1)).collect()),
-            (best(cmds.first().map(|x| x.0)), cmds.iter().map(|x| self.cmd_item(x.1, tr("Befehle"))).collect()),
-            (best(apps.first().map(|x| x.0)), apps.iter().map(|x| self.app_item(x.1, "Apps")).collect()),
-            (best(acts.first().map(|x| x.0)), acts.iter().map(|x| self.act_item(x.1, tr("Aktionen"))).collect()),
-            (best(pages.first().map(|x| x.0)), pages.iter().map(|x| self.cmd_item(x.1, tr("Windows-Einstellungen"))).collect()),
+            (top(&mut texts, least, usize::MAX), texts.iter().map(|x| self.text_item(x.2)).collect()),
+            (top(&mut cmds, least, usize::MAX), cmds.iter().map(|x| self.cmd_item(x.2, tr("Befehle"))).collect()),
+            (top(&mut apps, least, 30), apps.iter().map(|x| self.app_item(x.2, "Apps")).collect()),
+            (top(&mut acts, least, 8), acts.iter().map(|x| self.act_item(x.2, tr("Aktionen"))).collect()),
+            (top(&mut pages, least, 6), pages.iter().map(|x| self.cmd_item(x.2, tr("Windows-Einstellungen"))).collect()),
         ];
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         all.into_iter().flat_map(|x| x.1).collect()

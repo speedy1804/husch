@@ -37,9 +37,29 @@ fn one_typo(q: &[char], word: &[char]) -> bool {
         || (q.len() > 1 && w.len() > 1 && q[0] == w[1] && q[1] == w[0] && pre(&q[2..], &w[2..]))
 }
 
+/// Wer den ganzen Namen tippt, meint genau das. Kein noch so oft benutzter anderer Eintrag
+/// (hoechstens `100 + BOOST`) kommt daran vorbei.
+const EXACT: f32 = 140.0;
+/// So viel zaehlt haeufige Nutzung hoechstens.
+const BOOST: f32 = 24.0;
+
+/// Ab hier passt ein Wortanfang oder mehr, darunter nur mit Tippfehler oder Luecken.
+const SURE: f32 = 60.0;
+const LOOSE: f32 = 42.0;
+
+/// Ab dieser Guete zaehlt ein Treffer. Aehnliches hilft bei Vertippern, stoert aber neben echten Treffern.
+pub fn least(scores: impl Iterator<Item = f32>) -> f32 {
+    match scores.fold(0.0, f32::max) {
+        // Der ganze Name steht da: auch Treffer mitten im Wort sind dann Zufall, etwa "Ganzen" bei "zen".
+        s if s >= EXACT - 15.0 => SURE,
+        s if s >= SURE => LOOSE,
+        _ => f32::MIN,
+    }
+}
+
 fn token(q: &[char], t: &[char]) -> Option<f32> {
     if t.starts_with(q) {
-        return Some(if t.len() == q.len() { 110.0 } else { 100.0 });
+        return Some(if t.len() == q.len() { EXACT } else { 100.0 });
     }
     if starts(t).any(|i| t[i..].starts_with(q)) {
         return Some(80.0);
@@ -133,7 +153,7 @@ impl Usage {
         self.0.get(id).map_or(0.0, |e| decayed(*e, now()))
     }
     pub fn boost(&self, id: &str) -> f32 {
-        (8.0 * self.get(id).ln_1p()).min(24.0)
+        (8.0 * self.get(id).ln_1p()).min(BOOST)
     }
     pub fn add(&mut self, id: &str) {
         let t = now();
@@ -170,6 +190,15 @@ mod tests {
         ] {
             assert_eq!(best(q, &all), Some(want), "Suche: {q}");
         }
+        assert_eq!(best("zen", &["Zentrieren", "Zen Private Browsing", "Zen"]), Some("Zen"));
+        let of = |t: &str| score("zen", &normalize(t));
+        assert!(of("Zen").unwrap() > of("Zentrieren").unwrap() + BOOST);
+        // Neben "Zen" stoeren Woerter, in denen nur die Buchstaben vorkommen; ohne echten Treffer helfen sie.
+        let loose = of("Zwischenablage-Verlauf").unwrap();
+        assert!(loose < least([of("Zen").unwrap(), loose].into_iter()) && loose > least([loose].into_iter()));
+        let (inside, start) = (of("Ganzen Bildschirm").unwrap(), of("Zen Private Browsing").unwrap());
+        assert!(inside < least([of("Zen").unwrap()].into_iter()) && start > least([of("Zen").unwrap()].into_iter()));
+        assert!(inside > least([start].into_iter()));
         assert_eq!(best("xyzq", &all), None);
         assert_eq!(best("fast xyz", &all), None);
     }
