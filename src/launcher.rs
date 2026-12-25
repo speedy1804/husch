@@ -70,6 +70,8 @@ pub enum Action {
     Plan(Plan),
     /// Transparenz in Prozent; `None` = in den Einstellungen einstellen
     Glass(Option<u32>),
+    /// Akzentfarbe, innen `None` = die von Windows; aussen `None` = in den Einstellungen einstellen
+    Accent(Option<Option<u32>>),
     /// Eckenradius; `None` = in den Einstellungen einstellen
     Round(Option<u32>),
     /// Groesse des Suchfensters, `None` = in den Einstellungen
@@ -313,6 +315,8 @@ pub struct Launcher {
     pub auto: bool,
     /// Seite "Transparenz"
     pub sheer: bool,
+    /// Seite "Akzentfarbe"
+    pub tints: bool,
     /// Seite "Eckenradius"
     pub rounds: bool,
     /// Seite "Fenstergröße"
@@ -454,6 +458,7 @@ impl Launcher {
                 files: false,
                 auto: false,
                 sheer: false,
+                tints: false,
                 rounds: false,
                 sizes: false,
                 langs: false,
@@ -718,6 +723,16 @@ impl Launcher {
         self.gfx.commit()
     }
 
+    /// Nur die Akzentfarbe aendert sich.
+    pub fn set_accent(&mut self, c: D2D1_COLOR_F) -> Result<()> {
+        if self.theme.accent == c {
+            return Ok(());
+        }
+        self.theme.accent = c;
+        self.paint_static()?;
+        self.paint()
+    }
+
     /// Hintergrund und Auswahlbalken aendern sich nur mit Theme, Transparenz oder Skalierung.
     fn paint_static(&mut self) -> Result<()> {
         let (t, s, glass, round) = (self.look(), self.scale, self.glass, self.inner());
@@ -749,7 +764,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.rounds || self.sizes || self.langs || self.kills || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.tints || self.rounds || self.sizes || self.langs || self.kills || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -1099,7 +1114,7 @@ impl Launcher {
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
-            Some(Action::Glass(Some(_)) | Action::Round(Some(_)) | Action::Size(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
+            Some(Action::Glass(Some(_)) | Action::Round(Some(_)) | Action::Accent(Some(_)) | Action::Size(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
             Some(Action::Plan(Plan::Wall(_))) => tr("Bild auswählen"),
             Some(Action::Plan(Plan::Here)) => tr("Standort ermitteln"),
             Some(Action::Sure(_)) => tr("Auswählen"),
@@ -1168,7 +1183,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
@@ -1319,7 +1334,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(fw - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.rounds { tr("Stufe wählen oder Zahl von 0 bis 30 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.tints { tr("Farbe wählen oder eingeben, z. B. #3B82F6 …") } else if self.rounds { tr("Stufe wählen oder Zahl von 0 bis 30 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1357,7 +1372,7 @@ impl Launcher {
         let right = if picture.is_some() { fw - VIEW_W - 24.0 } else { fw };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.rounds { "\u{F16B}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.tints { "\u{EF3C}" } else if self.rounds { "\u{F16B}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1401,7 +1416,9 @@ impl Launcher {
                     let y = y + shift(i);
                     if !draw_item(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
                         let mut b = [0u8; 4];
-                        c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), t.text());
+                        // Farben zeigen sich selbst.
+                        let ink = if let Action::Accent(Some(own)) = it.action { crate::theme::accent(t.dark, own) } else { t.text() };
+                        c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), ink);
                     }
                     let kw = g.width(it.kind, &f.small);
                     let room = right - 50.0 - kw - 56.0;

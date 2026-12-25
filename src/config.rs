@@ -43,6 +43,8 @@ pub struct Config {
     pub favorites: bool,
     /// Transparenz des Suchfensters in Prozent, 0 = deckend
     pub glass: u32,
+    /// Eigene Akzentfarbe, `None` = die von Windows
+    pub accent: Option<u32>,
     /// Eckenradius des Suchfensters, 0 = eckig
     pub round: u32,
     /// Breite und Hoehe des Suchfensters
@@ -96,6 +98,7 @@ impl Default for Config {
             favorites: true,
             glass: GLASS,
             round: ROUND,
+            accent: None,
             size: SIZE,
             file_key: "'".into(),
             kill_key: "kill".into(),
@@ -146,6 +149,24 @@ pub fn valid_hotkey((m, vk): (u32, u32)) -> bool {
 
 pub fn parse_resume(s: &str) -> Option<u32> {
     s.trim().parse().ok().filter(|s| *s <= 120)
+}
+
+/// "#3B82F6" oder kurz "#38f"
+pub fn parse_color(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    if !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(s, 16).ok()?;
+    match s.len() {
+        6 => Some(n),
+        3 => Some((n >> 8) * 0x110000 + (n >> 4 & 15) * 0x1100 + (n & 15) * 0x11),
+        _ => None,
+    }
+}
+
+pub fn hex(c: u32) -> String {
+    format!("#{c:06X}")
 }
 
 pub fn parse_round(s: &str) -> Option<u32> {
@@ -238,6 +259,7 @@ impl Config {
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
+                "accent" => c.accent = parse_color(v),
                 "round" => c.round = parse_round(v).unwrap_or(c.round),
                 "glass" => c.glass = parse_glass(v).unwrap_or(c.glass),
                 "size" => c.size = parse_size(v).unwrap_or(c.size),
@@ -281,8 +303,8 @@ impl Config {
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nround = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nweb = {}\nactions_off = {}\n{snippets}{names}",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.round, self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
+            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nround = {}\naccent = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nweb = {}\nactions_off = {}\n{snippets}{names}",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.round, self.accent.map(hex).unwrap_or_default(), self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, self.quotes as u8, self.web as u8, off.join(",")
         )
@@ -399,6 +421,7 @@ mod tests {
             favorites: false,
             glass: 0,
             round: 0,
+            accent: Some(0x00FF1A),
             size: (900, 600),
             file_key: "=ß".into(),
             kill_key: "weg".into(),
@@ -420,12 +443,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);
-        let d = Config::parse("percent=900\nsize=100x100\nglass=101\nround=31\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
+        let d = Config::parse("percent=900\nsize=100x100\nglass=101\nround=31\naccent=#12\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
         assert_eq!(d, Config::default());
         assert_eq!(parse_coord("48,137", 90.0), Some(48.137));
         assert_eq!(parse_coord("NaN", 90.0), None);
         assert_eq!(parse_time("7:05"), Some(425));
         assert_eq!([parse_size("900 x 600"), parse_size("900×600"), parse_size("900 600"), parse_size("900"), parse_size("9000x600"), parse_size("900x600x3")], [Some((900, 600)), Some((900, 600)), Some((900, 600)), None, None, None]);
+        assert_eq!([parse_color("#3b82F6"), parse_color("38f"), parse_color("#38ff"), parse_color("rot"), parse_color("+12345"), parse_color("")], [Some(0x3B82F6), Some(0x3388FF), None, None, None, None]);
         assert_eq!((parse_round("12"), parse_round("30 px"), parse_round("31"), parse_round("-1")), (Some(12), Some(30), None, None));
         assert_eq!((parse_glass("30 %"), parse_glass("100"), parse_glass("101"), parse_glass("-1")), (Some(30), Some(100), None, None));
     }

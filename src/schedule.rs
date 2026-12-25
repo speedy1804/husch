@@ -16,7 +16,7 @@ const DAY: i64 = 86400;
 /// Ein Wechsel: Zeitpunkt (Unix-Sekunden) und ob es danach dunkel ist.
 pub type Change = (i64, bool);
 
-fn days(y: i64, m: i64, d: i64) -> i64 {
+pub fn days(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -24,7 +24,7 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-fn civil(z: i64) -> (i64, i64, i64) {
+pub fn civil(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -57,7 +57,7 @@ fn from_system(s: &SYSTEMTIME) -> i64 {
 }
 
 /// Ortszeit <-> UTC macht Windows, damit die Sommerzeit stimmt.
-fn utc_to_local(t: i64) -> i64 {
+pub fn utc_to_local(t: i64) -> i64 {
     let mut l = SYSTEMTIME::default();
     match unsafe { SystemTimeToTzSpecificLocalTime(None, &to_system(t), &mut l) } {
         Ok(()) => from_system(&l),

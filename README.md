@@ -67,6 +67,9 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   steps) or as a slider in the settings
 - Corner radius of the search window from square to fully round (0 to 30 px), as the command "Corner radius" or as a slider
   in the settings. Windows only offers square and 8 px, so Husch draws blur, border and shadow itself for all other values
+- Accent color just for Husch: eight colors or any hex value like `#3B82F6`, as the command "Accent color" with a live
+  preview or in the settings. The default is the accent color of Windows. Colors that would be hard to see are
+  lightened or darkened a little
 - Kill running apps: type "kill" and a space, then the name (such as "kill discord"), or use the "Kill app" command.
   Enter ends the whole process at once, like "End task" in the Task Manager, so unsaved work is lost. Windows Explorer
   restarts afterwards. The word "kill" can be changed in the settings under "Window management"
@@ -95,6 +98,8 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.
   Also answers `20% of 100`, `20 of 80 in %`, `20 is 25% of` and `from 80 to 100` (the change in percent).
   The settings page "Calculator" shows clickable examples and a field to try them out
+- Dates and times: `days until 24.12.`, `weeks until Easter`, `today + 90 days`, `3 weeks ago`, `15:30 + 2h 45min`,
+  `8:15 to 16:45 - 45 min` or `24.12.2026 - 1.3.2026`. Dates are day first (`24.12.`), `2026-12-24` or `Dec 24`
 - Number systems: `100 in binary`, `1001 in decimal`, `17 octal in hex` and every other direction
 - Unit converter, such as `10 cm to inches` or `20 °C in F`
 - Currencies, crypto and stocks: `50 USD in EUR`, `0.5 BTC` or `stock apple` open the current rate on Google in your browser,

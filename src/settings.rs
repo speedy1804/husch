@@ -6,7 +6,7 @@ use crate::{
     bar::Bar,
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, GLASS, ROUND, ROUNDEST, HIGH, SIZE, WIDE, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
+    config::{Auto, Config, GLASS, ROUND, ROUNDEST, HIGH, SIZE, WIDE, format_time, hex, parse_color, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -16,7 +16,7 @@ use crate::{
     names::{self, Name},
     search,
     snippets::{self, Snippet},
-    theme::{Theme, rgba},
+    theme::{self, COLORS, Theme, rgba},
 };
 use std::{
     cell::RefCell,
@@ -116,6 +116,9 @@ enum Ctl {
     Favorites,
     /// Regler fuer die Transparenz des Suchfensters
     Glass,
+    /// Felder mit Akzentfarben und die eigene als Hex-Wert
+    Accent,
+    Hex,
     /// Regler fuer die Ecken des Suchfensters und zurueck auf den Standard
     Round,
     ResetRound,
@@ -176,7 +179,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 135 + HITS;
+    const COUNT: usize = 137 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -209,7 +212,9 @@ impl Ctl {
             Ctl::Web => 132,
             Ctl::Round => 133,
             Ctl::ResetRound => 134,
-            Ctl::Hit(n) => 135 + n as usize,
+            Ctl::Accent => 135,
+            Ctl::Hex => 136,
+            Ctl::Hit(n) => 137 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -232,7 +237,7 @@ impl Ctl {
     }
 
     fn is_field(self) -> bool {
-        matches!(self, Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find)
+        matches!(self, Ctl::Percent | Ctl::Hex | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find)
     }
 
     /// Zeile der Textbausteine
@@ -268,7 +273,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 33] = [
+const SPOTS: [Spot; 34] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Web, "Im Web suchen, wenn nichts passt", "websuche internet browser suchmaschine google fallback online web search engine"),
@@ -279,6 +284,7 @@ const SPOTS: [Spot; 33] = [
     spot(Tab::View, Ctl::Favorites, "Favoriten im Kompakt-Modus", "angepinnt pins symbole pinned icons"),
     spot(Tab::View, Ctl::Glass, "Transparenz des Suchfensters", "durchsichtig acryl glas deckkraft acrylic opacity blur"),
     spot(Tab::View, Ctl::Round, "Ecken des Suchfensters", "eckenradius runde ecken abgerundet eckig kantig rundung corner radius rounded square"),
+    spot(Tab::View, Ctl::Accent, "Akzentfarbe", "farbe farben bunt blau rot grün accent color colour highlight"),
     spot(Tab::View, Ctl::Wide, "Größe des Suchfensters", "fenstergröße breite höhe launcher zurücksetzen standard width height resize reset"),
     spot(Tab::View, Ctl::Resume, "Nach dem Schließen im Untermenü bleiben", "sekunden zurück startseite merken seconds timeout"),
     spot(Tab::Windows, Ctl::Percent, "Größe bei „Fast maximieren“", "prozent fenster percent window size"),
@@ -286,7 +292,7 @@ const SPOTS: [Spot; 33] = [
     spot(Tab::Files, Ctl::FileKey, "Kürzel für die Dateisuche", "zeichen präfix apostroph dateien ordner prefix files"),
     spot(Tab::Files, Ctl::FileNow, "Dateisuche sofort öffnen", "leertaste space direkt dateien files"),
     spot(Tab::Files, Ctl::Reindex, "Datei-Index", "neu aufbauen rebuild aktualisieren dateien ordner files folders"),
-    spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent einheiten umrechnen binär oktal hex beispiele hilfe binary octal calculator percent units convert examples help"),
+    spot(Tab::Calc, Ctl::Try, "Rechner ausprobieren", "taschenrechner prozent datum uhrzeit einheiten umrechnen binär oktal hex beispiele hilfe binary octal calculator percent units convert examples help"),
     spot(Tab::Calc, Ctl::Quotes, "Kurse im Browser", "währung währungen aktien krypto bitcoin dollar euro wechselkurs google currency stocks crypto exchange rate"),
     spot(Tab::Design, Ctl::Auto, "Automatischer Wechsel", "dunkel hell dark light auto uhrzeit sonne sonnenaufgang sonnenuntergang zeitplan theme sunrise sunset schedule times"),
     spot(Tab::Design, Ctl::Here, "Standort holen", "breitengrad längengrad koordinaten ort location latitude longitude"),
@@ -308,8 +314,8 @@ const SPOTS: [Spot; 33] = [
 /// Die Ergebnisse rechnet Husch beim Zeichnen selbst aus.
 const SAMPLES: [(&str, [&str; 4], [&str; 4]); 6] = [
     ("Grundrechnen", ["12,5 * 4 + 3", "2^10", "wurzel(144)", "17 mod 5"], ["12.5 * 4 + 3", "2^10", "sqrt(144)", "17 mod 5"]),
-    ("Prozent", ["20% von 150", "80 + 19%", "100 - 15%", "119 / 119%"], ["20% of 150", "80 + 19%", "100 - 15%", "119 / 119%"]),
-    ("Prozent andersherum", ["20 von 80 in %", "20 ist 25% von", "von 80 auf 100", "wie viel % sind 5 von 40"], ["20 of 80 in %", "20 is 25% of", "from 80 to 100", "what % is 5 of 40"]),
+    ("Prozent", ["80 + 19%", "119 / 119%", "20 von 80 in %", "von 80 auf 100"], ["80 + 19%", "119 / 119%", "20 of 80 in %", "from 80 to 100"]),
+    ("Datum und Uhrzeit", ["tage bis 24.12.", "heute + 90 tage", "15:30 + 2h 45min", "8:15 bis 16:45"], ["days until Christmas", "today + 90 days", "15:30 + 2h 45min", "8:15 to 16:45"]),
     ("Zahlensysteme", ["100 in binär", "1001 in dezimal", "1001 binär in oktal", "255 in hex"], ["100 in binary", "1001 in decimal", "1001 binary in octal", "255 in hex"]),
     ("Einheiten", ["10 cm in Zoll", "3 kg in Pfund", "20 °C in °F", "100 km/h in mph"], ["10 cm in inches", "3 kg in pounds", "20 °C in °F", "100 km/h in mph"]),
     ("Kurse im Browser", ["50 USD in EUR", "0,5 BTC", "Bitcoin Kurs", "Aktie Apple"], ["50 EUR in USD", "0.5 BTC", "Bitcoin price", "Stock Apple"]),
@@ -435,6 +441,7 @@ pub struct Settings {
     percent: Edit,
     file_key: Edit,
     kill_key: Edit,
+    hex: Edit,
     resume: Edit,
     wide: Edit,
     high: Edit,
@@ -568,6 +575,15 @@ fn track(r: &D2D_RECT_F) -> (f32, f32) {
     (r.left + 10.0, r.right - r.left - 66.0)
 }
 
+/// Breite eines Farbfelds und ihre Anzahl: vorn die Farbe von Windows, dann die eigenen
+const SWATCH: f32 = 26.0;
+const SWATCHES: usize = COLORS.len() + 1;
+
+/// Welches Farbfeld gewaehlt ist; eine eigene Farbe hat keins.
+fn swatch(c: Option<u32>) -> Option<usize> {
+    c.map_or(Some(0), |c| COLORS.iter().position(|x| x.1 == c).map(|n| n + 1))
+}
+
 /// Groesster Wert und Schrittweite eines Reglers
 fn range(c: Ctl) -> (u32, u32) {
     if c == Ctl::Round { (ROUNDEST, 1) } else { (100, 5) }
@@ -686,6 +702,7 @@ impl Settings {
                     percent: Edit::default(),
                     file_key: Edit::default(),
                     kill_key: Edit::default(),
+                    hex: Edit::default(),
                     resume: Edit::default(),
                     wide: Edit::default(),
                     high: Edit::default(),
@@ -761,8 +778,17 @@ impl Settings {
         self.paint()
     }
 
+    pub fn set_accent(&mut self, c: D2D1_COLOR_F) -> Result<()> {
+        if self.theme.accent == c {
+            return Ok(());
+        }
+        self.theme.accent = c;
+        self.paint()
+    }
+
     fn fill_fields(&mut self) {
         self.percent.set(&self.cfg.percent.to_string());
+        self.hex.set(&self.cfg.accent.map(hex).unwrap_or_default());
         self.kill_key.set(&self.cfg.kill_key);
         self.file_key.set(&self.cfg.file_key);
         self.resume.set(&self.cfg.resume.to_string());
@@ -867,6 +893,7 @@ impl Settings {
             Ctl::Percent => Some(&mut self.percent),
             Ctl::FileKey => Some(&mut self.file_key),
             Ctl::KillKey => Some(&mut self.kill_key),
+            Ctl::Hex => Some(&mut self.hex),
             Ctl::Resume => Some(&mut self.resume),
             Ctl::Wide => Some(&mut self.wide),
             Ctl::High => Some(&mut self.high),
@@ -893,6 +920,7 @@ impl Settings {
             Ctl::High => within(&self.high, HIGH).is_some(),
             Ctl::ClipDays => parse_days(&self.days.string()).is_some(),
             Ctl::FileKey => valid_key(self.file_key.string().trim()),
+            Ctl::Hex => self.hex.string().trim().is_empty() || parse_color(&self.hex.string()).is_some(),
             Ctl::KillKey => valid_key(self.kill_key.string().trim()),
             Ctl::FieldA => ok(&self.a, 90.0),
             Ctl::FieldB => ok(&self.b, 180.0),
@@ -909,6 +937,9 @@ impl Settings {
         self.cfg.resume = parse_resume(&self.resume.string()).unwrap_or(old.resume);
         self.cfg.size = (within(&self.wide, WIDE).unwrap_or(old.size.0), within(&self.high, HIGH).unwrap_or(old.size.1));
         self.cfg.clip_days = parse_days(&self.days.string()).unwrap_or(old.clip_days);
+        if self.valid(Ctl::Hex) {
+            self.cfg.accent = parse_color(&self.hex.string());
+        }
         if self.valid(Ctl::KillKey) {
             self.cfg.kill_key = self.kill_key.string().trim().into();
         }
@@ -1180,10 +1211,12 @@ impl Settings {
                     wide(Ctl::Reset, below + STEP, 316.0, 216.0),
                     wide(Ctl::Round, below + 2.0 * STEP, 208.0, 0.0),
                     wide(Ctl::ResetRound, below + 2.0 * STEP, 316.0, 216.0),
-                    wide(Ctl::Wide, below + 3.0 * STEP, 152.0, 88.0),
-                    wide(Ctl::High, below + 3.0 * STEP, 64.0, 0.0),
-                    wide(Ctl::ResetSize, below + 3.0 * STEP, 316.0, 216.0),
-                    wide(Ctl::Resume, below + 4.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::Accent, below + 3.0 * STEP, 104.0 + SWATCH * SWATCHES as f32, 104.0),
+                    wide(Ctl::Hex, below + 3.0 * STEP, 92.0, 0.0),
+                    wide(Ctl::Wide, below + 4.0 * STEP, 152.0, 88.0),
+                    wide(Ctl::High, below + 4.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::ResetSize, below + 4.0 * STEP, 316.0, 216.0),
+                    wide(Ctl::Resume, below + 5.0 * STEP, 64.0, 0.0),
                 ]
             }
             Tab::Texts => {
@@ -1328,7 +1361,7 @@ impl Settings {
         let (bar, grab, on_bar) = (self.bar(), self.grab, self.on_bar);
         let status = self.status();
         let ok = |c| self.valid(c);
-        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays), ok(Ctl::Wide), ok(Ctl::High), ok(Ctl::KillKey)];
+        let valid = [ok(Ctl::Percent), ok(Ctl::FieldA), ok(Ctl::FieldB), ok(Ctl::FileKey), ok(Ctl::Resume), ok(Ctl::ClipDays), ok(Ctl::Wide), ok(Ctl::High), ok(Ctl::KillKey), ok(Ctl::Hex)];
         let (g, t, cfg) = (&self.gfx, self.theme, &self.cfg);
         let pick = |d: f32, l: D2D1_COLOR_F| if t.dark { rgba(0xFFFFFF, d) } else { l };
         // Farben der WinUI-Bedienelemente: normal, unter der Maus, gedrueckt
@@ -1348,6 +1381,11 @@ impl Settings {
             (on, 0) => say!("{on} hinzugefügt", "{on} added"),
             (0, off) => say!("{off} ausgeblendet", "{off} hidden"),
             (on, off) => say!("{on} hinzugefügt, {off} ausgeblendet", "{on} added, {off} hidden"),
+        };
+        let accent_note = match swatch(self.cfg.accent) {
+            Some(0) => tr("Von Windows"),
+            Some(n) => tr(COLORS[n - 1].0),
+            _ => tr("Eigene Farbe"),
         };
         let index_text = if self.index.0 { tr("Wird aufgebaut …") } else { tr("Neu aufbauen") };
         let index_note = match self.index.1 {
@@ -1438,10 +1476,11 @@ impl Settings {
                     let sub = if t.transparency { tr("Wie weit der Hintergrund durchscheint") } else { tr("In Windows sind Transparenzeffekte ausgeschaltet") };
                     row(y + STEP, tr("Transparenz des Suchfensters"), sub);
                     row(y + 2.0 * STEP, tr("Ecken des Suchfensters"), tr("Von eckig bis ganz rund"));
-                    row(y + 3.0 * STEP, tr("Größe des Suchfensters"), tr("Breite × Höhe, oder einfach am Rand ziehen"));
-                    let top = y + 3.0 * STEP;
+                    row(y + 3.0 * STEP, tr("Akzentfarbe"), accent_note);
+                    row(y + 4.0 * STEP, tr("Größe des Suchfensters"), tr("Breite × Höhe, oder einfach am Rand ziehen"));
+                    let top = y + 4.0 * STEP;
                     c.text("×", center, rect(W - EDGE - 14.0 - 88.0, top, W - EDGE - 14.0 - 64.0, top + ROW), t.text2());
-                    row(y + 4.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
+                    row(y + 5.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
                 }
                 Tab::Files => {
                     row(nth(0.0), tr("Kürzel für die Dateisuche"), tr("Im Suchfeld eintippen, 1 bis 5 Zeichen"));
@@ -1652,6 +1691,24 @@ impl Settings {
                         button(*r, border);
                         c.text(tr("Zurücksetzen"), center, *r, ink);
                     }
+                    Ctl::Accent => {
+                        for n in 0..SWATCHES {
+                            let own = (n > 0).then(|| COLORS[n - 1].1);
+                            let (x, y) = (r.left + SWATCH * (n as f32 + 0.5), (r.top + r.bottom) / 2.0);
+                            let round = |half: f32| rect(x - half, y - half, x + half, y + half);
+                            let ink = theme::accent(t.dark, own);
+                            c.fill(round(8.0), 8.0, ink);
+                            if n == 0 {
+                                // Vier Fenster-Kacheln: die Farbe kommt von Windows.
+                                for (dx, dy) in [(-3.5, -3.5), (0.5, -3.5), (-3.5, 0.5), (0.5, 0.5)] {
+                                    c.fill(rect(x + dx, y + dy, x + dx + 3.0, y + dy + 3.0), 0.0, on_accent);
+                                }
+                            }
+                            if swatch(cfg.accent) == Some(n) {
+                                c.stroke(round(10.75), 10.75, 1.5, t.text());
+                            }
+                        }
+                    }
                     Ctl::Glass | Ctl::Round => {
                         let (left, len) = track(r);
                         let v = if *k == Ctl::Glass { cfg.glass } else { cfg.round };
@@ -1731,12 +1788,13 @@ impl Settings {
                         }
                     }
                     Ctl::FieldA | Ctl::FieldB if expand <= 0.0 => {}
-                    Ctl::Percent | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find => {
+                    Ctl::Percent | Ctl::Hex | Ctl::KillKey | Ctl::Wide | Ctl::High | Ctl::FileKey | Ctl::Resume | Ctl::ClipDays | Ctl::FieldA | Ctl::FieldB | Ctl::Name(_) | Ctl::Text(_) | Ctl::Filter | Ctl::Try | Ctl::Find => {
                         let folds = matches!(k, Ctl::FieldA | Ctl::FieldB);
                         let (e, good) = match k {
                             Ctl::Percent => (ep, valid[0]),
                             Ctl::FileKey => (ek, valid[3]),
                             Ctl::KillKey => (&self.kill_key, valid[8]),
+                            Ctl::Hex => (&self.hex, valid[9]),
                             Ctl::Resume => (er, valid[4]),
                             Ctl::Wide => (&self.wide, valid[6]),
                             Ctl::High => (&self.high, valid[7]),
@@ -1774,6 +1832,7 @@ impl Settings {
                         let hint = match k {
                             Ctl::Filter => tr("Programme durchsuchen …"),
                             Ctl::Find => tr("Einstellung suchen …"),
+                            Ctl::Hex => "#RRGGBB",
                             Ctl::Try => tr("Rechnung eintippen …"),
                             Ctl::Name(_) if tab == Tab::Names => if lang::en() { "Alias" } else { "Kürzel" },
                             _ => "",
@@ -2156,6 +2215,16 @@ impl Settings {
         std::mem::replace(v, new) != new
     }
 
+    fn set_swatch(&mut self, n: usize) -> Reply {
+        let own = n.min(SWATCHES - 1).checked_sub(1).map(|i| COLORS[i].1);
+        if own == self.cfg.accent {
+            return Reply::None;
+        }
+        self.cfg.accent = own;
+        self.hex.set(&own.map(hex).unwrap_or_default());
+        Reply::Changed
+    }
+
     /// Der Wert hinter einem Regler
     fn slider(&mut self, c: Ctl) -> Option<&mut u32> {
         match c {
@@ -2241,6 +2310,7 @@ impl Settings {
             Ctl::Percent => &self.percent,
             Ctl::FileKey => &self.file_key,
             Ctl::KillKey => &self.kill_key,
+            Ctl::Hex => &self.hex,
             Ctl::Resume => &self.resume,
             Ctl::Wide => &self.wide,
             Ctl::High => &self.high,
@@ -2349,6 +2419,9 @@ impl Settings {
         }
         match self.at(x, y) {
             Some((k, r)) if k == c => {
+                if c == Ctl::Accent {
+                    return self.set_swatch(((x as f32 / self.scale - r.left) / SWATCH) as usize);
+                }
                 if let Ctl::Auto | Ctl::Lang = c {
                     let i = ((x as f32 / self.scale - r.left) / 90.0).clamp(0.0, 2.0) as usize;
                     return if c == Ctl::Auto { self.set_auto(MODES[i].0) } else { self.set_lang(LANGS[i].0) };
@@ -2558,6 +2631,10 @@ impl Settings {
             let n = if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) };
             return self.set_auto(all[n]);
         }
+        if f == Ctl::Accent && (vk == VK_LEFT || vk == VK_RIGHT) {
+            let n = swatch(self.cfg.accent);
+            return self.set_swatch(n.map_or(0, |n| if vk == VK_LEFT { n.saturating_sub(1) } else { n + 1 }));
+        }
         if f == Ctl::Lang && (vk == VK_LEFT || vk == VK_RIGHT) {
             let i = lang_index(self.cfg.lang);
             return self.set_lang(LANGS[if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) }].0);
@@ -2642,7 +2719,7 @@ mod tests {
         for t in TABS.map(|t| t.0) {
             for (c, _) in Settings::places(t, 1.0) {
                 // Zweite Haelfte einer Zeile oder Teil einer Tabelle
-                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::ResetRound | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_) | Ctl::Sample(_)) || c.line().is_some();
+                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::ResetRound | Ctl::Hex | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_) | Ctl::Sample(_)) || c.line().is_some();
                 assert!(part || spots().any(|s| s.ctl == c && s.tab == t), "{c:?} fehlt in SPOTS");
             }
         }
@@ -2650,7 +2727,7 @@ mod tests {
     #[test]
     fn finds_settings() {
         for (q, want) in [
-            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("runde ecken", Ctl::Round), ("corner", Ctl::Round), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
+            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("runde ecken", Ctl::Round), ("corner", Ctl::Round), ("farbe", Ctl::Accent), ("accent", Ctl::Accent), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
             ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("binär", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
         ] {

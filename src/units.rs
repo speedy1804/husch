@@ -215,6 +215,9 @@ pub fn convert(s: &str) -> Option<(Vec<Hit>, bool)> {
 
 /// Antwort wie im Suchfenster, dort die oberste: Anzeige und Zahl zum Kopieren, oder warum es nicht geht.
 pub fn answer(s: &str) -> Option<Result<(String, String), &'static str>> {
+    if let Some((h, _)) = crate::dates::find(s) {
+        return Some(Ok((h.short, h.copy)));
+    }
     calc::answer(s).or_else(|| crate::bases::convert(s)?.0.into_iter().next().map(|h| Ok((h.text, h.copy)))).or_else(|| {
         let h = convert(s)?.0.into_iter().next()?;
         Some(Ok((format!("{} {}", h.value.format(10, true), h.unit), h.value.format(10, false))))

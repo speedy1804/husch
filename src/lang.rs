@@ -323,7 +323,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Das alles geht direkt im Suchfenster, dort kopiert Enter das Ergebnis. Kurse öffnet erst Enter, im Browser bei Google.", "All of this works right in the search window, where Enter copies the result. Rates open in the browser on Google."),
     ("Grundrechnen", "Basics"),
     ("Prozent", "Percent"),
-    ("Prozent andersherum", "Percent the other way round"),
     ("Zahlensysteme", "Number systems"),
     ("Binär", "Binary"),
     ("Oktal", "Octal"),
@@ -469,6 +468,16 @@ const TABLE: &[(&str, &str)] = &[
     ("Dark/Light Mode umschalten", "Toggle dark/light mode"),
     ("Transparenz", "Transparency"),
     ("Eckenradius", "Corner radius"),
+    ("Akzentfarbe", "Accent color"),
+    ("Von Windows", "From Windows"),
+    ("Farbe wählen oder eingeben, z. B. #3B82F6 …", "Choose a color or enter one, e.g. #3B82F6 …"),
+    ("Eigene Farbe", "Custom color"),
+    ("Blau", "Blue"),
+    ("Violett", "Purple"),
+    ("Rot", "Red"),
+    ("Gelb", "Yellow"),
+    ("Grün", "Green"),
+    ("Grau", "Gray"),
     ("Sprache", "Language"),
     ("Aktionen für Programme", "App actions"),
     ("Dateien suchen", "Search files"),
@@ -620,7 +629,7 @@ mod tests {
 
     /// Texte, die in beiden Sprachen gleich sind
     const SAME: &[&str] = &[
-        "Auto Dark Mode", "Browser", "VS Code", "ShareX", "Outlook", "Terminal", "Text", "Link", "System", "Apps", "App", "Name", "Esc", "Snippets",
+        "Pink", "Orange", "Auto Dark Mode", "Browser", "VS Code", "ShareX", "Outlook", "Terminal", "Text", "Link", "System", "Apps", "App", "Name", "Esc", "Snippets",
         "Version", "GitHub", "HDR", "Sound", "Multitasking", "Touchpad", "USB", "Ethernet", "VPN", "Proxy", "Game Bar", "Windows Update", "Dark Mode", "Dark/Light Mode",
         "nm", "µm", "mm", "cm", "dm", "m", "km", "mg", "g", "kg", "t", "°C", "°F", "K", "ml", "cl", "dl", "l", "cm³", "m³", "Pints (US)", "Cups (US)",
         "mm²", "cm²", "m²", "km²", "ha", "Acres", "ms", "km/h", "m/s", "mph", "Bit", "Byte", "kB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB",
@@ -651,6 +660,7 @@ mod tests {
         let langs = LANGS.iter().map(|l| l.2);
         used.extend(cmds.chain(acts).chain(langs).chain(settings::all_texts()).chain(menu::all_texts()).chain(units::all_texts()).map(String::from));
         used.push(crate::launcher::GAME.into());
+        used.extend(crate::theme::COLORS.map(|c| c.0.to_string()));
         used.extend(crate::window::TEXTS.map(String::from));
         for s in &used {
             if !known(s) && !missing.contains(s) {

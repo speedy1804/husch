@@ -11,6 +11,7 @@ mod calc;
 mod clips;
 mod commands;
 mod config;
+mod dates;
 mod edit;
 mod gfx;
 mod files;
@@ -199,6 +200,12 @@ fn answers(q: &str, mut found: Vec<Item>, quotes: bool) -> Vec<Item> {
         pinned: false,
     };
     let sum = |title, copy| item(tr("Rechner"), tr("Ergebnis"), '\u{E8EF}', title, copy);
+    // Vor dem Rechner, denn der haelt "24.12.2026 - 1.3.2026" fuer eine kaputte Rechnung.
+    if let Some((h, sure)) = dates::find(q) {
+        let at = if sure { 0 } else { found.len() };
+        found.insert(at, Item { sub: h.sub.into(), ..item(tr("Datum und Uhrzeit"), tr("Ergebnis"), '\u{E787}', h.text, h.copy) });
+        return found;
+    }
     match calc::answer(q) {
         Some(Ok((text, copy))) => found.insert(0, sum(format!("= {text}"), copy)),
         Some(Err(m)) => found.insert(0, sum(m.into(), String::new())),
@@ -316,6 +323,11 @@ impl App {
             // Ohne Eingabe steht die Auswahl auf der geltenden Stufe, sonst zeigte die Vorschau eine andere.
             return if keep || !q.trim().is_empty() { Ok(()) } else { self.ui.choose(&Action::Glass(Some(self.cfg.glass))) };
         }
+        if self.ui.tints {
+            let items = self.accent_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            return if keep || !q.trim().is_empty() { Ok(()) } else { self.ui.choose(&Action::Accent(Some(self.cfg.accent))) };
+        }
         if self.ui.rounds {
             let items = self.round_page(q.trim());
             self.ui.set_items(items, keep)?;
@@ -366,6 +378,7 @@ impl App {
             }
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
+            Cmd::Accent => self.accent_name(),
             Cmd::Round => format!("{} px", self.cfg.round),
             Cmd::Size => size_text(self.cfg.size),
             Cmd::Kill => format!("{}  + {}", self.cfg.kill_key, tr("Leertaste")),
@@ -1311,6 +1324,43 @@ impl App {
         items
     }
 
+    fn accent_name(&self) -> String {
+        match self.cfg.accent {
+            None => tr("Von Windows").into(),
+            Some(c) => theme::COLORS.iter().find(|x| x.1 == c).map_or_else(|| config::hex(c), |x| tr(x.0).into()),
+        }
+    }
+
+    /// Zeilen der Seite "Akzentfarbe", bedient wie die Transparenz
+    fn accent_page(&self, q: &str) -> Vec<Item> {
+        let now = self.cfg.accent;
+        let row = |title: &str, c: Option<u32>| {
+            let kind = if c == now { tr("✓  Aktiv") } else { "" };
+            let sub = c.map_or_else(|| tr("Standard").to_string(), config::hex);
+            Item { kind, ..simple(tr("Akzentfarbe"), title, &sub, '\u{E91F}', Action::Accent(Some(c))) }
+        };
+        if let Some(c) = config::parse_color(q) {
+            return vec![row(tr("Eigene Farbe"), Some(c))];
+        }
+        let mut all = vec![(tr("Von Windows"), None)];
+        all.extend(theme::COLORS.iter().map(|c| (tr(c.0), Some(c.1))));
+        if all.iter().all(|c| c.1 != now) {
+            all.insert(1, (tr("Eigene Farbe"), now));
+        }
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen einstellen"), "", '\u{E713}', Action::Accent(None));
+        let mut items: Vec<Item> = all.into_iter().map(|(t, c)| row(t, c)).chain([manage]).collect();
+        items.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        items
+    }
+
+    fn enter_accent(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.tints = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(true)
+    }
+
     /// Zeilen der Seite "Eckenradius", bedient wie die Transparenz
     fn round_page(&self, q: &str) -> Vec<Item> {
         let now = self.cfg.round;
@@ -1399,7 +1449,7 @@ impl App {
         self.ui.slide_page(true)
     }
 
-    /// Auf den Seiten "Transparenz" und "Eckenradius" zeigt das Fenster gleich die ausgewaehlte Stufe, sonst die gespeicherte.
+    /// Auf den Seiten "Transparenz", "Eckenradius" und "Akzentfarbe" zeigt das Fenster gleich die ausgewaehlte Stufe, sonst die gespeicherte.
     fn tint(&mut self) {
         let glass = match self.ui.selected() {
             Some(Action::Glass(Some(g))) if self.ui.visible && self.ui.sheer => g,
@@ -1411,6 +1461,15 @@ impl App {
             _ => self.cfg.round,
         };
         let _ = self.ui.set_radius(round);
+        let own = match self.ui.selected() {
+            Some(Action::Accent(Some(c))) if self.ui.visible && self.ui.tints => c,
+            _ => self.cfg.accent,
+        };
+        let dark = self.ui.theme().dark;
+        let _ = self.ui.set_accent(theme::accent(dark, own));
+        if let Some(s) = &mut self.settings {
+            let _ = s.set_accent(theme::accent(dark, self.cfg.accent));
+        }
     }
 
     /// Aendert den Plan vom Untermenue aus. Ein offenes Einstellungsfenster hat eine
@@ -1516,7 +1575,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
         })
     }
 
@@ -1782,6 +1841,7 @@ impl App {
         self.ui.auto = false;
         self.ui.sheer = false;
         self.ui.rounds = false;
+        self.ui.tints = false;
         self.ui.sizes = false;
         self.ui.langs = false;
         self.ui.games = false;
@@ -1830,6 +1890,7 @@ impl App {
         self.ui.auto = false;
         self.ui.sheer = false;
         self.ui.rounds = false;
+        self.ui.tints = false;
         self.ui.sizes = false;
         self.ui.langs = false;
         if std::mem::take(&mut self.ui.kills) {
@@ -1898,7 +1959,7 @@ impl App {
     }
 
     fn refresh_theme(&mut self) -> Result<()> {
-        let t = Theme::read();
+        let t = Theme::read(self.cfg.accent);
         if t == self.ui.theme() {
             return Ok(());
         }
@@ -2207,6 +2268,19 @@ impl App {
                     self.open_settings(Some(Tab::View));
                     return Ok(());
                 }
+                if a == Action::Cmd(Cmd::Accent) {
+                    self.usage.add("husch:accent");
+                    return self.enter_accent();
+                }
+                if let Action::Accent(own) = a {
+                    if let Some(own) = own {
+                        return self.change(|c| c.accent = own);
+                    }
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    self.open_settings(Some(Tab::View));
+                    return Ok(());
+                }
                 if a == Action::Cmd(Cmd::Round) {
                     self.usage.add("husch:round");
                     return self.enter_round();
@@ -2305,9 +2379,9 @@ impl App {
         match c {
             Cmd::Center => self.fit(window::Fit::Center),
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
-            Cmd::ToggleTheme => self.switch(!Theme::read().dark),
+            Cmd::ToggleTheme => self.switch(!Theme::read(self.cfg.accent).dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Round | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Round | Cmd::Accent | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Calc => self.open_settings(Some(Tab::Calc)),
             Cmd::Home => apps::show_home(),
@@ -2412,7 +2486,7 @@ impl App {
             return self.reply(r);
         }
         let tab = tab.unwrap_or(Tab::General);
-        match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(), self.hotkey_note(), tab) {
+        match Settings::open(self.ui.gfx(), self.cfg.clone(), Theme::read(self.cfg.accent), self.hotkey_note(), tab) {
             Ok(s) => {
                 self.settings = Some(s);
                 self.show_index();
@@ -2427,7 +2501,7 @@ impl App {
 
     fn open_menu(&mut self, x: i32, y: i32) {
         self.close_menu();
-        self.menu = Menu::open(self.ui.gfx(), Theme::read(), x, y).ok();
+        self.menu = Menu::open(self.ui.gfx(), Theme::read(self.cfg.accent), x, y).ok();
     }
 
     fn close_menu(&mut self) {
@@ -2455,7 +2529,7 @@ impl App {
             Entry::Open => {
                 let _ = self.open();
             }
-            Entry::Theme => self.switch(!Theme::read().dark),
+            Entry::Theme => self.switch(!Theme::read(self.cfg.accent).dark),
             Entry::GitHub => apps::show_home(),
             Entry::Version => {}
             Entry::Settings => self.open_settings(None),
@@ -2771,7 +2845,7 @@ fn rebuild(hwnd: HWND) {
     let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running } = old;
     let hint = ui.hint.clone();
     drop(ui);
-    match Launcher::new(hwnd, Theme::read(), cfg.glass, cfg.round) {
+    match Launcher::new(hwnd, Theme::read(cfg.accent), cfg.glass, cfg.round) {
         Ok(mut ui) => {
             ui.hint = hint;
             let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running };
@@ -2941,7 +3015,7 @@ fn run() -> Result<()> {
         let cfg = Config::load();
         lang::set(cfg.lang);
         let games_on = cfg.games;
-        let ui = Launcher::new(hwnd, Theme::read(), cfg.glass, cfg.round)?;
+        let ui = Launcher::new(hwnd, Theme::read(cfg.accent), cfg.glass, cfg.round)?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
         let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };

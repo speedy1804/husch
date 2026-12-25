@@ -10,6 +10,8 @@ pub enum Cmd {
     AutoDark,
     /// Seite mit der Transparenz des Suchfensters
     Glass,
+    /// Seite mit der Akzentfarbe
+    Accent,
     /// Seite mit dem Eckenradius des Suchfensters
     Round,
     /// Seite mit der Groesse des Suchfensters
@@ -112,6 +114,14 @@ pub const ALL: &[Command] = &[
         names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
         words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
         glyph: '\u{E790}',
+    },
+    Command {
+        cmd: Cmd::Accent,
+        id: "husch:accent",
+        de: "Akzentfarbe",
+        names: &["Accent Color", "Husch-Farbe"],
+        words: "farbe farben bunt highlight color colour theme aussehen blau rot grün",
+        glyph: '\u{EF3C}',
     },
     Command {
         cmd: Cmd::Round,
@@ -376,6 +386,10 @@ mod tests {
             ("transparenz", Cmd::Glass),
             ("transp", Cmd::Glass),
             ("ecken", Cmd::Round),
+            ("akzent", Cmd::Accent),
+            ("farbe", Cmd::Accent),
+            ("accent", Cmd::Accent),
+            ("color", Cmd::Accent),
             ("runde", Cmd::Round),
             ("corner", Cmd::Round),
             ("rounded", Cmd::Round),

@@ -37,9 +37,42 @@ pub fn read_dword(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     (r == ERROR_SUCCESS).then_some(v)
 }
 
+/// Farben zur Auswahl; daneben geht jede andere als Hex-Wert.
+pub const COLORS: [(&str, u32); 8] = [
+    ("Blau", 0x3B82F6),
+    ("Violett", 0x8B5CF6),
+    ("Pink", 0xEC4899),
+    ("Rot", 0xEF4444),
+    ("Orange", 0xF97316),
+    ("Gelb", 0xEAB308),
+    ("Grün", 0x22C55E),
+    ("Grau", 0x8E8E93),
+];
+
+/// Helligkeit nach WCAG, 0 bis 1
+fn light(c: D2D1_COLOR_F) -> f32 {
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+}
+
+/// Eine selbst gewaehlte Farbe, falls noetig so weit aufgehellt oder abgedunkelt, dass sie sich
+/// vom Fenster abhebt und Zeichen darauf lesbar sind (Kontrast mindestens 3 zu 1).
+pub fn seen(dark: bool, rgb: u32) -> D2D1_COLOR_F {
+    let (c, to, back) = (rgba(rgb, 1.0), rgba(if dark { 0xFFFFFF } else { 0 }, 1.0), light(rgba(if dark { 0x2B2B2B } else { 0xF6F6F6 }, 1.0)));
+    (0..=20).map(|i| mix(c, to, i as f32 / 20.0)).find(|c| {
+        let l = light(*c);
+        (l.max(back) + 0.05) / (l.min(back) + 0.05) >= 3.0 && (l > back) == dark
+    }).unwrap_or(to)
+}
+
+/// Eigene Akzentfarbe oder, ohne eine, die von Windows
+pub fn accent(dark: bool, own: Option<u32>) -> D2D1_COLOR_F {
+    own.map_or_else(|| windows_accent(dark), |c| seen(dark, c))
+}
+
 /// Akzentfarbe: Windows legt acht Abstufungen ab. Im Dark Mode ist eine
 /// hellere, im Light Mode eine dunklere Stufe gut lesbar.
-fn accent(dark: bool) -> D2D1_COLOR_F {
+fn windows_accent(dark: bool) -> D2D1_COLOR_F {
     let (mut p, mut n) = ([0u8; 32], 32u32);
     let r = unsafe {
         RegGetValueW(
@@ -60,7 +93,8 @@ fn accent(dark: bool) -> D2D1_COLOR_F {
 }
 
 impl Theme {
-    pub fn read() -> Self {
+    /// `own`: eigene Akzentfarbe
+    pub fn read(own: Option<u32>) -> Self {
         let dark = read_dword(PERSONALIZE, w!("AppsUseLightTheme")) == Some(0);
         let mut anim = BOOL(1);
         unsafe {
@@ -75,7 +109,7 @@ impl Theme {
             dark,
             transparency: read_dword(PERSONALIZE, w!("EnableTransparency")) != Some(0),
             animations: anim.as_bool(),
-            accent: accent(dark),
+            accent: accent(dark, own),
         }
     }
     fn pick(&self, dark: D2D1_COLOR_F, light: D2D1_COLOR_F) -> D2D1_COLOR_F {
@@ -165,6 +199,15 @@ pub fn switch(dark: bool, wallpaper: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accents_stay_visible() {
+        for c in COLORS.map(|c| c.1).into_iter().chain([0, 0xFFFFFF, 0x202020, 0x0000FF, 0xFFFF00]) {
+            assert!(light(seen(true, c)) > 0.17 && light(seen(false, c)) < 0.275, "{c:06X}");
+        }
+        // Was passt, bleibt genau so.
+        assert_eq!(accent(true, Some(0x3B82F6)), rgba(0x3B82F6, 1.0));
+        assert_eq!(accent(false, None), windows_accent(false));
+    }
     #[test]
     fn glass_steps() {
         for dark in [true, false] {
