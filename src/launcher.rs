@@ -238,6 +238,8 @@ struct Panel {
     sel: usize,
     /// Erste sichtbare Zeile
     first: usize,
+    /// Stelle des Rechtsklicks; mit Strg+K steht die Liste unten rechts.
+    at: Option<(f32, f32)>,
 }
 
 struct Fonts {
@@ -1217,18 +1219,18 @@ impl Launcher {
         v
     }
 
-    fn open_panel(&mut self) -> Result<()> {
+    fn open_panel(&mut self, at: Option<(f32, f32)>) -> Result<()> {
         if !self.full() {
             self.browse = true;
             self.fav = None;
             self.fit_height()?;
             self.select(0, false)?;
         }
-        self.panel = Some(Panel { entries: self.entries(), sel: 0, first: 0 });
+        self.panel = Some(Panel { entries: self.entries(), sel: 0, first: 0, at });
         self.paint_panel()?;
         let secs = self.secs(MOVE_S);
         if secs > 0.0 {
-            let y = self.panel_top() * self.scale;
+            let y = self.panel_pos().1 * self.scale;
             self.over.animate_opacity(&self.gfx.ease(0.0, 1.0, secs)?)?;
             unsafe { self.over.visual.SetOffsetY(&self.gfx.ease(y + 8.0 * self.scale, y.round(), secs)?)? };
         } else {
@@ -1250,15 +1252,18 @@ impl Launcher {
         (((self.h - FOOT - 12.0 - 2.0 * P_PAD) / P_ROW) as usize).min(P_SHOWN)
     }
 
-    fn panel_top(&self) -> f32 {
+    /// Linke obere Ecke der Liste, immer ganz im Fenster
+    fn panel_pos(&self) -> (f32, f32) {
         let n = self.panel.as_ref().map_or(0, |p| p.entries.len().min(self.shown()));
-        self.h - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32
+        let (right, low) = (self.w - 8.0 - P_W, self.h - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32);
+        self.panel.as_ref().and_then(|p| p.at).map_or((right, low), |(x, y)| (x.min(right).max(8.0), y.min(low).max(6.0)))
     }
 
     /// Zeile der offenen Liste an dieser Stelle des Fensters
     fn panel_at(&self, x: i32, y: i32) -> Option<usize> {
         let p = self.panel.as_ref()?;
-        let (x, y) = (x as f32 / self.scale - (self.w - 8.0 - P_W), y as f32 / self.scale - self.panel_top() - P_PAD);
+        let (left, top) = self.panel_pos();
+        let (x, y) = (x as f32 / self.scale - left, y as f32 / self.scale - top - P_PAD);
         let i = (y / P_ROW).floor();
         ((0.0..P_W).contains(&x) && (0.0..self.shown() as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
     }
@@ -1292,9 +1297,10 @@ impl Launcher {
             }
             Ok(())
         })?;
+        let (x, y) = self.panel_pos();
         unsafe {
-            self.over.visual.SetOffsetX2(((self.w - 8.0 - P_W) * s).round())?;
-            self.over.visual.SetOffsetY2((self.panel_top() * s).round())?;
+            self.over.visual.SetOffsetX2((x * s).round())?;
+            self.over.visual.SetOffsetY2((y * s).round())?;
         }
         self.gfx.commit()
     }
@@ -1647,7 +1653,7 @@ impl Launcher {
             }
         } else if vk == VK_K && cmd {
             self.flash = None;
-            self.open_panel()?;
+            self.open_panel(None)?;
             self.paint()?;
             return Ok(Next::Nothing);
         }
@@ -1834,12 +1840,35 @@ impl Launcher {
         }
         let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
         if self.full() && dx >= self.more.left && dy >= self.more.top {
-            return self.open_panel().map(|_| Next::Nothing);
+            return self.open_panel(None).map(|_| Next::Nothing);
         }
         let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(Next::Nothing) };
         self.sel = i;
         self.place_mark(false)?;
         Ok(Next::Run)
+    }
+
+    /// Rechtsklick auf einen Eintrag: waehlt ihn aus und zeigt dort dieselbe Liste wie Strg+K.
+    pub fn context(&mut self, x: i32, y: i32) -> Result<()> {
+        if self.grab.is_some() || self.drag.is_some() || self.panel_at(x, y).is_some() {
+            return Ok(());
+        }
+        self.close_panel()?;
+        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(()) };
+        self.flash = None;
+        self.touched();
+        if !self.full() {
+            // Angepinntes im Kompakt-Modus: erst aufklappen, dann hat die Liste Platz.
+            self.browse = true;
+            self.fav = None;
+            self.fit_height()?;
+            self.select(i, false)?;
+        } else {
+            self.sel = i;
+            self.place_mark(false)?;
+            self.paint()?;
+        }
+        self.open_panel(Some((x as f32 / self.scale, y as f32 / self.scale)))
     }
 
     pub fn wheel(&mut self, delta: i16) -> Result<()> {

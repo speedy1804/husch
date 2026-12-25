@@ -1297,7 +1297,7 @@ impl Settings {
             _ if self.searching() => return if self.hits.is_empty() { "" } else { tr("Enter öffnet die Einstellung, Esc leert die Suche.") }.into(),
             Tab::General => return concat!("Husch ", env!("CARGO_PKG_VERSION")).into(),
             Tab::View | Tab::Windows => return String::new(),
-            Tab::Acts => return tr("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.").into(),
+            Tab::Acts => return tr("Im Suchfenster zeigen Strg+K oder ein Rechtsklick auf ein Programm alle seine Aktionen.").into(),
             Tab::Names => return tr("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.").into(),
             Tab::Files => return tr("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.").into(),
             Tab::Calc => return tr("Das alles geht direkt im Suchfenster, dort kopiert Enter das Ergebnis. Kurse öffnet erst Enter, im Browser bei Google.").into(),

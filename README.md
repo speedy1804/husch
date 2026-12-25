@@ -58,7 +58,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Automatic theme switching by time of day or position of the sun, each with its own wallpaper
 - Ctrl+Shift+Enter launches the selected app as administrator (with the usual Windows prompt, Husch itself
   keeps running without admin rights)
-- Ctrl+K shows all actions for the selected entry along with their keys
+- Ctrl+K or a right-click on an entry shows all its actions along with their keys
 - "Auto Dark Mode" submenu: switch by position of the sun or at fixed times, wallpaper included.
   "Use current location" (also in the settings) asks the Windows location service once
 - Pin up to 5 apps or commands (Ctrl+P) and reorder them (Ctrl+↑/↓)

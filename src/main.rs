@@ -2758,6 +2758,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             a.keep_size()?;
             a.next(n)
         }),
+        WM_RBUTTONUP => with(|a| {
+            let r = a.ui.context(x, y);
+            a.look();
+            r
+        }),
         WM_MOUSEWHEEL => with(|a| a.ui.wheel((wp.0 >> 16) as i16)),
         // Aufgewacht oder Uhr/Zeitzone geaendert: Verpasstes nachholen.
         WM_POWERBROADCAST | WM_TIMECHANGE => {

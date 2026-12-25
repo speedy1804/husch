@@ -287,7 +287,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Mehr als 50 Snippets gehen nicht.", "You can have up to 50 snippets."),
     ("Gelöscht. Strg+Z holt das Kürzel zurück.", "Deleted. Ctrl+Z brings the alias back."),
     ("Gelöscht. Strg+Z holt das Snippet zurück.", "Deleted. Ctrl+Z brings the snippet back."),
-    ("Im Suchfenster zeigt Strg+K auf einem Programm alle seine Aktionen.", "In the search window, Ctrl+K on an app shows all its actions."),
+    ("Im Suchfenster zeigen Strg+K oder ein Rechtsklick auf ein Programm alle seine Aktionen.", "In the search window, Ctrl+K or a right-click on an app shows all its actions."),
     ("Das Kürzel im Suchfenster tippen, dann steht das Programm oben. Dort geht es auch mit Strg+N.", "Type the alias in the search window to put the app on top. You can also set it there with Ctrl+N."),
     ("Gesucht wird in den Namen von Dateien und Ordnern auf allen festen Laufwerken.", "Searches the names of files and folders on all fixed drives."),
     ("Tasten drücken. Entf entfernt die Kombination, Esc bricht ab.", "Press keys. Del removes the shortcut, Esc cancels."),
