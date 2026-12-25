@@ -6,7 +6,7 @@ use crate::{
     bar::Bar,
     anim::{Anim, mix},
     autostart,
-    config::{Auto, Config, GLASS, HIGH, SIZE, WIDE, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
+    config::{Auto, Config, GLASS, ROUND, ROUNDEST, HIGH, SIZE, WIDE, format_time, parse_coord, parse_days, parse_resume, parse_time, valid_hotkey, valid_key},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
     launcher::attr,
@@ -116,6 +116,9 @@ enum Ctl {
     Favorites,
     /// Regler fuer die Transparenz des Suchfensters
     Glass,
+    /// Regler fuer die Ecken des Suchfensters und zurueck auf den Standard
+    Round,
+    ResetRound,
     /// Transparenz zurueck auf den Standard
     Reset,
     /// Breite und Hoehe des Suchfensters
@@ -173,7 +176,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 133 + HITS;
+    const COUNT: usize = 135 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -204,7 +207,9 @@ impl Ctl {
             Ctl::KillKey => 104,
             Ctl::Quotes => 131,
             Ctl::Web => 132,
-            Ctl::Hit(n) => 133 + n as usize,
+            Ctl::Round => 133,
+            Ctl::ResetRound => 134,
+            Ctl::Hit(n) => 135 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -263,7 +268,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 32] = [
+const SPOTS: [Spot; 33] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Web, "Im Web suchen, wenn nichts passt", "websuche internet browser suchmaschine google fallback online web search engine"),
@@ -273,6 +278,7 @@ const SPOTS: [Spot; 32] = [
     spot(Tab::View, Ctl::Mode(true), "Fenstermodus", "kompakt erweitert compact expanded größe layout"),
     spot(Tab::View, Ctl::Favorites, "Favoriten im Kompakt-Modus", "angepinnt pins symbole pinned icons"),
     spot(Tab::View, Ctl::Glass, "Transparenz des Suchfensters", "durchsichtig acryl glas deckkraft acrylic opacity blur"),
+    spot(Tab::View, Ctl::Round, "Ecken des Suchfensters", "eckenradius runde ecken abgerundet eckig kantig rundung corner radius rounded square"),
     spot(Tab::View, Ctl::Wide, "Größe des Suchfensters", "fenstergröße breite höhe launcher zurücksetzen standard width height resize reset"),
     spot(Tab::View, Ctl::Resume, "Nach dem Schließen im Untermenü bleiben", "sekunden zurück startseite merken seconds timeout"),
     spot(Tab::Windows, Ctl::Percent, "Größe bei „Fast maximieren“", "prozent fenster percent window size"),
@@ -562,10 +568,15 @@ fn track(r: &D2D_RECT_F) -> (f32, f32) {
     (r.left + 10.0, r.right - r.left - 66.0)
 }
 
-/// Transparenz an einer Stelle des Reglers, in Schritten von 5
-fn glass_at(r: &D2D_RECT_F, x: f32) -> u32 {
-    let (left, len) = track(r);
-    (((x - left) / len).clamp(0.0, 1.0) * 20.0).round() as u32 * 5
+/// Groesster Wert und Schrittweite eines Reglers
+fn range(c: Ctl) -> (u32, u32) {
+    if c == Ctl::Round { (ROUNDEST, 1) } else { (100, 5) }
+}
+
+/// Wert an einer Stelle des Reglers
+fn slider_at(c: Ctl, r: &D2D_RECT_F, x: f32) -> u32 {
+    let ((left, len), (max, step)) = (track(r), range(c));
+    (((x - left) / len).clamp(0.0, 1.0) * (max / step) as f32).round() as u32 * step
 }
 
 fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -1074,6 +1085,7 @@ impl Settings {
         v.retain(|c| self.cfg.auto == Auto::Sun || c.0 != Ctl::Here);
         // Ohne Kompakt-Modus hat der Favoriten-Schalter keine Wirkung.
         v.retain(|c| self.cfg.glass != GLASS || c.0 != Ctl::Reset);
+        v.retain(|c| self.cfg.round != ROUND || c.0 != Ctl::ResetRound);
         v.retain(|c| self.cfg.size != SIZE || c.0 != Ctl::ResetSize);
         v.retain(|c| self.cfg.compact || c.0 != Ctl::Favorites);
         v
@@ -1166,10 +1178,12 @@ impl Settings {
                     switch(Ctl::Favorites, below),
                     wide(Ctl::Glass, below + STEP, 208.0, 0.0),
                     wide(Ctl::Reset, below + STEP, 316.0, 216.0),
-                    wide(Ctl::Wide, below + 2.0 * STEP, 152.0, 88.0),
-                    wide(Ctl::High, below + 2.0 * STEP, 64.0, 0.0),
-                    wide(Ctl::ResetSize, below + 2.0 * STEP, 316.0, 216.0),
-                    wide(Ctl::Resume, below + 3.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::Round, below + 2.0 * STEP, 208.0, 0.0),
+                    wide(Ctl::ResetRound, below + 2.0 * STEP, 316.0, 216.0),
+                    wide(Ctl::Wide, below + 3.0 * STEP, 152.0, 88.0),
+                    wide(Ctl::High, below + 3.0 * STEP, 64.0, 0.0),
+                    wide(Ctl::ResetSize, below + 3.0 * STEP, 316.0, 216.0),
+                    wide(Ctl::Resume, below + 4.0 * STEP, 64.0, 0.0),
                 ]
             }
             Tab::Texts => {
@@ -1423,10 +1437,11 @@ impl Settings {
                     c.alpha.set(1.0);
                     let sub = if t.transparency { tr("Wie weit der Hintergrund durchscheint") } else { tr("In Windows sind Transparenzeffekte ausgeschaltet") };
                     row(y + STEP, tr("Transparenz des Suchfensters"), sub);
-                    row(y + 2.0 * STEP, tr("Größe des Suchfensters"), tr("Breite × Höhe, oder einfach am Rand ziehen"));
-                    let top = y + 2.0 * STEP;
+                    row(y + 2.0 * STEP, tr("Ecken des Suchfensters"), tr("Von eckig bis ganz rund"));
+                    row(y + 3.0 * STEP, tr("Größe des Suchfensters"), tr("Breite × Höhe, oder einfach am Rand ziehen"));
+                    let top = y + 3.0 * STEP;
                     c.text("×", center, rect(W - EDGE - 14.0 - 88.0, top, W - EDGE - 14.0 - 64.0, top + ROW), t.text2());
-                    row(y + 3.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
+                    row(y + 4.0 * STEP, tr("Nach dem Schließen im Untermenü bleiben"), tr("Sekunden, höchstens 120. Bei 0 immer zur Startseite"));
                 }
                 Tab::Files => {
                     row(nth(0.0), tr("Kürzel für die Dateisuche"), tr("Im Suchfeld eintippen, 1 bis 5 Zeichen"));
@@ -1631,21 +1646,24 @@ impl Settings {
                         c.text(name, center, pill, mix(t.text2(), t.text(), on));
                     }
                     Ctl::Reset if cfg.glass == GLASS => {}
+                    Ctl::ResetRound if cfg.round == ROUND => {}
                     Ctl::ResetSize if cfg.size == SIZE => {}
-                    Ctl::Reset | Ctl::ResetSize => {
+                    Ctl::Reset | Ctl::ResetRound | Ctl::ResetSize => {
                         button(*r, border);
                         c.text(tr("Zurücksetzen"), center, *r, ink);
                     }
-                    Ctl::Glass => {
+                    Ctl::Glass | Ctl::Round => {
                         let (left, len) = track(r);
-                        let (x, y) = (left + len * cfg.glass as f32 / 100.0, (r.top + r.bottom) / 2.0);
+                        let v = if *k == Ctl::Glass { cfg.glass } else { cfg.round };
+                        let (x, y) = (left + len * v as f32 / range(*k).0 as f32, (r.top + r.bottom) / 2.0);
                         c.fill(rect(left, y - 2.0, left + len, y + 2.0), 2.0, t.text3());
                         c.fill(rect(left, y - 2.0, x, y + 2.0), 2.0, t.accent);
                         let dot = |half: f32, col| c.fill(rect(x - half, y - half, x + half, y + half), half, col);
                         dot(10.5, border);
                         dot(10.0, if t.dark { rgba(0x454545, 1.0) } else { rgba(0xFFFFFF, 1.0) });
                         dot(5.0 + 1.5 * hov[i] * (1.0 - prs[i]), t.accent);
-                        c.text(&format!("{} %", cfg.glass), center, rect(r.right - 48.0, r.top, r.right, r.bottom), t.text());
+                        let unit = if *k == Ctl::Glass { "%" } else { "px" };
+                        c.text(&format!("{v} {unit}"), center, rect(r.right - 48.0, r.top, r.right, r.bottom), t.text());
                     }
                     Ctl::Wipe => {
                         let sure = sure == Some(*k);
@@ -2089,6 +2107,11 @@ impl Settings {
                 self.move_focus(Some(Ctl::Glass));
                 Reply::Changed
             }
+            Ctl::ResetRound => {
+                self.cfg.round = ROUND;
+                self.move_focus(Some(Ctl::Round));
+                Reply::Changed
+            }
             Ctl::ResetSize => {
                 self.commit();
                 self.cfg.size = SIZE;
@@ -2127,9 +2150,19 @@ impl Settings {
 
     /// Stellt den Regler auf die Stelle unter der Maus. Gespeichert wird beim Loslassen.
     fn slide(&mut self, x: i32) -> bool {
-        let Some((_, r)) = self.controls().into_iter().find(|c| c.0 == Ctl::Glass) else { return false };
-        let new = glass_at(&r, x as f32 / self.scale);
-        std::mem::replace(&mut self.cfg.glass, new) != new
+        let Some((c, r)) = self.pressed.and_then(|p| self.controls().into_iter().find(|c| c.0 == p)) else { return false };
+        let new = slider_at(c, &r, x as f32 / self.scale);
+        let Some(v) = self.slider(c) else { return false };
+        std::mem::replace(v, new) != new
+    }
+
+    /// Der Wert hinter einem Regler
+    fn slider(&mut self, c: Ctl) -> Option<&mut u32> {
+        match c {
+            Ctl::Glass => Some(&mut self.cfg.glass),
+            Ctl::Round => Some(&mut self.cfg.round),
+            _ => None,
+        }
     }
 
     /// Mausbewegung, `None` = Maus hat das Fenster verlassen. Liefert, ob neu gezeichnet werden muss.
@@ -2140,7 +2173,7 @@ impl Settings {
             }
             return at.is_some();
         }
-        if let (Some((x, _)), Some(Ctl::Glass)) = (at, self.pressed) {
+        if let (Some((x, _)), Some(Ctl::Glass | Ctl::Round)) = (at, self.pressed) {
             return self.slide(x);
         }
         // Text markieren, solange die Taste gehalten wird
@@ -2275,7 +2308,7 @@ impl Settings {
         let caret = hit.and_then(|c| self.caret_at(c, x));
         let moved = if hit != self.focus { self.move_focus(hit) } else { Reply::None };
         self.pressed = hit;
-        if hit == Some(Ctl::Glass) {
+        if matches!(hit, Some(Ctl::Glass | Ctl::Round)) {
             self.slide(x);
         }
         if let Some(c) = hit {
@@ -2311,7 +2344,7 @@ impl Settings {
         unsafe {
             let _ = ReleaseCapture();
         }
-        if c == Ctl::Glass {
+        if matches!(c, Ctl::Glass | Ctl::Round) {
             return Reply::Changed;
         }
         match self.at(x, y) {
@@ -2331,7 +2364,7 @@ impl Settings {
         if let Some(c) = self.pressed.take() {
             let f = self.secs(FAST);
             self.a_press[c.index()].go(0.0, f);
-            if c == Ctl::Glass {
+            if matches!(c, Ctl::Glass | Ctl::Round) {
                 return Reply::Changed;
             }
         }
@@ -2529,17 +2562,16 @@ impl Settings {
             let i = lang_index(self.cfg.lang);
             return self.set_lang(LANGS[if vk == VK_LEFT { i.saturating_sub(1) } else { (i + 1).min(2) }].0);
         }
-        if f == Ctl::Glass {
-            let g = self.cfg.glass;
+        let (max, step) = range(f);
+        if let Some(v) = self.slider(f) {
             let new = match vk {
-                VK_LEFT => g.saturating_sub(5),
-                VK_RIGHT => (g + 5).min(100),
+                VK_LEFT => v.saturating_sub(step),
+                VK_RIGHT => (*v + step).min(max),
                 VK_HOME => 0,
-                VK_END => 100,
+                VK_END => max,
                 _ => return Reply::None,
             };
-            self.cfg.glass = new;
-            return if new != g { Reply::Changed } else { Reply::None };
+            return if std::mem::replace(v, new) != new { Reply::Changed } else { Reply::None };
         }
         let Some(e) = self.field(f) else {
             return if vk == VK_SPACE { self.activate(f) } else { Reply::None };
@@ -2610,7 +2642,7 @@ mod tests {
         for t in TABS.map(|t| t.0) {
             for (c, _) in Settings::places(t, 1.0) {
                 // Zweite Haelfte einer Zeile oder Teil einer Tabelle
-                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_) | Ctl::Sample(_)) || c.line().is_some();
+                let part = matches!(c, Ctl::Mode(false) | Ctl::Reset | Ctl::ResetRound | Ctl::High | Ctl::ResetSize | Ctl::Import | Ctl::FieldA | Ctl::FieldB | Ctl::Clear(_) | Ctl::Sample(_)) || c.line().is_some();
                 assert!(part || spots().any(|s| s.ctl == c && s.tab == t), "{c:?} fehlt in SPOTS");
             }
         }
@@ -2618,7 +2650,7 @@ mod tests {
     #[test]
     fn finds_settings() {
         for (q, want) in [
-            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
+            ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("runde ecken", Ctl::Round), ("corner", Ctl::Round), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
             ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("binär", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
         ] {
@@ -2643,7 +2675,8 @@ mod tests {
     fn slider() {
         let r = Settings::places(Tab::View, 1.0).into_iter().find(|c| c.0 == Ctl::Glass).unwrap().1;
         let (left, len) = track(&r);
-        assert_eq!([-50.0, 0.0, len * 0.26, len / 2.0, len, len + 90.0].map(|x| glass_at(&r, left + x)), [0, 0, 25, 50, 100, 100]);
+        assert_eq!([-50.0, 0.0, len * 0.26, len / 2.0, len, len + 90.0].map(|x| slider_at(Ctl::Glass, &r, left + x)), [0, 0, 25, 50, 100, 100]);
+        assert_eq!([-5.0, len / 2.0, len + 9.0].map(|x| slider_at(Ctl::Round, &r, left + x)), [0, ROUNDEST / 2, ROUNDEST]);
     }
     #[test]
     fn unfit_hotkeys() {

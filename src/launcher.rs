@@ -9,6 +9,7 @@ use crate::{
     config::{Auto, HIGH, SIZE, WIDE},
     edit::Edit,
     gfx::{Canvas, Gfx, Layer, rect},
+    shape::{self, Shape},
     system::Sys,
     theme::Theme,
 };
@@ -23,6 +24,7 @@ use windows::{
             Input::KeyboardAndMouse::*,
             WindowsAndMessaging::*,
         },
+        System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
     },
     core::*,
 };
@@ -68,6 +70,8 @@ pub enum Action {
     Plan(Plan),
     /// Transparenz in Prozent; `None` = in den Einstellungen einstellen
     Glass(Option<u32>),
+    /// Eckenradius; `None` = in den Einstellungen einstellen
+    Round(Option<u32>),
     /// Groesse des Suchfensters, `None` = in den Einstellungen
     Size(Option<(u32, u32)>),
     Lang(Lang),
@@ -276,6 +280,14 @@ pub struct Launcher {
     theme: Theme,
     /// Gerade gezeigte Transparenz in Prozent
     glass: u32,
+    /// Gerade gezeigter Eckenradius in DIP
+    radius: u32,
+    /// Eigene Fensterform, solange der Radius keiner von Windows ist
+    shape: Option<Shape>,
+    /// Oberste Ebene, an ihr schneidet `shape` die Ecken ab
+    frame: IDCompositionVisual2,
+    /// Energiesparmodus: Windows zeigt dann nirgends durchscheinende Flaechen.
+    saver: bool,
     scale: f32,
     items: Vec<Item>,
     sel: usize,
@@ -301,6 +313,8 @@ pub struct Launcher {
     pub auto: bool,
     /// Seite "Transparenz"
     pub sheer: bool,
+    /// Seite "Eckenradius"
+    pub rounds: bool,
     /// Seite "Fenstergröße"
     pub sizes: bool,
     pub langs: bool,
@@ -372,7 +386,7 @@ fn down(k: VIRTUAL_KEY) -> bool {
 }
 
 impl Launcher {
-    pub fn new(hwnd: HWND, theme: Theme, glass: u32) -> Result<Self> {
+    pub fn new(hwnd: HWND, theme: Theme, glass: u32, radius: u32) -> Result<Self> {
         let gfx = Gfx::new()?;
         let (text, disp, ico) =
             (w!("Segoe UI Variable Text"), w!("Segoe UI Variable Display"), w!("Segoe Fluent Icons"));
@@ -388,11 +402,6 @@ impl Launcher {
         unsafe {
             fonts.icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             fonts.icon_big.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            // Der Rahmen wird auf die ganze Flaeche ausgedehnt, damit DWM dort Acrylic zeigt.
-            let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-            DwmExtendFrameIntoClientArea(hwnd, &m)?;
-            attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-
             let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = gfx.dcomp.CreateVisual()?;
             let (back, mark, front, over) = (gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?);
@@ -405,7 +414,9 @@ impl Launcher {
             root.AddVisual(&list, true, &back.visual)?;
             root.AddVisual(&front.visual, true, &list)?;
             root.AddVisual(&over.visual, true, &front.visual)?;
-            target.SetRoot(&root)?;
+            let frame = gfx.dcomp.CreateVisual()?;
+            frame.AddVisual(&root, true, None)?;
+            target.SetRoot(&frame)?;
             let mut l = Self {
                 hwnd,
                 edit: Edit::default(),
@@ -424,6 +435,10 @@ impl Launcher {
                 fonts,
                 theme,
                 glass,
+                radius,
+                shape: None,
+                frame,
+                saver: false,
                 scale: 1.0,
                 items: Vec::new(),
                 sel: 0,
@@ -439,6 +454,7 @@ impl Launcher {
                 files: false,
                 auto: false,
                 sheer: false,
+                rounds: false,
                 sizes: false,
                 langs: false,
                 kills: false,
@@ -470,7 +486,7 @@ impl Launcher {
                 views: Vec::new(),
                 viewing: false,
             };
-            l.set_theme(theme)?;
+            l.reshape()?;
             Ok(l)
         }
     }
@@ -523,7 +539,57 @@ impl Launcher {
         self.paint_static()?;
         // Die Auswahl bleibt im Bild.
         if self.items.is_empty() { self.paint()? } else { self.select(self.sel, false)? }
-        unsafe { SetWindowPos(self.hwnd, None, x, y, self.px(self.w), self.px(self.shown_h), SWP_NOZORDER | SWP_NOACTIVATE) }
+        unsafe { SetWindowPos(self.hwnd, None, x, y, self.px(self.w), self.px(self.shown_h), SWP_NOZORDER | SWP_NOACTIVATE)? };
+        self.fit_shape()
+    }
+
+    /// Bringt Ecken, Glas und Schatten auf Lage und Groesse des Fensters.
+    fn fit_shape(&mut self) -> Result<()> {
+        let Some(s) = &mut self.shape else { return Ok(()) };
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(self.hwnd, &mut r)? };
+        s.fit(r, self.radius as f32, self.scale, self.visible)
+    }
+
+    /// Anderer Eckenradius. Der von Windows bleibt bei Windows, alles andere uebernimmt `Shape`.
+    pub fn set_radius(&mut self, radius: u32) -> Result<()> {
+        if self.radius == radius {
+            return Ok(());
+        }
+        self.radius = radius;
+        self.reshape()?;
+        self.fit_shape()
+    }
+
+    fn reshape(&mut self) -> Result<()> {
+        if shape::native(self.radius) {
+            self.shape = None;
+        } else if self.shape.is_none() {
+            // Klappt das auf einem Geraet nicht, bleibt es bei den runden Ecken von Windows.
+            self.shape = Shape::new(&self.gfx, self.hwnd, &self.frame, self.look()).ok();
+        }
+        let own = self.shape.is_some();
+        // Der Rahmen wird auf die ganze Flaeche ausgedehnt, damit DWM dort Acrylic zeigt.
+        let n = if own { 0 } else { -1 };
+        let m = MARGINS { cxLeftWidth: n, cxRightWidth: n, cyTopHeight: n, cyBottomHeight: n };
+        unsafe { DwmExtendFrameIntoClientArea(self.hwnd, &m)? };
+        attr(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, if own || self.radius == 0 { DWMWCP_DONOTROUND } else { DWMWCP_ROUND });
+        // Sonst kaemen Rand und Schatten von Windows noch eckig dazu.
+        attr(self.hwnd, DWMWA_NCRENDERING_POLICY, if own { DWMNCRP_DISABLED } else { DWMNCRP_USEWINDOWSTYLE });
+        self.set_theme(self.theme)
+    }
+
+    /// Das Theme, wie es das Fenster gerade zeigen soll
+    fn look(&self) -> Theme {
+        // Beim eigenen Glas muss Husch den Energiesparmodus selbst beachten.
+        let glass = self.theme.transparency && !(self.saver && !shape::native(self.radius));
+        Theme { transparency: glass, ..self.theme }
+    }
+
+    /// Rundung von Auswahl und Aktionsliste: passt zu den Ecken des Fensters.
+    fn inner(&self) -> f32 {
+        let r = self.radius as f32;
+        if r <= 8.0 { r.max(2.0) } else { 8.0 + (r - 8.0) / 3.0 }
     }
 
     /// Liegt die Stelle am ziehbaren Rand? Links, rechts, unten und die beiden unteren Ecken.
@@ -626,13 +692,20 @@ impl Launcher {
         attr(
             self.hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
-            if t.transparency { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE },
+            if t.transparency && self.shape.is_none() { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE },
         );
+        let look = self.look();
+        if let Some(s) = &mut self.shape {
+            s.set_theme(look)?;
+        }
         // Reduzierte Animationen: auch das Einblenden durch Windows selbst abschalten.
-        attr(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL(!t.animations as i32));
+        // Die eigene Form blendet Husch selbst ein und aus.
+        attr(self.hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, BOOL((!t.animations || self.shape.is_some()) as i32));
         self.paint_static()?;
         self.paint_panel()?;
-        self.paint()
+        self.paint()?;
+        // Rand und Schatten sind hell und dunkel verschieden.
+        if self.visible { self.fit_shape() } else { Ok(()) }
     }
 
     /// Nur der Hintergrund aendert sich, Text und Liste bleiben stehen.
@@ -647,7 +720,7 @@ impl Launcher {
 
     /// Hintergrund und Auswahlbalken aendern sich nur mit Theme, Transparenz oder Skalierung.
     fn paint_static(&mut self) -> Result<()> {
-        let (t, s, glass) = (self.theme, self.scale, self.glass);
+        let (t, s, glass, round) = (self.look(), self.scale, self.glass, self.inner());
         self.back.draw(&self.gfx, 8, 8, 1.0, |c| {
             // Clear rechnet die Deckkraft selbst ein, die Farbe darf es nicht schon sein.
             unsafe { c.dc.Clear(Some(&t.back(glass))) };
@@ -668,7 +741,7 @@ impl Launcher {
         }
         let (mw, mh) = (self.px(self.w - 2.0 * PAD), self.px(ROW));
         self.mark.draw(&self.gfx, mw as u32, mh as u32, s, |c| {
-            c.fill(rect(0.0, 0.0, self.w - 2.0 * PAD, ROW), 8.0, t.select());
+            c.fill(rect(0.0, 0.0, self.w - 2.0 * PAD, ROW), round, t.select());
             c.fill(rect(0.0, 12.0, 3.0, ROW - 12.0), 1.5, t.accent);
             Ok(())
         })
@@ -676,7 +749,7 @@ impl Launcher {
 
     /// In einem Untermenue statt auf der Startseite?
     pub fn sub(&self) -> bool {
-        self.files || self.auto || self.sheer || self.sizes || self.langs || self.kills || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
+        self.files || self.auto || self.sheer || self.rounds || self.sizes || self.langs || self.kills || self.texts || self.clips || self.games || self.names || self.acts || self.form.is_some() || self.ask.is_some()
     }
 
     pub fn choose(&mut self, a: &Action) -> Result<()> {
@@ -699,9 +772,10 @@ impl Launcher {
         if self.visible { self.apply_height() } else { Ok(()) }
     }
 
-    fn apply_height(&self) -> Result<()> {
+    fn apply_height(&mut self) -> Result<()> {
         let (w, h) = (self.px(self.w), self.px(self.height.get()));
-        unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) }
+        unsafe { SetWindowPos(self.hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)? };
+        self.fit_shape()
     }
 
     /// Seitenwechsel: der neue Inhalt gleitet von rechts (hinein) oder links (zurueck) an seinen Platz.
@@ -1025,7 +1099,7 @@ impl Launcher {
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
-            Some(Action::Glass(Some(_)) | Action::Size(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
+            Some(Action::Glass(Some(_)) | Action::Round(Some(_)) | Action::Size(Some(_)) | Action::Lang(_)) => tr("Übernehmen"),
             Some(Action::Plan(Plan::Wall(_))) => tr("Bild auswählen"),
             Some(Action::Plan(Plan::Here)) => tr("Standort ermitteln"),
             Some(Action::Sure(_)) => tr("Auswählen"),
@@ -1094,7 +1168,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
@@ -1175,15 +1249,15 @@ impl Launcher {
     }
 
     fn paint_panel(&mut self) -> Result<()> {
-        let shown = self.shown();
+        let (shown, round) = (self.shown(), self.inner());
         let Some(p) = &self.panel else { return Ok(()) };
         let (g, f, t, s) = (&self.gfx, &self.fonts, self.theme, self.scale);
         let h = 2.0 * P_PAD + P_ROW * p.entries.len().min(shown) as f32;
         let bar = Bar::new(P_PAD, h - 2.0 * P_PAD, shown as f32, p.entries.len() as f32);
         let (pw, ph) = ((P_W * s).round() as u32, (h * s).round() as u32);
         self.over.draw(g, pw, ph, s, |c| {
-            c.fill(rect(0.0, 0.0, P_W, h), 8.0, t.panel());
-            c.stroke(rect(0.5, 0.5, P_W - 0.5, h - 0.5), 8.0, 1.0, t.line());
+            c.fill(rect(0.0, 0.0, P_W, h), round, t.panel());
+            c.stroke(rect(0.5, 0.5, P_W - 0.5, h - 0.5), round, 1.0, t.line());
             if let Some(b) = &bar {
                 let y = b.y(p.first as f32);
                 c.fill(rect(P_W - 4.5, y, P_W - 1.5, y + b.len), 1.5, t.text3());
@@ -1245,7 +1319,7 @@ impl Launcher {
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
         let field = rect(52.0, 0.0, favs.first().map_or(fw - 20.0, |f| f.1.left - 8.0), SEARCH);
-        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
+        let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.rounds { tr("Stufe wählen oder Zahl von 0 bis 30 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
         let (full, fav) = (self.full(), self.fav);
@@ -1283,7 +1357,7 @@ impl Launcher {
         let right = if picture.is_some() { fw - VIEW_W - 24.0 } else { fw };
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
-        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
+        let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.rounds { "\u{F16B}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
             c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
@@ -1414,6 +1488,11 @@ impl Launcher {
                 self.icons.borrow_mut().clear();
                 self.views.clear();
             }
+            let mut power = SYSTEM_POWER_STATUS::default();
+            let saver = GetSystemPowerStatus(&mut power).is_ok() && power.SystemStatusFlag == 1;
+            if std::mem::replace(&mut self.saver, saver) != saver && self.shape.is_some() {
+                self.set_theme(self.theme)?;
+            }
             let fit = self.fitting(mi.rcWork);
             if other || fit != (self.w, self.h) {
                 (self.w, self.h) = fit;
@@ -1432,6 +1511,9 @@ impl Launcher {
                 self.front.opacity(1.0)?;
                 self.root.SetOffsetY2(0.0)?;
             }
+            if let Some(s) = &mut self.shape {
+                s.fade(1.0, if self.theme.animations { OPEN_S } else { 0.0 })?;
+            }
             self.gfx.commit()?;
             self.browse = false;
             self.fav = None;
@@ -1440,6 +1522,8 @@ impl Launcher {
             // Die Oberkante liegt in beiden Modi gleich, aufgeklappt wird nach unten.
             let (x, y) = self.place(mi.rcWork);
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, self.px(self.w), self.px(self.shown_h), SWP_NOACTIVATE)?;
+            self.visible = true;
+            self.fit_shape()?;
             crate::window::show_own(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             let blink = GetCaretBlinkTime();
@@ -1447,7 +1531,6 @@ impl Launcher {
                 SetTimer(Some(self.hwnd), T_BLINK, blink, None);
             }
         }
-        self.visible = true;
         Ok(())
     }
 
@@ -1463,8 +1546,11 @@ impl Launcher {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_BLINK);
             if now || !self.theme.animations {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                self.vanish();
             } else {
+                if let Some(s) = &mut self.shape {
+                    s.fade(0.0, CLOSE_S)?;
+                }
                 self.front.animate_opacity(&self.gfx.ease(1.0, 0.0, CLOSE_S)?)?;
                 self.gfx.commit()?;
                 SetTimer(Some(self.hwnd), T_HIDE, (CLOSE_S * 1000.0) as u32, None);
@@ -1481,10 +1567,19 @@ impl Launcher {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), id);
             if id == T_HIDE && !self.visible {
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                self.vanish();
             }
         }
         Ok(())
+    }
+
+    fn vanish(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        if let Some(s) = &self.shape {
+            s.hide();
+        }
     }
 
     /// Nach jeder Eingabe soll der Cursor sofort sichtbar sein.

@@ -65,6 +65,8 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Compact mode: starts as just the search box, optionally with pinned entries as icons
 - Search window transparency from 0 to 100 %, as the command "Transparency" (with a live preview as you move through the
   steps) or as a slider in the settings
+- Corner radius of the search window from square to fully round (0 to 30 px), as the command "Corner radius" or as a slider
+  in the settings. Windows only offers square and 8 px, so Husch draws blur, border and shadow itself for all other values
 - Kill running apps: type "kill" and a space, then the name (such as "kill discord"), or use the "Kill app" command.
   Enter ends the whole process at once, like "End task" in the Task Manager, so unsaved work is lost. Windows Explorer
   restarts afterwards. The word "kill" can be changed in the settings under "Window management"

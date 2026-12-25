@@ -29,6 +29,7 @@ mod schedule;
 mod search;
 mod settings;
 mod setup;
+mod shape;
 mod snippets;
 mod store;
 mod system;
@@ -315,6 +316,11 @@ impl App {
             // Ohne Eingabe steht die Auswahl auf der geltenden Stufe, sonst zeigte die Vorschau eine andere.
             return if keep || !q.trim().is_empty() { Ok(()) } else { self.ui.choose(&Action::Glass(Some(self.cfg.glass))) };
         }
+        if self.ui.rounds {
+            let items = self.round_page(q.trim());
+            self.ui.set_items(items, keep)?;
+            return if keep || !q.trim().is_empty() { Ok(()) } else { self.ui.choose(&Action::Round(Some(self.cfg.round))) };
+        }
         if let Some(rest) = self.cfg.file_search(&q) {
             return self.enter_files(rest);
         }
@@ -360,6 +366,7 @@ impl App {
             }
             .into(),
             Cmd::Glass => format!("{} %", self.cfg.glass),
+            Cmd::Round => format!("{} px", self.cfg.round),
             Cmd::Size => size_text(self.cfg.size),
             Cmd::Kill => format!("{}  + {}", self.cfg.kill_key, tr("Leertaste")),
             Cmd::Lang => tr(lang::LANGS.iter().find(|l| l.0 == self.cfg.lang).map_or("", |l| l.2)).into(),
@@ -1304,6 +1311,35 @@ impl App {
         items
     }
 
+    /// Zeilen der Seite "Eckenradius", bedient wie die Transparenz
+    fn round_page(&self, q: &str) -> Vec<Item> {
+        let now = self.cfg.round;
+        let row = |title: &str, r: u32| {
+            let kind = if r == now { tr("✓  Aktiv") } else { "" };
+            Item { kind, ..simple(tr("Ecken des Suchfensters"), title, &format!("{r} px"), '\u{F16B}', Action::Round(Some(r))) }
+        };
+        if let Some(r) = config::parse_round(q) {
+            return vec![row(tr("Eigener Wert"), r)];
+        }
+        let mut steps = vec![(0, tr("Eckig")), (8, tr("Wie andere Fenster")), (config::ROUND, tr("Standard")), (config::ROUNDEST, tr("Sehr rund"))];
+        if steps.iter().all(|s| s.0 != now) {
+            steps.push((now, tr("Eigener Wert")));
+            steps.sort();
+        }
+        let manage = simple(tr("Verwalten"), tr("In den Einstellungen einstellen"), "", '\u{E713}', Action::Round(None));
+        let mut items: Vec<Item> = steps.into_iter().map(|(r, t)| row(t, r)).chain([manage]).collect();
+        items.retain(|i| q.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
+        items
+    }
+
+    fn enter_round(&mut self) -> Result<()> {
+        self.leave_sub();
+        self.ui.rounds = true;
+        self.ui.edit.set("");
+        self.search(false)?;
+        self.ui.slide_page(true)
+    }
+
     /// Zeilen der Seite "Fenstergröße". Auch eine getippte Groesse gilt.
     fn size_page(&self, q: &str) -> Vec<Item> {
         let now = self.cfg.size;
@@ -1363,13 +1399,18 @@ impl App {
         self.ui.slide_page(true)
     }
 
-    /// Auf der Seite "Transparenz" zeigt das Fenster gleich die ausgewaehlte Stufe, sonst die gespeicherte.
+    /// Auf den Seiten "Transparenz" und "Eckenradius" zeigt das Fenster gleich die ausgewaehlte Stufe, sonst die gespeicherte.
     fn tint(&mut self) {
         let glass = match self.ui.selected() {
             Some(Action::Glass(Some(g))) if self.ui.visible && self.ui.sheer => g,
             _ => self.cfg.glass,
         };
         let _ = self.ui.set_glass(glass);
+        let round = match self.ui.selected() {
+            Some(Action::Round(Some(r))) if self.ui.visible && self.ui.rounds => r,
+            _ => self.cfg.round,
+        };
+        let _ = self.ui.set_radius(round);
     }
 
     /// Aendert den Plan vom Untermenue aus. Ein offenes Einstellungsfenster hat eine
@@ -1475,7 +1516,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
         })
     }
 
@@ -1740,6 +1781,7 @@ impl App {
     fn enter_files(&mut self, text: &str) -> Result<()> {
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.rounds = false;
         self.ui.sizes = false;
         self.ui.langs = false;
         self.ui.games = false;
@@ -1787,6 +1829,7 @@ impl App {
         }
         self.ui.auto = false;
         self.ui.sheer = false;
+        self.ui.rounds = false;
         self.ui.sizes = false;
         self.ui.langs = false;
         if std::mem::take(&mut self.ui.kills) {
@@ -2164,6 +2207,19 @@ impl App {
                     self.open_settings(Some(Tab::View));
                     return Ok(());
                 }
+                if a == Action::Cmd(Cmd::Round) {
+                    self.usage.add("husch:round");
+                    return self.enter_round();
+                }
+                if let Action::Round(r) = a {
+                    if let Some(r) = r {
+                        return self.change(|c| c.round = r);
+                    }
+                    self.ui.hide(true)?;
+                    self.leave_sub();
+                    self.open_settings(Some(Tab::View));
+                    return Ok(());
+                }
                 if a == Action::Cmd(Cmd::Glass) {
                     self.usage.add("husch:glass");
                     return self.enter_glass();
@@ -2251,7 +2307,7 @@ impl App {
             Cmd::AlmostMax => self.fit(window::Fit::Almost(self.cfg.percent)),
             Cmd::ToggleTheme => self.switch(!Theme::read().dark),
             // Werden schon vor dem Schliessen des Fensters abgefangen.
-            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
+            Cmd::Files | Cmd::Games | Cmd::Acts | Cmd::Reindex | Cmd::AutoDark | Cmd::Glass | Cmd::Round | Cmd::Kill | Cmd::Size | Cmd::ResetSize | Cmd::Lang | Cmd::Texts | Cmd::NewText | Cmd::Names | Cmd::Clips => {}
             Cmd::Settings => self.open_settings(None),
             Cmd::Calc => self.open_settings(Some(Tab::Calc)),
             Cmd::Home => apps::show_home(),
@@ -2715,7 +2771,7 @@ fn rebuild(hwnd: HWND) {
     let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running } = old;
     let hint = ui.hint.clone();
     drop(ui);
-    match Launcher::new(hwnd, Theme::read(), cfg.glass) {
+    match Launcher::new(hwnd, Theme::read(), cfg.glass, cfg.round) {
         Ok(mut ui) => {
             ui.hint = hint;
             let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running };
@@ -2885,7 +2941,7 @@ fn run() -> Result<()> {
         let cfg = Config::load();
         lang::set(cfg.lang);
         let games_on = cfg.games;
-        let ui = Launcher::new(hwnd, Theme::read(), cfg.glass)?;
+        let ui = Launcher::new(hwnd, Theme::read(), cfg.glass, cfg.round)?;
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
         let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };

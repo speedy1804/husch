@@ -10,6 +10,8 @@ pub enum Cmd {
     AutoDark,
     /// Seite mit der Transparenz des Suchfensters
     Glass,
+    /// Seite mit dem Eckenradius des Suchfensters
+    Round,
     /// Seite mit der Groesse des Suchfensters
     Size,
     /// Groesse zurueck auf den Standard
@@ -110,6 +112,14 @@ pub const ALL: &[Command] = &[
         names: &["Window Transparency", "Husch-Transparenz", "Deckkraft"],
         words: "fenster durchsichtig opacity acrylic glas hintergrund aussehen",
         glyph: '\u{E790}',
+    },
+    Command {
+        cmd: Cmd::Round,
+        id: "husch:round",
+        de: "Eckenradius",
+        names: &["Corner Radius", "Rounded Corners", "Runde Ecken"],
+        words: "fenster suchfenster launcher abgerundet eckig kantig rund rundung border corners aussehen",
+        glyph: '\u{F16B}',
     },
     Command {
         cmd: Cmd::Size,
@@ -365,6 +375,10 @@ mod tests {
             ("game launcher", Cmd::Games),
             ("transparenz", Cmd::Glass),
             ("transp", Cmd::Glass),
+            ("ecken", Cmd::Round),
+            ("runde", Cmd::Round),
+            ("corner", Cmd::Round),
+            ("rounded", Cmd::Round),
             ("durchsichtig", Cmd::Glass),
             ("opacity", Cmd::Glass),
             ("toggle", Cmd::ToggleTheme),

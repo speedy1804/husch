@@ -4,6 +4,10 @@ use crate::{actions::{GROUPS, Group}, lang::{LANGS, Lang}, names::{self, Name}, 
 
 /// Transparenz, mit der Husch ausgeliefert wird
 pub const GLASS: u32 = 50;
+/// Eckenradius des Suchfensters, mit dem Husch ausgeliefert wird, und der groesste. Bei 30 ist
+/// das Suchfeld im Kompakt-Modus links und rechts ein Halbkreis.
+pub const ROUND: u32 = 20;
+pub const ROUNDEST: u32 = 30;
 /// Breite und Hoehe des Suchfensters, mit der Husch ausgeliefert wird
 pub const SIZE: (u32, u32) = (750, 474);
 pub const WIDE: std::ops::RangeInclusive<u32> = 600..=1600;
@@ -39,6 +43,8 @@ pub struct Config {
     pub favorites: bool,
     /// Transparenz des Suchfensters in Prozent, 0 = deckend
     pub glass: u32,
+    /// Eckenradius des Suchfensters, 0 = eckig
+    pub round: u32,
     /// Breite und Hoehe des Suchfensters
     pub size: (u32, u32),
     /// Kuerzel, das im Suchfeld die Dateisuche oeffnet
@@ -89,6 +95,7 @@ impl Default for Config {
             compact: false,
             favorites: true,
             glass: GLASS,
+            round: ROUND,
             size: SIZE,
             file_key: "'".into(),
             kill_key: "kill".into(),
@@ -139,6 +146,11 @@ pub fn valid_hotkey((m, vk): (u32, u32)) -> bool {
 
 pub fn parse_resume(s: &str) -> Option<u32> {
     s.trim().parse().ok().filter(|s| *s <= 120)
+}
+
+pub fn parse_round(s: &str) -> Option<u32> {
+    let s = s.trim();
+    s.strip_suffix("px").unwrap_or(s).trim_end().parse().ok().filter(|p| *p <= ROUNDEST)
 }
 
 pub fn parse_glass(s: &str) -> Option<u32> {
@@ -226,6 +238,7 @@ impl Config {
                 "percent" => c.percent = v.parse().ok().filter(|p| (50..=100).contains(p)).unwrap_or(c.percent),
                 "compact" => c.compact = v == "1",
                 "favorites" => c.favorites = v != "0",
+                "round" => c.round = parse_round(v).unwrap_or(c.round),
                 "glass" => c.glass = parse_glass(v).unwrap_or(c.glass),
                 "size" => c.size = parse_size(v).unwrap_or(c.size),
                 "file_key" if valid_key(v) => c.file_key = v.into(),
@@ -268,8 +281,8 @@ impl Config {
             self.snippets.iter().filter(|s| !s.is_empty()).map(|s| format!("snippet = {}\n", s.line())).collect();
         let names: String = self.names.iter().filter(|n| !n.own.is_empty()).map(|n| format!("name = {}\n", n.line())).collect();
         format!(
-            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nweb = {}\nactions_off = {}\n{snippets}{names}",
-            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
+            "language = {lang}\nhotkey = {},{}\npercent = {}\ncompact = {}\nfavorites = {}\nglass = {}\nround = {}\nsize = {}x{}\nfile_key = {}\nkill_key = {}\nfile_now = {}\nresume = {}\nauto = {auto}\nlight_at = {}\ndark_at = {}\nlat = {}\nlon = {}\nwall_light = {}\nwall_dark = {}\napplied = {}\nclips = {}\nclip_days = {}\nclip_key = {},{}\ngames = {}\ngames_key = {},{}\nquotes = {}\nweb = {}\nactions_off = {}\n{snippets}{names}",
+            self.hotkey.0, self.hotkey.1, self.percent, self.compact as u8, self.favorites as u8, self.glass, self.round, self.size.0, self.size.1, self.file_key, self.kill_key, self.file_now as u8, self.resume, format_time(self.light_at), format_time(self.dark_at),
             deg(self.lat), deg(self.lon), path(&self.wall_light), path(&self.wall_dark), self.applied,
             self.clips as u8, self.clip_days, self.clip_key.0, self.clip_key.1, self.games as u8, self.games_key.0, self.games_key.1, self.quotes as u8, self.web as u8, off.join(",")
         )
@@ -385,6 +398,7 @@ mod tests {
             compact: true,
             favorites: false,
             glass: 0,
+            round: 0,
             size: (900, 600),
             file_key: "=ß".into(),
             kill_key: "weg".into(),
@@ -406,12 +420,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Config::parse(&c.text()), c);
-        let d = Config::parse("percent=900\nsize=100x100\nglass=101\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
+        let d = Config::parse("percent=900\nsize=100x100\nglass=101\nround=31\nresume=121\nclip_days=91\nclip_key=4,65\nhotkey=0,65\nlat=91\nlight_at=25:00\nMuell\n=\nauto=xyz");
         assert_eq!(d, Config::default());
         assert_eq!(parse_coord("48,137", 90.0), Some(48.137));
         assert_eq!(parse_coord("NaN", 90.0), None);
         assert_eq!(parse_time("7:05"), Some(425));
         assert_eq!([parse_size("900 x 600"), parse_size("900×600"), parse_size("900 600"), parse_size("900"), parse_size("9000x600"), parse_size("900x600x3")], [Some((900, 600)), Some((900, 600)), Some((900, 600)), None, None, None]);
+        assert_eq!((parse_round("12"), parse_round("30 px"), parse_round("31"), parse_round("-1")), (Some(12), Some(30), None, None));
         assert_eq!((parse_glass("30 %"), parse_glass("100"), parse_glass("101"), parse_glass("-1")), (Some(30), Some(100), None, None));
     }
     #[test]

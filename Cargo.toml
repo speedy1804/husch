@@ -1,6 +1,6 @@
 [package]
 name = "husch"
-version = "1.25.0"
+version = "1.26.0"
 edition = "2024"
 description = "Schlanker, nativer Launcher fuer Windows 11"
 publish = false
@@ -21,6 +21,8 @@ test = false
 # Offizielle Windows-Anbindung von Microsoft; die zweite Crate liefert nur
 # Punkt- und Matrixtypen und wird von `windows` ohnehin mitgebracht.
 windows-numerics = "0.101"
+# Steckt ebenfalls schon in `windows`; das Makro `implement` verlangt sie beim Namen.
+windows-core = "0.101"
 
 [dependencies.windows]
 version = "0.101"
@@ -28,6 +30,9 @@ features = [
     "Data_Json",
     "Devices_Geolocation",
     "Foundation_Collections",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition_Desktop",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D_Common",
@@ -43,6 +48,8 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",

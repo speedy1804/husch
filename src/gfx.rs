@@ -158,6 +158,10 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Nur zum Ein- und Ausblenden einer Ebene, die es schon gibt
+    pub fn over(visual: &IDCompositionVisual2) -> Self {
+        Self { visual: visual.clone(), surface: None, buffer: None, size: (0, 0) }
+    }
     pub fn opacity(&self, v: f32) -> Result<()> {
         unsafe { self.visual.cast::<IDCompositionVisual3>()?.SetOpacity2(v) }
     }
