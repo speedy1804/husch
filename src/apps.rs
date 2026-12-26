@@ -517,11 +517,11 @@ pub fn export_settings(out: Out, owner: HWND, text: String) {
     ask_file(owner, "export", move |path| out.send(Event::Exported(std::fs::write(path, text).is_ok())));
 }
 
-/// Fragt nach einer Datei und liest sie. Echte Exporte sind winzig, mehr wird nicht gelesen.
+/// Fragt nach einer Datei und liest sie. Mehr als der groesste Export wird nicht gelesen.
 pub fn import_settings(out: Out, owner: HWND) {
     ask_file(owner, "import", move |path| {
         let mut text = String::new();
-        let read = std::fs::File::open(path).and_then(|f| f.take(65536).read_to_string(&mut text));
+        let read = std::fs::File::open(path).and_then(|f| f.take(crate::config::LARGEST).read_to_string(&mut text));
         out.send(Event::Imported(read.is_ok().then_some(text)));
     });
 }

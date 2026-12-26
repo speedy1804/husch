@@ -17,6 +17,8 @@ const FILE: &str = "settings.ini";
 
 /// Erste Zeile einer exportierten Datei, daran wird sie beim Import erkannt.
 const HEADER: &str = "# Husch-Einstellungen";
+/// Mehr Bytes kann ein Export nicht haben, auch mit den laengsten Snippets, Kuerzeln und Spielen.
+pub const LARGEST: u64 = 1 << 20;
 /// Gilt nur fuer dieses Geraet und wandert deshalb nicht mit: Ort, Bilder, letzter Wechsel.
 const LOCAL: [&str; 5] = ["lat", "lon", "wall_light", "wall_dark", "applied"];
 
@@ -386,6 +388,53 @@ mod tests {
         assert!(here.import("").is_none() && here.import("percent = 80").is_none());
         let (same, pins, _) = here.import(&format!("{HEADER}\npercent = 900\nhotkey = 0,65\nlat = 3\nwall_light = x\nMuell")).unwrap();
         assert!(same == here && pins.is_empty());
+    }
+    /// Alle Felder stehen hier einzeln: Kommt eine Einstellung dazu, faellt sie beim Uebersetzen auf.
+    #[test]
+    fn everything_travels() {
+        let full = Config {
+            lang: Lang::En,
+            hotkey: (3, 0x43),
+            percent: 80,
+            compact: true,
+            favorites: false,
+            glass: 70,
+            accent: Some(0x12AB34),
+            round: 12,
+            size: (900, 600),
+            file_key: "=ß".into(),
+            kill_key: "weg".into(),
+            file_now: true,
+            resume: 30,
+            auto: Auto::Times,
+            light_at: 400,
+            dark_at: 1300,
+            lat: None,
+            lon: None,
+            wall_light: String::new(),
+            wall_dark: String::new(),
+            applied: 0,
+            snippets: (0..snippets::MAX).map(|i| Snippet { hotkey: (1, 0x70 + i as u32 % 12), name: format!("{i} {}", "€".repeat(250)), text: "€\n".repeat(500) }).collect(),
+            names: (0..names::MAX).map(|i| Name::new(&format!("{i}{}", "ü".repeat(260)), &"T".repeat(100), &format!("K{i}"))).collect(),
+            clips: false,
+            clip_days: 3,
+            clip_key: (1, 0x56),
+            games: false,
+            quotes: false,
+            web: false,
+            games_key: (1, 0x47),
+            acts: [true, false, true, true, true, false],
+        };
+        let (d, changed) = (Config::default().text(), full.text());
+        for l in d.lines().filter(|l| shared(l)) {
+            assert!(!changed.lines().any(|x| x == l), "noch wie ausgeliefert, sagt also nichts aus: {l}");
+        }
+        let pins = ["husch:center", "text:A = b\\s", "act:word-new", "a!App"];
+        let games: Vec<String> = (0..300).map(|i| format!("-{i}{}\tSpiel = {i}", "x".repeat(260))).collect();
+        let text = full.export(pins.into_iter(), games.iter().cloned());
+        assert!(text.len() > 65536 && (text.len() as u64) < LARGEST, "{}", text.len());
+        let (new, p, g) = Config::default().import(&text).unwrap();
+        assert!(new == full && p == pins && g == games);
     }
     #[test]
     fn snippets_travel() {

@@ -1581,6 +1581,11 @@ impl App {
         if new != self.cfg {
             self.cfg = new;
             self.cfg.save();
+            // Zuerst, denn was gleich folgt, sichert das offene Fenster. Mit dessen altem Stand
+            // waere die Aenderung sonst wieder weg.
+            if let Some(s) = &mut self.settings {
+                s.sync(&self.cfg);
+            }
             self.ui.set_size(self.cfg.size)?;
             self.speak();
             self.show_acts();
