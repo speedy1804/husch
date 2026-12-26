@@ -158,48 +158,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Kürzel entfernt", "Alias removed"),
     ("Gespeichert", "Saved"),
     ("Bitte erst ein Kürzel eingeben", "Enter an alias first"),
-    ("Heute", "Today"),
-    ("Gestern", "Yesterday"),
-    ("Diese Woche", "This week"),
-    ("Diesen Monat", "This month"),
-    ("Älter", "Older"),
-    ("Farbe", "Color"),
-    ("Alle Typen", "All types"),
-    ("Nur Text", "Text only"),
-    ("Alle Snippets", "All snippets"),
-    ("Mit Tasten", "With shortcut"),
-    ("Ohne Tasten", "Without shortcut"),
-    ("Liste filtern", "Filter list"),
-    ("Strg+T", "Ctrl+T"),
-    ("Informationen", "Information"),
-    ("Datei nicht gefunden", "File not found"),
-    ("Zeichen", "Characters"),
-    ("Wörter", "Words"),
-    ("Eingefügt", "Pasted"),
-    ("1-mal", "once"),
-    ("Noch nie", "Never"),
-    ("Zuletzt eingefügt", "Last pasted"),
-    ("Noch nicht benutzt", "Not used yet"),
-    ("Typ", "Type"),
-    ("Abmessungen", "Dimensions"),
-    ("Größe", "Size"),
-    ("Ort", "Where"),
-    ("Anzahl", "Count"),
-    ("Kopiert", "Copied"),
-    ("Win+V zurückgeben", "Give Win+V back"),
-    ("Win+V übernehmen", "Take over Win+V"),
-    ("Der Explorer startet dabei einmal neu", "This restarts Explorer once"),
-    ("Ja, Win+V übernehmen", "Yes, take over Win+V"),
-    ("Ja, zurückgeben", "Yes, give it back"),
-    ("Explorer jetzt neu starten? Offene Ordner schließen sich.", "Restart Explorer now? Open folders will close."),
-    ("Win+V öffnet jetzt den Verlauf von Husch.", "Win+V now opens Husch's history."),
-    ("Win+V gehört wieder Windows.", "Win+V belongs to Windows again."),
-    ("Win+V gilt erst, wenn du dich einmal bei Windows ab- und wieder anmeldest.", "Win+V takes effect once you sign out of Windows and back in."),
-    ("Der Explorer startet neu …", "Explorer is restarting …"),
-    ("Win+V für diesen Verlauf", "Win+V for this history"),
-    ("Statt des Verlaufs von Windows. Der Explorer startet dabei einmal neu", "Instead of the Windows history. This restarts Explorer once"),
-    ("Explorer jetzt neu starten?", "Restart Explorer now?"),
-    ("Zurückgeben", "Give back"),
+    ("Zuletzt kopiert", "Recently copied"),
     ("Verlauf ausschalten", "Turn off history"),
     ("Danach wird nichts Neues mehr gemerkt", "Nothing new will be remembered"),
     ("Verlauf einschalten", "Turn on history"),
@@ -671,7 +630,7 @@ mod tests {
     /// Texte, die in beiden Sprachen gleich sind
     const SAME: &[&str] = &[
         "Pink", "Orange", "Auto Dark Mode", "Browser", "VS Code", "ShareX", "Outlook", "Terminal", "Text", "Link", "System", "Apps", "App", "Name", "Esc", "Snippets",
-        "Version", "Links", "GitHub", "HDR", "Sound", "Multitasking", "Touchpad", "USB", "Ethernet", "VPN", "Proxy", "Game Bar", "Windows Update", "Dark Mode", "Dark/Light Mode",
+        "Version", "GitHub", "HDR", "Sound", "Multitasking", "Touchpad", "USB", "Ethernet", "VPN", "Proxy", "Game Bar", "Windows Update", "Dark Mode", "Dark/Light Mode",
         "nm", "µm", "mm", "cm", "dm", "m", "km", "mg", "g", "kg", "t", "°C", "°F", "K", "ml", "cl", "dl", "l", "cm³", "m³", "Pints (US)", "Cups (US)",
         "mm²", "cm²", "m²", "km²", "ha", "Acres", "ms", "km/h", "m/s", "mph", "Bit", "Byte", "kB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB",
         "kbit", "Mbit", "Gbit", "J", "kJ", "cal", "kcal", "Wh", "kWh", "W", "kW", "hp", "Pa", "hPa", "bar", "psi", "Deutsch", "English",
@@ -702,8 +661,6 @@ mod tests {
         used.extend(cmds.chain(acts).chain(langs).chain(settings::all_texts()).chain(menu::all_texts()).chain(units::all_texts()).map(String::from));
         used.push(crate::launcher::GAME.into());
         used.extend(crate::theme::COLORS.map(|c| c.0.to_string()));
-        used.extend(crate::clips::FILTERS.map(String::from));
-        used.extend(crate::snippets::FILTERS.map(String::from));
         used.extend(crate::window::TEXTS.map(String::from));
         for s in &used {
             if !known(s) && !missing.contains(s) {

@@ -104,27 +104,6 @@ pub fn load(name: &str) -> Option<Vec<u8>> {
     clips::crypt(&fs::read(file(name)?).ok()?, false)
 }
 
-/// Bilddatei, die Husch in der Vorschau zeigt
-pub fn is_picture(path: &str) -> bool {
-    let ext = path.rsplit_once('.').map_or(String::new(), |e| e.1.to_lowercase());
-    ["png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "heic", "avif", "ico"].contains(&ext.as_str())
-}
-
-/// Kopierte Bilddatei. Was nur in der Cloud liegt, bleibt dort: Lesen wuerde es herunterladen.
-fn read_file(path: &str) -> Option<Vec<u8>> {
-    use std::os::windows::fs::MetadataExt;
-    // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN, _RECALL_ON_DATA_ACCESS
-    const AWAY: u32 = 0x1000 | 0x40000 | 0x400000;
-    if !is_picture(path) || !clips::local(path) {
-        return None;
-    }
-    let m = fs::metadata(path).ok()?;
-    if !m.is_file() || m.len() > 50_000_000 || m.file_attributes() & AWAY != 0 {
-        return None;
-    }
-    fs::read(path).ok()
-}
-
 /// Windows rundet Speicherbloecke auf. Das PNG endet mit seinem Block IEND, der Rest gehoert nicht dazu.
 fn trim(mut b: Vec<u8>) -> Option<Vec<u8>> {
     if !b.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -208,11 +187,8 @@ fn points(b: &IWICBitmapSource) -> Result<Vec<u8>> {
 
 /// Verkleinerte Ansicht, die in `w` mal `h` passt; kleine Bilder bleiben wie sie sind.
 pub fn view(name: &str, w: u32, h: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let b = decode(&if is_name(name) { load(name)? } else { read_file(name)? }).ok()?;
+    let b = decode(&load(name)?).ok()?;
     let (bw, bh) = size(&b);
-    if bw == 0 || bh == 0 || bw as u64 * bh as u64 > POINTS {
-        return None;
-    }
     let k = (w as f64 / bw as f64).min(h as f64 / bh as f64).min(1.0);
     let fit = |v: u32| ((v as f64 * k).round() as u32).max(1);
     let (w, h) = (fit(bw), fit(bh));
@@ -298,11 +274,5 @@ pub mod tests {
         assert_eq!(&dib(&png).unwrap()[40..44], [0, 99, 200, 255]);
         remove(name);
         assert!(load(name).is_none() && load("..\\..\\x").is_none());
-        let own = std::env::temp_dir().join("husch-test-bild.PNG");
-        fs::write(&own, &png).unwrap();
-        assert_eq!(view(own.to_str().unwrap(), 30, 30).map(|v| (v.0, v.1)), Some((30, 10)));
-        fs::remove_file(&own).unwrap();
-        assert!(view(own.to_str().unwrap(), 30, 30).is_none() && view(r"\\server\x\y.png", 9, 9).is_none());
-        assert!(!is_picture(r"C:\a.png\b.txt"));
     }
 }

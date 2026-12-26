@@ -299,22 +299,6 @@ pub fn end(out: Out, id: String) {
     });
 }
 
-/// Startet den Explorer neu, damit er seine Tastenkombinationen neu anmeldet.
-pub fn restart_explorer(out: Out) {
-    thread::spawn(move || {
-        let r = if cfg!(feature = "dry") {
-            Ok(true)
-        } else {
-            list().iter().find(|r| r.shell).map_or_else(restart_shell, |r| stop(&r.id))
-        };
-        // Danach meldet er seine Kombinationen erst nach und nach an.
-        if !cfg!(feature = "dry") {
-            thread::sleep(Duration::from_millis(1500));
-        }
-        out.send(Event::Shell(r));
-    });
-}
-
 /// Frisch nachgesehen, denn Prozessnummern werden wiederverwendet.
 fn find(id: &str) -> Option<Running> {
     list().into_iter().find(|r| r.id == id)
