@@ -103,6 +103,8 @@ pub enum Action {
     Quote(Rc<str>),
     /// Text fuer die Suche im Web
     Web(Rc<str>),
+    /// Text fuer die Dateisuche
+    Find(Rc<str>),
 }
 
 /// Zeilen unter den Aktionen der Programme
@@ -1315,6 +1317,7 @@ impl Launcher {
             Some(Action::Kill(..)) => tr("Beenden"),
             Some(Action::Quote(_)) => tr("Im Browser öffnen"),
             Some(Action::Web(_)) => tr("Im Web suchen"),
+            Some(Action::Find(_)) => tr("Dateien suchen"),
             Some(Action::Act(..)) => tr("Ausführen"),
             Some(Action::App(_)) if self.games => tr("Spielen"),
             Some(Action::Games(Games::Add)) => tr("Datei auswählen"),
@@ -1387,7 +1390,7 @@ impl Launcher {
                 }
                 Action::Plan(Plan::Wall(_)) if self.edit.text.is_empty() => add(tr("Bild entfernen"), tr("Entf"), Next::Clear),
                 Action::Plan(Plan::Here) if self.edit.text.is_empty() => add(tr("Standort löschen"), tr("Entf"), Next::Clear),
-                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => {}
+                Action::Copy(_) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) | Action::Find(_) => {}
             }
             if let Action::Clip(..) = i.action {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
@@ -1410,7 +1413,7 @@ impl Launcher {
                 }
             }
         }
-        if !self.sub() && item.is_none_or(|i| i.action != Action::Cmd(Cmd::Files)) {
+        if !self.sub() && item.is_none_or(|i| !matches!(i.action, Action::Cmd(Cmd::Files) | Action::Find(_))) {
             add(tr("Dateien suchen"), &self.file_keys, Next::Files);
         }
         let esc = match (self.edit.text.is_empty(), self.sub()) {

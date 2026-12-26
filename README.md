@@ -108,7 +108,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 - Currencies, crypto and stocks: `50 USD in EUR`, `0.5 BTC` or `stock apple` open the current rate on Google in your browser,
   only when you press Enter. Husch itself never fetches rates. Can be turned off on the settings page "Calculator"
 - Web search as a fallback: if nothing matches, Enter searches for the text in your default browser, using the search engine
-  set there. Can be turned off in the settings under "General"
+  set there. Can be turned off in the settings under "General". The entry below it searches your files for the same text
 - File search with `'` and Space (shortcut configurable): finds files and folders on all fixed drives in milliseconds
   and can stay open for up to 2 minutes after closing. The index refreshes itself daily, or
   immediately with "Rebuild file index"

@@ -397,8 +397,12 @@ impl App {
         }
         let mut items = if q.trim().is_empty() { self.home() } else { answers(&q, self.find(&q), self.cfg.quotes) };
         // Solange die Programme noch laden, heisst "nichts gefunden" noch nichts.
-        if items.is_empty() && self.cfg.web && !q.trim().is_empty() && !self.apps.is_empty() {
-            items.push(simple(tr("Kein Treffer in Husch"), q.trim(), tr("Im Web suchen"), '\u{E721}', Action::Web(q.trim().into())));
+        if items.is_empty() && !q.trim().is_empty() && !self.apps.is_empty() {
+            let row = |kind, glyph, a| simple(tr("Kein Treffer in Husch"), q.trim(), kind, glyph, a);
+            if self.cfg.web {
+                items.push(row(tr("Im Web suchen"), '\u{E721}', Action::Web(q.trim().into())));
+            }
+            items.push(row(tr("Dateien suchen"), '\u{E8B7}', Action::Find(q.trim().into())));
         }
         self.ui.set_items(items, keep)?;
         self.load_icons();
@@ -1717,7 +1721,7 @@ impl App {
             Action::App(id) => id.to_string(),
             Action::Snippet(_, id) | Action::Act(id, _) => id.to_string(),
             Action::Cmd(c) => commands::all().find(|x| x.cmd == c)?.id.to_string(),
-            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) => return None,
+            Action::Copy(_) | Action::File(..) | Action::Plan(_) | Action::Glass(_) | Action::Round(_) | Action::Accent(_) | Action::Size(_) | Action::Lang(_) | Action::Sure(_) | Action::Texts(_) | Action::Clip(..) | Action::Log(_) | Action::Games(_) | Action::Names(_) | Action::Acts(_) | Action::Kill(..) | Action::Quote(_) | Action::Web(_) | Action::Find(_) => return None,
         })
     }
 
@@ -2389,6 +2393,10 @@ impl App {
                 }
                 if let Action::Lang(l) = a {
                     return self.change(|c| c.lang = l);
+                }
+                if let Action::Find(text) = &a {
+                    self.usage.add("husch:files");
+                    return self.enter_files(text);
                 }
                 if let Action::Web(text) = &a {
                     apps::search_web(text);
