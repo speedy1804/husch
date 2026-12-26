@@ -3,7 +3,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::BOOL,
 };
@@ -108,6 +108,23 @@ fn place(cur: RECT, wa: RECT, fit: Fit) -> RECT {
     RECT { left: l, top: t, right: l + w, bottom: t + h }
 }
 
+/// Kleinster Schritt, der bei dieser Skalierung in ganze Bildpunkte UND ganze Einheiten der Programme passt,
+/// bei 125 % zum Beispiel 5.
+fn step(dpi: u32) -> i32 {
+    let (mut a, mut b) = (dpi.max(1), 96);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    // Krumme eigene Skalierungen haetten riesige Schritte.
+    Some((dpi / a) as i32).filter(|s| (1..=10).contains(s)).unwrap_or(1)
+}
+
+/// Naechste passende Kante, gerechnet ab dem Rand des Monitors. Browser und viele andere Programme merken
+/// sich ihre Lage in ganzen Einheiten und kaemen sonst ein paar Bildpunkte groesser wieder.
+fn snap(v: i32, origin: i32, step: i32) -> i32 {
+    origin + (v - origin + step / 2).div_euclid(step) * step
+}
+
 pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
     unsafe {
         if !IsWindow(Some(h)).as_bool() {
@@ -136,13 +153,23 @@ pub fn apply(h: HWND, fit: Fit) -> Result<(), &'static str> {
         }
         let resizable = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
         let to = place(seen, mi.rcWork, if resizable { fit } else { Fit::Center });
-        let (l, t) = (to.left - (seen.left - outer.left), to.top - (seen.top - outer.top));
-        let (r, b) = (to.right + (outer.right - seen.right), to.bottom + (outer.bottom - seen.bottom));
+        let (mut l, mut t) = (to.left - (seen.left - outer.left), to.top - (seen.top - outer.top));
+        let (mut r, mut b) = (to.right + (outer.right - seen.right), to.bottom + (outer.bottom - seen.bottom));
+        // Wer den ganzen Platz nimmt, soll auch genau am Rand anliegen.
+        if to != mi.rcWork {
+            let (m, s) = (mi.rcMonitor, step(GetDpiForWindow(h)));
+            (l, t) = (snap(l, m.left, s), snap(t, m.top, s));
+            (r, b) = (snap(r, m.left, s), snap(b, m.top, s));
+        }
         let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         if !resizable || fit == Fit::Center {
             flags |= SWP_NOSIZE;
         }
-        match SetWindowPos(h, None, l, t, r - l, b - t, flags) {
+        // Das meldet Windows auch beim Ziehen mit der Maus. Der Explorer merkt sich seine Lage nur danach.
+        let _ = SendNotifyMessageW(h, WM_ENTERSIZEMOVE, WPARAM(0), LPARAM(0));
+        let done = SetWindowPos(h, None, l, t, r - l, b - t, flags);
+        let _ = SendNotifyMessageW(h, WM_EXITSIZEMOVE, WPARAM(0), LPARAM(0));
+        match done {
             Ok(()) => Ok(()),
             Err(e) if e.code() == E_ACCESSDENIED => Err(ADMIN),
             Err(_) => Err(REFUSED),
@@ -194,6 +221,19 @@ mod tests {
         for bad in ["", "49", "101", "-90", "Center", "90 ", "9e1"] {
             assert!(Fit::parse(bad).is_none(), "{bad}");
         }
+    }
+    #[test]
+    fn edges_fit_whole_units() {
+        assert_eq!([96, 120, 144, 168, 192, 216, 106].map(step), [1, 5, 3, 7, 2, 9, 1]);
+        assert_eq!((snap(69, 0, 5), snap(1319, 0, 5), snap(-8, 0, 5), snap(-1912, -1920, 5)), (70, 1320, -10, -1910));
+    }
+    /// Von Hand: HUSCH_FENSTER=<Nummer> HUSCH_FIT=90 cargo test real_window -- --ignored
+    #[test]
+    #[ignore]
+    fn real_window() {
+        let var = |n| std::env::var(n).unwrap();
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        apply(HWND(var("HUSCH_FENSTER").parse::<isize>().unwrap() as _), Fit::parse(&var("HUSCH_FIT")).unwrap()).unwrap();
     }
     #[test]
     fn placement() {
