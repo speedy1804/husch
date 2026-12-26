@@ -91,8 +91,11 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   in the search window it works with Ctrl+N or on the "Aliases" page
 - Snippets (create, edit and delete them in the search window or in the settings): your own texts, such as your email
   address, typed via a hotkey of your choice or through the search. They are stored unencrypted in the settings and in
-  the export, so don't use them for passwords
-- Clipboard history: find and paste copied texts, images (with preview) and files, optionally with its own hotkey.
+  the export, so don't use them for passwords. The page shows a preview, how often and when you last used each one
+- Clipboard history: find and paste copied texts, links, colors, images and files, optionally with its own hotkey.
+  The list is on the left, a preview with details on the right. Ctrl+T filters by type, Ctrl+Up/Down or the mouse wheel
+  scrolls long texts. Win+V can open it instead of the Windows history: "Take over Win+V" on that page or in the settings
+  restarts Explorer once
   At most 200 entries, including 50 images totaling 100 MB, kept for 0 to 90 days, can be turned off.
   For files, Husch only remembers the path, not the contents
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.
@@ -153,7 +156,9 @@ private key is deleted immediately. `-Entfernen` (remove) undoes both.
 - Contains no networking code of its own, no telemetry, no updates
 - Husch only gets your location from the Windows location service when you press the button (the service may itself
   contact Microsoft) and stores it only on this PC, rounded to about 10 km
-- No keyboard hook, hotkeys only via `RegisterHotKey`
+- No keyboard hook, hotkeys only via `RegisterHotKey`. If you let Husch take over Win+V, it adds `V` to `DisabledHotkeys` in
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, so that Explorer leaves that key free. Giving it
+  back or uninstalling Husch removes the `V` again
 - Husch sends snippets to the active window as keyboard input, nothing is read in the process
 - The clipboard history is stored encrypted with DPAPI in `%APPDATA%\Husch` (`clips.dat`, images in the `clips` folder), readable only by your own
   Windows account, and is not included in the export. Husch does not remember anything that apps mark as secret (such as

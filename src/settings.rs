@@ -155,6 +155,8 @@ enum Ctl {
     /// Zwischenablage-Verlauf
     ClipsOn,
     ClipKey,
+    /// Win+V fuer den Verlauf nehmen
+    WinV,
     ClipDays,
     Wipe,
     /// Spiele von allein erkennen
@@ -179,7 +181,7 @@ enum Ctl {
 }
 
 impl Ctl {
-    const COUNT: usize = 137 + HITS;
+    const COUNT: usize = 138 + HITS;
     fn index(self) -> usize {
         match self {
             Ctl::Hotkey => 0,
@@ -214,7 +216,8 @@ impl Ctl {
             Ctl::ResetRound => 134,
             Ctl::Accent => 135,
             Ctl::Hex => 136,
-            Ctl::Hit(n) => 137 + n as usize,
+            Ctl::WinV => 137,
+            Ctl::Hit(n) => 138 + n as usize,
             Ctl::Latest => 87,
             Ctl::Filter => 88,
             Ctl::Name(r) => 33 + r as usize * 4,
@@ -273,7 +276,7 @@ const fn spot(tab: Tab, ctl: Ctl, de: &'static str, words: &'static str) -> Spot
     Spot { ctl, tab, de, words }
 }
 
-const SPOTS: [Spot; 34] = [
+const SPOTS: [Spot; 35] = [
     spot(Tab::General, Ctl::Hotkey, "Husch öffnen", "hotkey tastenkombination tasten shortcut starten keyboard"),
     spot(Tab::General, Ctl::Autostart, "Mit Windows starten", "autostart anmeldung hochfahren startup boot login"),
     spot(Tab::General, Ctl::Web, "Im Web suchen, wenn nichts passt", "websuche internet browser suchmaschine google fallback online web search engine"),
@@ -301,6 +304,7 @@ const SPOTS: [Spot; 34] = [
     spot(Tab::Texts, Ctl::New, "Neues Snippet", "textbaustein text vorlage e-mail hinzufügen anlegen template add create"),
     spot(Tab::Clips, Ctl::ClipsOn, "Kopiertes merken", "zwischenablage verlauf clipboard history copy"),
     spot(Tab::Clips, Ctl::ClipKey, "Verlauf direkt öffnen", "hotkey tastenkombination tasten shortcut zwischenablage clipboard"),
+    spot(Tab::Clips, Ctl::WinV, "Win+V für diesen Verlauf", "windows v hotkey tasten shortcut zwischenablage clipboard explorer"),
     spot(Tab::Clips, Ctl::ClipDays, "Aufbewahren", "tage dauer zwischenablage clipboard days duration"),
     spot(Tab::Clips, Ctl::Wipe, "Verlauf löschen", "leeren entfernen zwischenablage clipboard delete remove"),
     spot(Tab::Games, Ctl::GamesOn, "Spiele automatisch erkennen", "steam epic gog ubisoft ea riot rockstar battle.net xbox launcher"),
@@ -402,6 +406,8 @@ pub enum Reply {
     Transfer(bool),
     /// Zwischenablage-Verlauf loeschen
     Wipe,
+    /// Win+V uebernehmen oder zurueckgeben
+    WinV(bool),
     /// Datei fuer ein Spiel aussuchen
     AddGame,
     ResetGames,
@@ -1247,8 +1253,9 @@ impl Settings {
             Tab::Clips => vec![
                 switch(Ctl::ClipsOn, row(0.0)),
                 wide(Ctl::ClipKey, row(1.0), 208.0, 0.0),
-                wide(Ctl::ClipDays, row(2.0), 64.0, 0.0),
-                wide(Ctl::Wipe, row(3.0), 208.0, 0.0),
+                wide(Ctl::WinV, row(2.0), 208.0, 0.0),
+                wide(Ctl::ClipDays, row(3.0), 64.0, 0.0),
+                wide(Ctl::Wipe, row(4.0), 208.0, 0.0),
             ],
             Tab::Games => vec![
                 switch(Ctl::GamesOn, row(0.0)),
@@ -1285,6 +1292,10 @@ impl Settings {
                 v
             }
         }
+    }
+
+    fn has_winv(&self) -> bool {
+        crate::winv::taken(self.cfg.clip_key)
     }
 
     fn status(&self) -> String {
@@ -1373,6 +1384,7 @@ impl Settings {
         let (switch, seg, lang_seg, swap, hover_seg) = (self.a_switch.get(), self.a_seg.get(), self.a_lang.get(), self.a_swap.get(), self.hover_seg);
         let (mode, favorites, now, clips) = (self.a_mode.get(), self.a_fav.get(), self.a_now.get(), self.a_clips.get());
         let sure = self.sure.map(|s| s.0);
+        let has_winv = self.has_winv();
         let web = self.quote().is_some();
         let (games, quotes, find_web) = (self.a_games.get(), self.a_quotes.get(), self.a_web.get());
         let acts = self.a_acts.map(|a| a.get());
@@ -1509,8 +1521,9 @@ impl Settings {
                 Tab::Clips => {
                     row(nth(0.0), tr("Kopiertes merken"), tr("Öffnen: „Zwischenablage“ ins Suchfeld tippen"));
                     row(nth(1.0), tr("Verlauf direkt öffnen"), tr("Eigene Tastenkombination, zum Beispiel Alt+V"));
-                    row(nth(2.0), tr("Aufbewahren"), tr("In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird"));
-                    row(nth(3.0), tr("Verlauf löschen"), tr("Entfernt sofort alles, was Husch sich gemerkt hat"));
+                    row(nth(2.0), tr("Win+V für diesen Verlauf"), tr("Statt des Verlaufs von Windows. Der Explorer startet dabei einmal neu"));
+                    row(nth(3.0), tr("Aufbewahren"), tr("In Tagen, höchstens 90. Bei 0 nur, bis Husch beendet wird"));
+                    row(nth(4.0), tr("Verlauf löschen"), tr("Entfernt sofort alles, was Husch sich gemerkt hat"));
                 }
                 Tab::Games => {
                     row(nth(0.0), tr("Spiele automatisch erkennen"), "Steam, Epic, GOG, Ubisoft, EA, Riot, Rockstar, Battle.net, Xbox");
@@ -1726,6 +1739,11 @@ impl Settings {
                         let sure = sure == Some(*k);
                         button(*r, if sure { rgba(0xE5484D, 1.0) } else { border });
                         c.text(if sure { tr("Wirklich alles löschen?") } else { tr("Verlauf löschen") }, center, *r, ink);
+                    }
+                    Ctl::WinV => {
+                        let sure = sure == Some(*k);
+                        button(*r, if sure { t.accent } else { border });
+                        c.text(if sure { tr("Explorer jetzt neu starten?") } else if has_winv { tr("Zurückgeben") } else { tr("Übernehmen") }, center, *r, ink);
                     }
                     Ctl::ResetGames => {
                         let sure = sure == Some(*k);
@@ -2136,7 +2154,7 @@ impl Settings {
             }
             Ctl::AddGame => Reply::AddGame,
             Ctl::ResetGames if self.marks == (0, 0) => Reply::None,
-            Ctl::Wipe | Ctl::ResetGames => {
+            Ctl::Wipe | Ctl::ResetGames | Ctl::WinV => {
                 // Ein Doppelklick soll nicht schon als Bestaetigung zaehlen.
                 let wait = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
                 match self.sure {
@@ -2146,6 +2164,11 @@ impl Settings {
                         if c == Ctl::ResetGames {
                             self.message = tr("Es gilt wieder nur, was Husch von allein erkennt.");
                             return Reply::ResetGames;
+                        }
+                        if c == Ctl::WinV {
+                            self.commit();
+                            self.message = tr("Der Explorer startet neu …");
+                            return Reply::WinV(!self.has_winv());
                         }
                         self.message = tr("Verlauf gelöscht.");
                         return Reply::Wipe;

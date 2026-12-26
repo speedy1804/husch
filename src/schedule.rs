@@ -176,6 +176,41 @@ pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Abschnitt fuer etwas von frueher: heute, gestern, diese Woche ...
+pub fn section(at: i64, now: i64) -> &'static str {
+    span(utc_to_local(at), utc_to_local(now))
+}
+
+/// Beides in Ortszeit
+fn span(at: i64, now: i64) -> &'static str {
+    let (day, today) = (at.div_euclid(DAY), now.div_euclid(DAY));
+    // Der 1.1.1970 war ein Donnerstag, die Woche beginnt am Montag.
+    let week = |d: i64| (d + 3).div_euclid(7);
+    let month = |d: i64| (civil(d).0, civil(d).1);
+    match today - day {
+        ..=0 => tr("Heute"),
+        1 => tr("Gestern"),
+        _ if week(day) == week(today) => tr("Diese Woche"),
+        _ if month(day) == month(today) => tr("Diesen Monat"),
+        _ => tr("Älter"),
+    }
+}
+
+/// Zeitpunkt zum Lesen: "Heute um 11:45:31" oder "24.12.2026 um 11:45"
+pub fn when(at: i64, now: i64) -> String {
+    let l = utc_to_local(at);
+    let (day, s) = (l.div_euclid(DAY), l.rem_euclid(DAY));
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    match utc_to_local(now).div_euclid(DAY) - day {
+        0 => say!("Heute um {h:02}:{m:02}:{s:02}", "Today at {h:02}:{m:02}:{s:02}"),
+        1 => say!("Gestern um {h:02}:{m:02}", "Yesterday at {h:02}:{m:02}"),
+        _ => {
+            let (y, mo, d) = civil(day);
+            say!("{d:02}.{mo:02}.{y} um {h:02}:{m:02}", "{y}-{mo:02}-{d:02} at {h:02}:{m:02}")
+        }
+    }
+}
+
 /// Wie lange etwas her ist, in Sekunden
 pub fn ago(s: i64) -> String {
     const DAY: i64 = 86400;
@@ -191,6 +226,14 @@ pub fn ago(s: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sections() {
+        // Samstag, 26.12.2026, 10 Uhr
+        let now = days(2026, 12, 26) * DAY + 36000;
+        let at = |m, d| span(days(2026, m, d) * DAY + 80000, now);
+        assert_eq!((at(12, 26), at(12, 25), at(12, 21)), ("Heute", "Gestern", "Diese Woche"));
+        assert_eq!((at(12, 20), at(12, 1), at(11, 30)), ("Diesen Monat", "Diesen Monat", "Älter"));
+    }
     #[test]
     fn country_replaces_missing_coordinates() {
         let mut c = Config { auto: Auto::Sun, ..Config::default() };

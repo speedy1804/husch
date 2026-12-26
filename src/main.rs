@@ -39,13 +39,14 @@ mod units;
 mod web;
 mod tray;
 mod window;
+mod winv;
 
 use clips::{Clips, Kind};
 use commands::Cmd;
 use config::{Auto, Config};
 use games::{Marks, OWN};
 use lang::{Lang, tr};
-use launcher::{Action, Acts, Extra, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
+use launcher::{Action, Acts, Detail, Extra, Fact, GAME, Games, Item, Launcher, Log, Names, Next, Plan, Texts, Yes};
 use menu::{Entry, Menu, Pick};
 use pins::{Change, Pins};
 use files::Files;
@@ -119,6 +120,10 @@ struct App {
     clips: Clips,
     /// Windows meldet uns gerade, wenn etwas kopiert wird.
     listening: bool,
+    /// Der Verlauf liegt laut Einstellungen auf Win+V.
+    winv: bool,
+    /// Win+V soll nach dem Neustart des Explorers uns gehoeren (oder nicht mehr).
+    wants_winv: Option<bool>,
     settings: Option<Settings>,
     menu: Option<Menu>,
     files: Files,
@@ -168,7 +173,57 @@ fn size_text((w, h): (u32, u32)) -> String {
 
 /// Zeile ohne Besonderheiten
 fn simple(section: &'static str, title: &str, sub: &str, glyph: char, action: Action) -> Item {
-    Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false }
+    Item { section, title: title.into(), sub: sub.into(), kind: "", glyph, action, pinned: false, detail: None }
+}
+
+/// Inhalt und Angaben fuer die rechte Seite des Verlaufs
+fn clip_detail(c: &clips::Clip, now: i64) -> Detail {
+    let mut facts = Vec::new();
+    let mut view = None;
+    let mut text = c.text.clone();
+    let kind = (tr("Typ"), Fact::Is(c.label().into()));
+    match c.kind {
+        Kind::Text => {
+            facts.push(kind);
+            if let Some(rgb) = c.color() {
+                facts.push(("Hex", Fact::Is(config::hex(rgb))));
+                facts.push(("RGB", Fact::Is(format!("{}, {}, {}", rgb >> 16, rgb >> 8 & 255, rgb & 255))));
+            } else {
+                facts.extend([(tr("Zeichen"), Fact::Chars), (tr("Wörter"), Fact::Words)]);
+            }
+        }
+        Kind::Image => {
+            facts.push(kind);
+            view = c.image().map(Into::into);
+            if let Some((w, h, n)) = c.size() {
+                facts.push((tr("Abmessungen"), Fact::Is(format!("{w} × {h}"))));
+                facts.push((tr("Größe"), Fact::Is(launcher::size_text(n))));
+            }
+        }
+        Kind::Files => {
+            facts.extend([(tr("Name"), Fact::Is(c.title())), (tr("Ort"), Fact::Is(c.place()))]);
+            if let Some((path, dir)) = c.file() {
+                let here = clips::local(path);
+                let ext = path.rsplit('\\').next().and_then(|n| n.rsplit_once('.')).map(|e| e.1.to_uppercase());
+                facts.push((tr("Typ"), Fact::Is(match ext.filter(|_| !dir) {
+                    Some(e) => say!("{e}-Datei", "{e} file"),
+                    None => c.label().into(),
+                })));
+                if here && !dir {
+                    facts.push((tr("Größe"), Fact::Size(path.into())));
+                }
+                if here && !dir && pictures::is_picture(path) {
+                    view = Some(path.into());
+                }
+                // Statt des Pfads, der schon unten steht, zeigt die Ansicht ein Symbol.
+                text = "".into();
+            } else {
+                facts.push((tr("Anzahl"), Fact::Is(c.text.lines().count().to_string())));
+            }
+        }
+    }
+    facts.push((tr("Kopiert"), Fact::Is(schedule::when(c.at, now))));
+    Detail { text, view, color: c.color(), facts }
 }
 
 /// Gibt es das Programm (oder das zu einer Aktion) oder den Befehl noch?
@@ -198,6 +253,7 @@ fn answers(q: &str, mut found: Vec<Item>, quotes: bool) -> Vec<Item> {
         glyph,
         action: Action::Copy(copy.into()),
         pinned: false,
+        detail: None,
     };
     let sum = |title, copy| item(tr("Rechner"), tr("Ergebnis"), '\u{E8EF}', title, copy);
     // Vor dem Rechner, denn der haelt "24.12.2026 - 1.3.2026" fuer eine kaputte Rechnung.
@@ -353,7 +409,7 @@ impl App {
         let (title, action, pinned) = (a.name.clone(), Action::App(a.id.clone()), self.pins.has(&a.id));
         let kind = if a.game { tr(GAME) } else { "App" };
         let sub = self.own_name(&a.id, &a.name).map_or("", |n| &n.own).into();
-        Item { section, title, sub, kind, glyph: '\u{ECAA}', action, pinned }
+        Item { section, title, sub, kind, glyph: '\u{ECAA}', action, pinned, detail: None }
     }
 
     fn cmd_item(&self, c: &commands::Command, section: &'static str) -> Item {
@@ -393,13 +449,13 @@ impl App {
             Some(n) => format!("{}  ·  {sub}", n.own),
             None => sub,
         };
-        Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned }
+        Item { section, title, sub: sub.into(), kind, glyph: c.glyph, action, pinned, detail: None }
     }
 
     fn act_item(&self, a: &actions::Act, section: &'static str) -> Item {
         let sub = self.own_name(&a.id, &a.title).map_or("", |n| &n.own).into();
         let action = Action::Act(a.id.clone(), a.app.clone());
-        Item { section, title: a.title.clone(), sub, kind: tr("Aktion"), glyph: a.spec.glyph, action, pinned: self.pins.has(&a.id) }
+        Item { section, title: a.title.clone(), sub, kind: tr("Aktion"), glyph: a.spec.glyph, action, pinned: self.pins.has(&a.id), detail: None }
     }
 
     /// Eingeschaltete Aktionen
@@ -614,21 +670,52 @@ impl App {
             kind: "Text",
             glyph: '\u{E8D2}',
             pinned: self.pins.has(&s.id()),
+            detail: None,
             action: Action::Snippet(s.text.as_str().into(), s.id()),
         }
     }
 
     /// Zeilen der Seite "Textbausteine"
     fn text_page(&self) -> Vec<Item> {
-        let own = self.texts().map(|s| self.text_item(s));
+        let now = schedule::now();
+        let filter = self.ui.filter;
+        // Zuletzt Benutztes steht oben, so wie in der Zwischenablage.
+        let mut own: Vec<_> = self.texts().map(|s| (self.usage.last(&s.id()), s)).collect();
+        own.sort_by_key(|x| std::cmp::Reverse(x.0.map_or(0, |l| l.0)));
+        let own = own.into_iter().map(|(last, s)| {
+            let item = self.text_item(s);
+            let mut facts = vec![(tr("Name"), Fact::Is(item.title.to_string())), (tr("Zeichen"), Fact::Chars)];
+            if s.hotkey != (0, 0) {
+                facts.push((tr("Tasten"), Fact::Is(hotkey_name(s.hotkey))));
+            }
+            facts.push((tr("Eingefügt"), Fact::Is(match last.map_or(0, |l| l.1) {
+                0 => tr("Noch nie").into(),
+                1 => tr("1-mal").into(),
+                n => say!("{n}-mal", "{n} times"),
+            })));
+            if let Some((at, _)) = last {
+                facts.push((tr("Zuletzt eingefügt"), Fact::Is(schedule::when(at, now))));
+            }
+            let section = last.map_or(tr("Noch nicht benutzt"), |l| schedule::section(l.0, now));
+            let text = if let Action::Snippet(text, _) = &item.action { text.clone() } else { "".into() };
+            (s.hotkey, Item { section, detail: Some(Box::new(Detail { text, view: None, color: None, facts })), ..item })
+        });
+        let fits = |keys, i: &Item| match filter {
+            1 => i.pinned,
+            2 => keys != (0, 0),
+            3 => keys == (0, 0),
+            _ => true,
+        };
+        let own = own.filter(|(keys, i)| fits(*keys, i)).map(|x| x.1);
         let new = simple(tr("Verwalten"), tr("Neues Snippet"), "", '\u{E710}', Action::Texts(Texts::New));
         let all = simple(tr("Verwalten"), tr("In den Einstellungen verwalten"), "", '\u{E713}', Action::Texts(Texts::Manage));
-        own.chain([new, all]).collect()
+        own.chain([new, all].into_iter().filter(|_| filter == 0)).collect()
     }
 
     fn enter_texts(&mut self, forward: bool) -> Result<()> {
         self.leave_sub();
         self.ui.texts = true;
+        self.ui.filters = &snippets::FILTERS;
         self.ui.edit.set("");
         self.search(false)?;
         self.ui.slide_page(forward)
@@ -638,14 +725,18 @@ impl App {
     fn clip_page(&self, q: &str) -> Vec<Item> {
         let words: Vec<String> = index::lower(q).split_whitespace().map(String::from).collect();
         let now = schedule::now();
-        let own = self.clips.iter().filter(|c| words.is_empty() || c.has(&words)).map(|c| {
+        let filter = self.ui.filter;
+        let own = self.clips.iter().filter(|c| c.fits(filter) && (words.is_empty() || c.has(&words))).map(|c| {
             let (key, path) = match (c.image(), c.file()) {
                 (Some(name), _) => (format!("C|{name}"), ""),
+                // Bilddateien zeigen sich selbst, so wie kopierte Bilder.
+                (_, Some((path, false))) if clips::local(path) && pictures::is_picture(path) => (format!("C|{path}"), ""),
                 (_, Some((path, dir))) if clips::local(path) => (file_key(path, dir), path),
                 _ => (String::new(), ""),
             };
             let a = Action::Clip(c.id, key.into(), path.into());
-            Item { kind: c.label(), ..simple(tr("Zuletzt kopiert"), &c.title(), &c.note(now), c.glyph(), a) }
+            let detail = Some(Box::new(clip_detail(c, now)));
+            Item { kind: c.label(), detail, ..simple(schedule::section(c.at, now), &c.title(), "", c.glyph(), a) }
         });
         let row = |title, sub, glyph, l| simple(tr("Verwalten"), title, sub, glyph, Action::Log(l));
         let mut more = vec![if self.cfg.clips {
@@ -656,7 +747,11 @@ impl App {
         if self.clips.iter().next().is_some() {
             more.push(row(tr("Ganzen Verlauf löschen"), "", '\u{E74D}', Log::Wipe));
         }
+        let mine = winv::taken(self.cfg.clip_key);
+        let title = if mine { tr("Win+V zurückgeben") } else { tr("Win+V übernehmen") };
+        more.push(row(title, tr("Der Explorer startet dabei einmal neu"), '\u{E765}', Log::WinV(!mine)));
         more.push(row(tr("In den Einstellungen verwalten"), tr("Tasten und Dauer"), '\u{E713}', Log::Manage));
+        more.retain(|_| filter == 0);
         more.retain(|i| words.is_empty() || search::score(q, &search::normalize(&i.title)).is_some());
         own.chain(more).collect()
     }
@@ -664,6 +759,7 @@ impl App {
     fn enter_clips(&mut self, forward: bool) -> Result<()> {
         self.leave_sub();
         self.ui.clips = true;
+        self.ui.filters = &clips::FILTERS;
         self.ui.edit.set("");
         self.search(false)?;
         self.ui.slide_page(forward)
@@ -676,6 +772,7 @@ impl App {
         }
         self.leave_sub();
         self.ui.clips = true;
+        self.ui.filters = &clips::FILTERS;
         self.ui.edit.set("");
         self.search(false)?;
         self.back = true;
@@ -967,12 +1064,19 @@ impl App {
         if let Some((name, w, h)) = self.ui.want_view() {
             apps::view_picture(self.out.clone(), &name, w, h);
         }
+        if let Some(path) = self.ui.want_size() {
+            apps::file_size(self.out.clone(), path);
+        }
     }
 
     fn run_log(&mut self, l: Log) -> Result<()> {
         match l {
             Log::Switch => self.change(|c| c.clips ^= true),
             Log::Wipe => self.ask(Yes::Wipe, (tr("Ganzen Verlauf löschen?"), tr("Ja, alles löschen"))),
+            Log::WinV(on) => {
+                let yes = if on { tr("Ja, Win+V übernehmen") } else { tr("Ja, zurückgeben") };
+                self.ask(Yes::WinV(on), (tr("Explorer jetzt neu starten? Offene Ordner schließen sich."), yes))
+            }
             Log::Manage => {
                 self.ui.hide(true)?;
                 self.leave_sub();
@@ -980,6 +1084,36 @@ impl App {
                 Ok(())
             }
         }
+    }
+
+    /// Oeffnet Win+V gerade unseren Verlauf?
+    fn has_winv(&self) -> bool {
+        self.cfg.clip_key == winv::KEYS && !self.busy.contains(&winv::KEYS)
+    }
+
+    /// Uebernimmt Win+V oder gibt es Windows zurueck. Dafuer muss der Explorer neu starten.
+    fn take_winv(&mut self, on: bool) -> Result<()> {
+        if !winv::set(on) {
+            self.tell(tr("Das hat nicht geklappt"));
+            return Ok(());
+        }
+        self.wants_winv = Some(on);
+        self.change(|c| c.clip_key = if on { winv::KEYS } else { (0, 0) })?;
+        running::restart_explorer(self.out.clone());
+        Ok(())
+    }
+
+    /// Der Explorer ist neu gestartet, jetzt sind seine Tasten frei.
+    fn shell_back(&mut self, ok: bool) {
+        self.unbind();
+        self.bind();
+        let text = match self.wants_winv.take() {
+            None => return,
+            Some(true) if self.has_winv() => tr("Win+V öffnet jetzt den Verlauf von Husch."),
+            Some(false) if ok => tr("Win+V gehört wieder Windows."),
+            Some(_) => tr("Win+V gilt erst, wenn du dich einmal bei Windows ab- und wieder anmeldest."),
+        };
+        self.tell(text);
     }
 
     /// Bringt Aufbewahrung und Meldungen von Windows auf den Stand der Einstellungen.
@@ -1111,6 +1245,7 @@ impl App {
         new.hotkey = keys.unwrap_or(new.hotkey);
         self.leave_sub();
         self.ui.texts = true;
+        self.ui.filters = &snippets::FILTERS;
         self.ui.edit.set("");
         if let Some(o) = &old
             && self.pins.has(&o.id())
@@ -1136,6 +1271,7 @@ impl App {
         let at = self.find_text(text, id);
         self.leave_sub();
         self.ui.texts = true;
+        self.ui.filters = &snippets::FILTERS;
         self.ui.edit.set("");
         if let Some(i) = at {
             self.change(|c| {
@@ -1156,6 +1292,10 @@ impl App {
     fn bind(&mut self) {
         let key = |s: &snippets::Snippet| if s.text.is_empty() { (0, 0) } else { s.hotkey };
         self.listen();
+        // Mit anderen Tasten braucht Husch Win+V nicht mehr, dann soll es wieder Windows gehoeren.
+        if std::mem::replace(&mut self.winv, self.cfg.clip_key == winv::KEYS) && !self.winv {
+            winv::set(false);
+        }
         if self.marks.auto != self.cfg.games {
             self.marks.auto = self.cfg.games;
             self.sort_games();
@@ -1186,6 +1326,7 @@ impl App {
     fn insert_by_hotkey(&mut self, i: i32) {
         if let Some(s) = usize::try_from(i).ok().and_then(|i| self.cfg.snippets.get(i)) {
             snippets::insert(self.out.clone(), Some(s.text.clone()), s.hotkey.1, None);
+            self.usage.add(&s.id());
         }
     }
 
@@ -1227,6 +1368,7 @@ impl App {
             glyph,
             action: Action::Plan(p),
             pinned: false,
+            detail: None,
         };
         let set = |a: Auto, title, sub, glyph| {
             row(tr("Zeitplan"), title, sub, if c.auto == a { tr("✓  Aktiv") } else { "" }, glyph, Plan::Set(a))
@@ -1804,6 +1946,11 @@ impl App {
                     self.ui.put_view(name, view);
                     paint = true;
                 }
+                apps::Event::Size(path, n) => {
+                    self.ui.put_size(&path, n);
+                    paint = true;
+                }
+                apps::Event::Shell(r) => self.shell_back(r.is_ok()),
                 apps::Event::FitFailed => {
                     tray::notify(self.ui.hwnd, tr("Fenster nicht verschoben"), tr("Der Fenster-Helfer wurde von Windows abgelehnt."));
                 }
@@ -1873,10 +2020,11 @@ impl App {
     fn leave_sub(&mut self) {
         self.ui.ask = None;
         self.ui.texts = false;
+        self.ui.filter = 0;
         if std::mem::take(&mut self.ui.clips) {
             self.ui.drop_file_icons();
-            self.ui.drop_views();
         }
+        self.ui.drop_views();
         self.ui.form = None;
         self.ui.edit.lines = false;
         self.draft = None;
@@ -1940,6 +2088,7 @@ impl App {
                 glyph: if f.dir { '\u{E8B7}' } else { '\u{E8A5}' },
                 action: Action::File(f.path.as_str().into(), key.into()),
                 pinned: false,
+                detail: None,
             }
         };
         let keep = std::mem::take(&mut self.hold);
@@ -2141,6 +2290,11 @@ impl App {
                 }
                 self.ask(Yes::Drop(text, id), (tr("Snippet löschen?"), tr("Ja, löschen")))
             }
+            Next::Filters => self.ui.open_filters(),
+            Next::Filter(n) => {
+                self.ui.filter = n;
+                self.search(false)
+            }
             Next::Nothing => Ok(()),
             Next::Search => self.search(false),
             Next::Hide => self.ui.hide(false),
@@ -2337,6 +2491,12 @@ impl App {
                             self.ui.forget(None);
                             self.enter_clips(false)?;
                             self.ui.flash = Some(tr("Gelöscht"));
+                            return self.ui.paint();
+                        }
+                        Some(Yes::WinV(on)) => {
+                            self.enter_clips(false)?;
+                            self.take_winv(on)?;
+                            self.ui.flash = Some(tr("Der Explorer startet neu …"));
                             return self.ui.paint();
                         }
                         Some(Yes::Sys(s)) => s,
@@ -2600,6 +2760,9 @@ impl App {
                     let _ = self.search(true);
                 }
             }
+            Reply::WinV(on) => {
+                let _ = self.take_winv(on);
+            }
             Reply::Transfer(export) => {
                 if let Some(h) = self.settings.as_ref().map(|s| s.hwnd) {
                     return self.transfer(export, h);
@@ -2824,6 +2987,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Nach einem Neustart des Explorers muss das Tray-Icon neu angemeldet werden.
             if with(|a| a.taskbar_created == msg) == Some(true) {
                 tray::add(hwnd, M_TRAY, "Husch");
+                // Vielleicht hat er dabei eine Tastenkombination freigegeben.
+                with(|a| {
+                    a.unbind();
+                    a.bind();
+                });
             }
             None
         }
@@ -2847,13 +3015,13 @@ fn rebuild(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running } = old;
+    let App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, winv, wants_winv, settings, menu, files, closed, back, locating, hold, later, running } = old;
     let hint = ui.hint.clone();
     drop(ui);
     match Launcher::new(hwnd, Theme::read(cfg.accent), cfg.glass, cfg.round) {
         Ok(mut ui) => {
             ui.hint = hint;
-            let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, settings, menu, files, closed, back, locating, hold, later, running };
+            let mut app = App { ui, taskbar_created, apps, acts, raw, marks, usage, pins, out, events, scanned, loading_icons, prev, cfg, active, bound, busy, draft, naming, clips, listening, winv, wants_winv, settings, menu, files, closed, back, locating, hold, later, running };
             app.show_acts();
             APP.with(|a| *a.borrow_mut() = Some(app));
         }
@@ -3029,6 +3197,8 @@ fn run() -> Result<()> {
             taskbar_created,
             clips: Clips::load(cfg.clip_days, schedule::now()),
             listening: false,
+            winv: cfg.clip_key == winv::KEYS,
+            wants_winv: None,
             cfg,
             apps: Vec::new(),
             acts: Vec::new(),

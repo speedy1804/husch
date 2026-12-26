@@ -126,6 +126,10 @@ fn uninstall() {
     }
     let exe = home.join("husch.exe");
     autostart::set_for(&exe, false);
+    if Config::load().clip_key == crate::winv::KEYS {
+        // Win+V gehoert ab der naechsten Anmeldung wieder Windows.
+        crate::winv::set(false);
+    }
     if let Some(l) = link() {
         let _ = fs::remove_file(l);
     }
