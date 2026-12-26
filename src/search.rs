@@ -121,7 +121,10 @@ pub fn score(query: &str, text: &[char]) -> Option<f32> {
 
 /// Merkt sich Starts. Alte Starts verlieren alle 14 Tage die Haelfte an Gewicht.
 #[derive(Default)]
-pub struct Usage(HashMap<String, (f32, u64)>);
+pub struct Usage(HashMap<String, Used>);
+
+/// Gewicht, letzter Start (Unixzeit) und Anzahl aller Starts
+type Used = (f32, u64, u32);
 
 const FILE: &str = "usage.txt";
 
@@ -129,7 +132,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn decayed((v, at): (f32, u64), now: u64) -> f32 {
+fn decayed((v, at, _): Used, now: u64) -> f32 {
     v * 0.5f32.powf(now.saturating_sub(at) as f32 / (14.0 * 86400.0))
 }
 
@@ -138,11 +141,13 @@ impl Usage {
         Self(
             s.lines()
                 .filter_map(|l| {
-                    // Version 1.29 und 1.30 haben hinten noch eine Anzahl angehaengt, sie zaehlt nicht mehr.
-                    let mut p = l.split('\t');
+                    let mut p = l.splitn(4, '\t');
                     let v: f32 = p.next()?.parse().ok()?;
                     let at = p.next()?.parse().ok()?;
-                    v.is_finite().then_some((p.next()?.to_string(), (v, at)))
+                    let id = p.next()?.to_string();
+                    // Aeltere Dateien kennen die Anzahl noch nicht.
+                    let n = p.next().and_then(|n| n.parse().ok()).unwrap_or(v.round().max(1.0) as u32);
+                    v.is_finite().then_some((id, (v, at, n)))
                 })
                 .collect(),
         )
@@ -153,15 +158,21 @@ impl Usage {
     pub fn get(&self, id: &str) -> f32 {
         self.0.get(id).map_or(0.0, |e| decayed(*e, now()))
     }
+    /// Wann zuletzt benutzt (Unixzeit) und wie oft insgesamt
+    pub fn last(&self, id: &str) -> Option<(i64, u32)> {
+        self.0.get(id).map(|e| (e.1 as i64, e.2))
+    }
     pub fn boost(&self, id: &str) -> f32 {
         (8.0 * self.get(id).ln_1p()).min(BOOST)
     }
     pub fn add(&mut self, id: &str) {
         let t = now();
         let v = self.get(id) + 1.0;
-        self.0.insert(id.to_string(), (v, t));
-        self.0.retain(|_, e| decayed(*e, t) > 0.02);
-        let text: String = self.0.iter().map(|(k, (v, at))| format!("{v}\t{at}\t{k}\n")).collect();
+        let n = self.0.get(id).map_or(0, |e| e.2).saturating_add(1);
+        self.0.insert(id.to_string(), (v, t, n));
+        // Bei Snippets bleibt der Zaehler, er steht in ihrer Ansicht.
+        self.0.retain(|k, e| k.starts_with("text:") || decayed(*e, t) > 0.02);
+        let text: String = self.0.iter().map(|(k, (v, at, n))| format!("{v}\t{at}\t{k}\t{n}\n")).collect();
         store::save(FILE, &text);
     }
 }
@@ -206,9 +217,10 @@ mod tests {
 
     #[test]
     fn usage_decays_and_ignores_garbage() {
-        assert!((decayed((4.0, 0), 14 * 86400) - 2.0).abs() < 0.01);
+        assert!((decayed((4.0, 0, 9), 14 * 86400) - 2.0).abs() < 0.01);
         let u = Usage::parse("3\t99\tapp\nkaputt\nNaN\t1\tx\n\t\t\n");
         assert_eq!(u.0.len(), 1);
-        assert!(Usage::parse("3\t99\tapp\t12\n").0.contains_key("app"));
+        assert_eq!(u.last("app"), Some((99, 3)));
+        assert_eq!(Usage::parse("0.5\t7\ttext:x\t12\n").last("text:x"), Some((7, 12)));
     }
 }

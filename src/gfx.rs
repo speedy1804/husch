@@ -127,6 +127,32 @@ impl Gfx {
         unsafe { dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &kind).ok() }
     }
 
+    /// Malt in ein eigenes Bild statt in ein Fenster. `w`/`h` in echten Pixeln, gemalt wird in DIPs.
+    pub fn shot(&self, w: u32, h: u32, scale: f32, f: impl FnOnce(&Canvas)) -> Result<ID2D1Bitmap1> {
+        let kind = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let dc = &self.dc;
+        unsafe {
+            let b = dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &kind)?;
+            let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
+            dc.SetTarget(&b);
+            dc.BeginDraw();
+            dc.SetDpi(96.0 * scale, 96.0 * scale);
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.Clear(Some(&D2D1_COLOR_F::default()));
+            f(&Canvas { dc, brush, alpha: Cell::new(1.0), page: Cell::new(1.0) });
+            let done = dc.EndDraw(None, None);
+            dc.SetTarget(None);
+            done.map(|_| b)
+        }
+    }
+
     pub fn commit(&self) -> Result<()> {
         unsafe { self.dcomp.Commit() }
     }
@@ -262,6 +288,30 @@ impl Canvas<'_> {
                 .and_then(|s| dc.CreateLinearGradientBrush(&line, None, &s));
             if let Ok(b) = made {
                 dc.FillRoundedRectangle(&rr, &b);
+            }
+        }
+    }
+    /// Bild mit runden Ecken
+    pub fn image(&self, b: &ID2D1Bitmap, r: D2D_RECT_F, radius: f32) {
+        unsafe {
+            let size = b.GetSize();
+            let to = Matrix3x2 {
+                m11: (r.right - r.left) / size.width,
+                m12: 0.0,
+                m21: 0.0,
+                m22: (r.bottom - r.top) / size.height,
+                m31: r.left,
+                m32: r.top,
+            };
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            };
+            let look = D2D1_BRUSH_PROPERTIES { opacity: self.alpha.get() * self.page.get(), transform: to };
+            let dc: &ID2D1RenderTarget = self.dc;
+            if let Ok(brush) = dc.CreateBitmapBrush(b, Some(&how), Some(&look)) {
+                self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &brush);
             }
         }
     }

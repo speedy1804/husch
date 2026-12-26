@@ -29,6 +29,8 @@ const TOTAL: usize = 1_000_000;
 const PICS: usize = 50;
 const PIC_TOTAL: usize = 100_000_000;
 const DAY: i64 = 86400;
+/// Auswahl oben rechts auf der Seite
+pub const FILTERS: [&str; 6] = ["Alle Typen", "Nur Text", "Links", "Farben", "Bilder", "Dateien"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -85,6 +87,7 @@ impl Clip {
     fn what(&self) -> &'static str {
         match self.kind {
             Kind::Text if self.is_link() => "Link",
+            Kind::Text if self.color().is_some() => tr("Farbe"),
             Kind::Text => "Text",
             Kind::Image => tr("Bild"),
             Kind::Files => match self.file() {
@@ -95,13 +98,36 @@ impl Clip {
         }
     }
 
+    /// Nur ein Farbwert wie #FF6363
+    pub fn color(&self) -> Option<u32> {
+        let t = self.text.trim();
+        (self.kind == Kind::Text && t.starts_with('#')).then(|| crate::config::parse_color(t))?
+    }
+
+    /// Passt der Eintrag zum Filter? Die Nummern stehen in `FILTERS`.
+    pub fn fits(&self, filter: u8) -> bool {
+        match filter {
+            1 => self.kind == Kind::Text && !self.is_link() && self.color().is_none(),
+            2 => self.kind == Kind::Text && self.is_link(),
+            3 => self.color().is_some(),
+            4 => self.kind == Kind::Image,
+            5 => self.kind == Kind::Files,
+            _ => true,
+        }
+    }
+
+    /// Breite, Hoehe und Bytes eines Bildes
+    pub fn size(&self) -> Option<(u32, u32, u64)> {
+        picture(&self.text).filter(|_| self.kind == Kind::Image).map(|p| (p.1, p.2, p.3 as u64))
+    }
+
     pub fn glyph(&self) -> char {
-        match self.what() {
-            "Link" => '\u{E71B}',
-            "Text" => '\u{E8C8}',
-            w if w == tr("Bild") => '\u{E8B9}',
-            w if w == tr("Ordner") => '\u{E8B7}',
-            _ => '\u{E8A5}',
+        match self.kind {
+            Kind::Text if self.is_link() => '\u{E71B}',
+            Kind::Text => '\u{E8C8}',
+            Kind::Image => '\u{E8B9}',
+            Kind::Files if self.file().is_some_and(|f| f.1) => '\u{E8B7}',
+            Kind::Files => '\u{E8A5}',
         }
     }
 
@@ -135,26 +161,14 @@ impl Clip {
         (t.starts_with("https://") || t.starts_with("http://")) && !t.contains(char::is_whitespace)
     }
 
-    pub fn note(&self, now: i64) -> String {
-        let ago = crate::schedule::ago(now - self.at);
-        match self.kind {
-            Kind::Text => match self.text.trim().lines().count() {
-                0 | 1 => ago,
-                n => say!("{ago}  ·  {n} Zeilen", "{ago}  ·  {n} lines"),
-            },
-            Kind::Image => match picture(&self.text) {
-                Some((_, w, h, _)) => format!("{w} × {h}  ·  {ago}"),
-                None => ago,
-            },
-            Kind::Files => {
-                let first = bare(self.text.lines().next().unwrap_or(""));
-                let dir = first.rsplit_once('\\').map_or("", |d| d.0);
-                let home = std::env::var("USERPROFILE").unwrap_or_default();
-                match dir.strip_prefix(&home).filter(|r| !home.is_empty() && (r.is_empty() || r.starts_with('\\'))) {
-                    Some(r) => format!("{ago}  ·  ~{r}"),
-                    None => format!("{ago}  ·  {dir}"),
-                }
-            }
+    /// Ordner einer einzelnen Datei, der eigene Benutzerordner kurz als ~
+    pub fn place(&self) -> String {
+        let first = bare(self.text.lines().next().unwrap_or(""));
+        let dir = first.rsplit_once('\\').map_or("", |d| d.0);
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        match dir.strip_prefix(&home).filter(|r| !home.is_empty() && (r.is_empty() || r.starts_with('\\'))) {
+            Some(r) => format!("~{r}"),
+            None => dir.into(),
         }
     }
 
@@ -644,14 +658,14 @@ mod tests {
         let f = |t: &str| Clip { kind: Kind::Files, ..c(t) };
         assert_eq!((f("D:\\x\\a.txt").title(), f("D:\\x\\").title(), f("D:\\").title()), ("a.txt".into(), "x".into(), "D:".into()));
         assert_eq!((f("D:\\x\\").label(), f("D:\\a\nD:\\b\nD:\\c").title()), ("Ordner", "a und 2 weitere".into()));
-        assert_eq!(f("D:\\x\\a.txt").note(0), "gerade eben  ·  D:\\x");
+        assert_eq!((f("D:\\x\\a.txt").place(), f("D:\\x\\").place()), ("D:\\x".into(), "D:".into()));
+        assert!(f("D:\\x\\a.txt").fits(5) && !f("D:\\x\\a.txt").fits(1) && c("https://a.de").fits(2));
+        assert!(c("#FF6363 ").fits(3) && !c("#FF6363").fits(1) && c("123456").color().is_none() && c("a").fits(0));
         let i = Clip { kind: Kind::Image, ..c("0123456789abcdef 10 20 300") };
-        assert!(i.image().is_some() && i.has(&["bild".into(), "10".into()]) && i.note(0).starts_with("10 × 20"));
+        assert!(i.image().is_some() && i.has(&["bild".into(), "10".into()]) && i.size().is_some_and(|s| (s.0, s.1) == (10, 20)));
         assert!(!local("\\\\server\\x") && !local("") && local("C:\\Windows"));
         assert_eq!(c("\n  Hallo\n\tWelt ").title(), "Hallo Welt");
         assert_eq!(c(&"ä".repeat(5000)).title().chars().count(), 61);
-        assert_eq!(c("a\r\nb").note(59), "gerade eben  ·  2 Zeilen");
-        assert_eq!([60, 7200, DAY, 3 * DAY].map(|t| c("a").note(t)), ["vor 1 Min.", "vor 2 Std.", "vor 1 Tag", "vor 3 Tagen"]);
         assert!(c("https://a.de/b").is_link() && !c("https://a.de und mehr").is_link());
         assert!(!c("Größe und Maß").has(&["mass".into()]) && c("Größe und Maß").has(&["größe".into(), "und".into()]));
     }

@@ -91,8 +91,10 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   in the search window it works with Ctrl+N or on the "Aliases" page
 - Snippets (create, edit and delete them in the search window or in the settings): your own texts, such as your email
   address, typed via a hotkey of your choice or through the search. They are stored unencrypted in the settings and in
-  the export, so don't use them for passwords
-- Clipboard history: find and paste copied texts, images (with preview) and files, optionally with its own hotkey.
+  the export, so don't use them for passwords. The page shows a preview, how often and when you last used each one
+- Clipboard history: find and paste copied texts, links, colors, images and files, optionally with its own hotkey.
+  The list is on the left, a preview with details on the right. Ctrl+T filters by type, Ctrl+Up/Down or the mouse wheel
+  scrolls long texts.
   At most 200 entries, including 50 images totaling 100 MB, kept for 0 to 90 days, can be turned off.
   For files, Husch only remembers the path, not the contents
 - Calculator in the search box: `+ - * /`, `//`, `%` or `mod`, `^`, `sqrt()`, parentheses, percentages.

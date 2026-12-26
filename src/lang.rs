@@ -158,7 +158,34 @@ const TABLE: &[(&str, &str)] = &[
     ("Kürzel entfernt", "Alias removed"),
     ("Gespeichert", "Saved"),
     ("Bitte erst ein Kürzel eingeben", "Enter an alias first"),
-    ("Zuletzt kopiert", "Recently copied"),
+    ("Heute", "Today"),
+    ("Gestern", "Yesterday"),
+    ("Diese Woche", "This week"),
+    ("Diesen Monat", "This month"),
+    ("Älter", "Older"),
+    ("Farbe", "Color"),
+    ("Alle Typen", "All types"),
+    ("Nur Text", "Text only"),
+    ("Alle Snippets", "All snippets"),
+    ("Mit Tasten", "With shortcut"),
+    ("Ohne Tasten", "Without shortcut"),
+    ("Liste filtern", "Filter list"),
+    ("Strg+T", "Ctrl+T"),
+    ("Informationen", "Information"),
+    ("Datei nicht gefunden", "File not found"),
+    ("Zeichen", "Characters"),
+    ("Wörter", "Words"),
+    ("Eingefügt", "Pasted"),
+    ("1-mal", "once"),
+    ("Noch nie", "Never"),
+    ("Zuletzt eingefügt", "Last pasted"),
+    ("Noch nicht benutzt", "Not used yet"),
+    ("Typ", "Type"),
+    ("Abmessungen", "Dimensions"),
+    ("Größe", "Size"),
+    ("Ort", "Where"),
+    ("Anzahl", "Count"),
+    ("Kopiert", "Copied"),
     ("Verlauf ausschalten", "Turn off history"),
     ("Danach wird nichts Neues mehr gemerkt", "Nothing new will be remembered"),
     ("Verlauf einschalten", "Turn on history"),
@@ -630,7 +657,7 @@ mod tests {
     /// Texte, die in beiden Sprachen gleich sind
     const SAME: &[&str] = &[
         "Pink", "Orange", "Auto Dark Mode", "Browser", "VS Code", "ShareX", "Outlook", "Terminal", "Text", "Link", "System", "Apps", "App", "Name", "Esc", "Snippets",
-        "Version", "GitHub", "HDR", "Sound", "Multitasking", "Touchpad", "USB", "Ethernet", "VPN", "Proxy", "Game Bar", "Windows Update", "Dark Mode", "Dark/Light Mode",
+        "Version", "Links", "GitHub", "HDR", "Sound", "Multitasking", "Touchpad", "USB", "Ethernet", "VPN", "Proxy", "Game Bar", "Windows Update", "Dark Mode", "Dark/Light Mode",
         "nm", "µm", "mm", "cm", "dm", "m", "km", "mg", "g", "kg", "t", "°C", "°F", "K", "ml", "cl", "dl", "l", "cm³", "m³", "Pints (US)", "Cups (US)",
         "mm²", "cm²", "m²", "km²", "ha", "Acres", "ms", "km/h", "m/s", "mph", "Bit", "Byte", "kB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB",
         "kbit", "Mbit", "Gbit", "J", "kJ", "cal", "kcal", "Wh", "kWh", "W", "kW", "hp", "Pa", "hPa", "bar", "psi", "Deutsch", "English",
@@ -661,6 +688,8 @@ mod tests {
         used.extend(cmds.chain(acts).chain(langs).chain(settings::all_texts()).chain(menu::all_texts()).chain(units::all_texts()).map(String::from));
         used.push(crate::launcher::GAME.into());
         used.extend(crate::theme::COLORS.map(|c| c.0.to_string()));
+        used.extend(crate::clips::FILTERS.map(String::from));
+        used.extend(crate::snippets::FILTERS.map(String::from));
         used.extend(crate::window::TEXTS.map(String::from));
         for s in &used {
             if !known(s) && !missing.contains(s) {

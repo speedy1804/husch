@@ -63,6 +63,8 @@ pub enum Event {
     ClipPut(std::result::Result<(), Fail>, bool),
     /// Ansicht eines gemerkten Bildes: Name, Breite, Hoehe, Bildpunkte
     View(String, Option<(u32, u32, Vec<u8>)>),
+    /// Groesse einer kopierten Datei in Bytes, `None` = gibt es nicht mehr
+    Size(String, Option<u64>),
     /// Der Helfer konnte ein Admin-Fenster nicht verschieben.
     FitFailed,
     /// Ausgesuchtes Hintergrundbild (dunkel?, Pfad)
@@ -423,6 +425,14 @@ pub fn view_picture(out: Out, name: &str, w: u32, h: u32) {
             (px.len() as u64 == w as u64 * h as u64 * 4).then(|| (w, h, px.to_vec()))
         });
         out.send(Event::View(name, px));
+    });
+}
+
+/// Sieht nach, wie gross eine Datei ist. Nebenher, denn eine schlafende Festplatte braucht Sekunden.
+pub fn file_size(out: Out, path: String) {
+    thread::spawn(move || {
+        let n = std::fs::metadata(&path).ok().map(|m| m.len());
+        out.send(Event::Size(path, n));
     });
 }
 

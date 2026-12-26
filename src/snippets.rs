@@ -9,6 +9,8 @@ use windows::Win32::{
 };
 
 pub const MAX: usize = 50;
+/// Auswahl oben rechts auf der Seite
+pub const FILTERS: [&str; 4] = ["Alle Snippets", "Angepinnt", "Mit Tasten", "Ohne Tasten"];
 /// So steht ein Zeilenumbruch im einzeiligen Eingabefeld.
 pub const BREAK: char = '↵';
 

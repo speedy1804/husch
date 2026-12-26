@@ -43,11 +43,17 @@ const MOVE_S: f32 = 0.12;
 const SCROLL_S: f32 = 0.20;
 const PAGE_S: f32 = 0.20;
 const PAGE_X: f32 = 56.0;
-/// Groesste Vorschau eines gemerkten Bildes
-const VIEW_W: f32 = 300.0;
-const VIEW_H: f32 = 330.0;
+/// Rechte Haelfte bei Snippets und Zwischenablage: Rand und Zeilenhoehe der Angaben
+const GAP: f32 = 18.0;
+const FACT: f32 = 29.0;
+/// Laengere Texte zeigt die Vorschau nur bis hier.
+const SHOWN: usize = 10_000;
 /// Liste der Aktionen (Strg+K)
 const P_W: f32 = 380.0;
+/// Dieselbe Liste als Auswahl der Typen
+const T_W: f32 = 190.0;
+/// Zeichen fuer den gewaehlten Typ
+const TICK: &str = "✓";
 const P_ROW: f32 = 36.0;
 const P_PAD: f32 = 6.0;
 /// So viele Zeilen passen, der Rest laesst sich scrollen.
@@ -178,6 +184,25 @@ pub enum Plan {
     Edit,
 }
 
+/// Angabe unter der Vorschau
+pub enum Fact {
+    Is(String),
+    /// Zeichen und Woerter zaehlt erst die Ansicht, das kostet bei langen Texten Zeit.
+    Chars,
+    Words,
+    /// Groesse der Datei an diesem Pfad
+    Size(Rc<str>),
+}
+
+/// Was rechts neben der Liste steht
+pub struct Detail {
+    pub text: Rc<str>,
+    /// Name eines gemerkten Bildes oder Pfad einer Bilddatei
+    pub view: Option<Rc<str>>,
+    pub color: Option<u32>,
+    pub facts: Vec<(&'static str, Fact)>,
+}
+
 pub struct Item {
     pub section: &'static str,
     pub title: Rc<str>,
@@ -188,6 +213,7 @@ pub struct Item {
     pub glyph: char,
     pub action: Action,
     pub pinned: bool,
+    pub detail: Option<Box<Detail>>,
 }
 
 /// Was die App nach einem Tastendruck tun soll.
@@ -225,6 +251,9 @@ pub enum Next {
     Keys((u32, u32)),
     /// Aktion aus `Launcher::extras`
     Act(usize),
+    /// Auswahl der Typen aufklappen oder eine davon nehmen
+    Filters,
+    Filter(u8),
 }
 
 /// Zeile in der Liste der Aktionen
@@ -242,6 +271,24 @@ struct Panel {
     first: usize,
     /// Stelle des Rechtsklicks; mit Strg+K steht die Liste unten rechts.
     at: Option<(f32, f32)>,
+    wide: f32,
+}
+
+/// Wofuer ein Ausschnitt gemalt ist: Stelle und Hoehe im Text, Skalierung, dunkel?
+type Look = (f32, f32, f32, bool);
+
+/// Fertig umbrochener Text der Vorschau
+struct Note {
+    text: Rc<str>,
+    room: f32,
+    /// Ganzer Text in UTF-16 und seine Zeilen: Anfang, Laenge und Oberkante
+    all: Vec<u16>,
+    lines: Vec<(usize, usize, f32)>,
+    high: f32,
+    /// Fertig gemalter Ausschnitt. Emojis sind teuer, und schon der blinkende Cursor malt das Fenster neu.
+    shot: Option<(Look, ID2D1Bitmap1)>,
+    chars: usize,
+    words: usize,
 }
 
 struct Fonts {
@@ -252,6 +299,12 @@ struct Fonts {
     icon: IDWriteTextFormat,
     icon_big: IDWriteTextFormat,
     pin: IDWriteTextFormat,
+    small_icon: IDWriteTextFormat,
+    /// Kleine Zeichen in der Mitte von Knoepfen
+    back: IDWriteTextFormat,
+    /// Mit Zeilenumbruch, fuer die Vorschau
+    page: IDWriteTextFormat,
+    huge: IDWriteTextFormat,
 }
 
 /// Der Rand wird gerade gezogen.
@@ -375,6 +428,16 @@ pub struct Launcher {
     views: Vec<(String, Option<ID2D1Bitmap>, u32, u32)>,
     /// Eine Vorschau ist bestellt.
     viewing: bool,
+    note: Option<Note>,
+    /// So weit ist der Text der Vorschau gescrollt.
+    pane: Anim,
+    /// Zuletzt nachgesehene Dateigroessen, innen `None` = Datei fehlt, `Err` = noch unterwegs
+    bytes: HashMap<Rc<str>, std::result::Result<Option<u64>, ()>>,
+    /// Gewaehlter Typ auf den Seiten Zwischenablage und Snippets, 0 = alle
+    pub filter: u8,
+    pub filters: &'static [&'static str],
+    /// Breite, mit der der Auswahlbalken gemalt ist
+    mark_w: f32,
 }
 
 pub enum Icon {
@@ -406,8 +469,18 @@ impl Launcher {
             icon: gfx.format(ico, 16.0, 400)?,
             icon_big: gfx.format(ico, 18.0, 400)?,
             pin: gfx.format(ico, 12.0, 400)?,
+            small_icon: gfx.format(ico, 14.0, 400)?,
+            back: gfx.format(ico, 12.0, 400)?,
+            page: gfx.format(text, 14.0, 400)?,
+            huge: gfx.format(ico, 44.0, 400)?,
         };
         unsafe {
+            fonts.page.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            fonts.page.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            fonts.page.SetTrimming(&DWRITE_TRIMMING::default(), None)?;
+            fonts.small_icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            fonts.back.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            fonts.huge.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             fonts.icon.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             fonts.icon_big.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let target = gfx.dcomp.CreateTargetForHwnd(hwnd, true)?;
@@ -494,10 +567,31 @@ impl Launcher {
                 icons: RefCell::default(),
                 views: Vec::new(),
                 viewing: false,
+                note: None,
+                pane: Anim::new(0.0),
+                bytes: HashMap::new(),
+                filter: 0,
+                filters: &[],
+                mark_w: 0.0,
             };
             l.reshape()?;
             Ok(l)
         }
+    }
+
+    /// Liste links, Vorschau rechts?
+    fn split(&self) -> bool {
+        (self.texts || self.clips) && self.form.is_none() && self.ask.is_none()
+    }
+
+    /// Breite der Liste
+    fn list_w(&self) -> f32 {
+        if self.split() { (self.w * 0.36).round().clamp(230.0, 380.0) } else { self.w }
+    }
+
+    /// Knopf fuer die Typen, rechts im Suchfeld
+    fn filter_box(&self) -> D2D_RECT_F {
+        rect(self.w - 14.0 - T_W, 13.0, self.w - 14.0, SEARCH - 14.0)
     }
 
     fn list_h(&self) -> f32 {
@@ -608,7 +702,7 @@ impl Launcher {
         }
         let (x, y, h) = (x as f32 / self.scale, y as f32 / self.scale, self.height.get());
         // Neben der Bildlaufleiste ist der Rand schmaler, sie soll sich weiter greifen lassen.
-        let list = self.full() && (SEARCH..self.h - FOOT).contains(&y) && self.bar(self.rows().1).is_some();
+        let list = self.full() && !self.split() && (SEARCH..self.h - FOOT).contains(&y) && self.bar(self.rows().1).is_some();
         let right = |near: f32| if list { near.min(3.0) } else { near };
         let side = |near: f32| if x < near { -1.0 } else if x >= self.w - right(near) { 1.0 } else { 0.0 };
         let low = |near: f32| self.full() && y >= h - near;
@@ -739,7 +833,7 @@ impl Launcher {
 
     /// Hintergrund und Auswahlbalken aendern sich nur mit Theme, Transparenz oder Skalierung.
     fn paint_static(&mut self) -> Result<()> {
-        let (t, s, glass, round) = (self.look(), self.scale, self.glass, self.inner());
+        let (t, s, glass) = (self.look(), self.scale, self.glass);
         self.back.draw(&self.gfx, 8, 8, 1.0, |c| {
             // Clear rechnet die Deckkraft selbst ein, die Farbe darf es nicht schon sein.
             unsafe { c.dc.Clear(Some(&t.back(glass))) };
@@ -758,9 +852,17 @@ impl Launcher {
             self.mark.visual.SetOffsetX2(PAD * s)?;
             self.list.SetClip2(&rect(0.0, self.px(SEARCH) as f32, w as f32, self.px(self.h - FOOT) as f32))?;
         }
-        let (mw, mh) = (self.px(self.w - 2.0 * PAD), self.px(ROW));
+        self.paint_mark()
+    }
+
+    /// Auswahlbalken, so breit wie die Liste
+    fn paint_mark(&mut self) -> Result<()> {
+        let (t, s, round) = (self.look(), self.scale, self.inner());
+        self.mark_w = self.list_w();
+        let wide = self.mark_w - 2.0 * PAD;
+        let (mw, mh) = (self.px(wide), self.px(ROW));
         self.mark.draw(&self.gfx, mw as u32, mh as u32, s, |c| {
-            c.fill(rect(0.0, 0.0, self.w - 2.0 * PAD, ROW), round, t.select());
+            c.fill(rect(0.0, 0.0, wide, ROW), round, t.select());
             c.fill(rect(0.0, 12.0, 3.0, ROW - 12.0), 1.5, t.accent);
             Ok(())
         })
@@ -915,12 +1017,98 @@ impl Launcher {
         self.icons.borrow_mut().retain(|k, _| !k.starts_with("F|"));
     }
 
-    /// Ausgewaehltes Bild im Zwischenablage-Verlauf
-    fn picture(&self) -> Option<&str> {
-        match &self.items.get(self.sel)?.action {
-            Action::Clip(_, k, _) => k.strip_prefix("C|"),
-            _ => None,
+    fn detail(&self) -> Option<&Detail> {
+        self.items.get(self.sel).filter(|_| self.split())?.detail.as_deref()
+    }
+
+    /// So viele Angaben passen unter die Vorschau, dazu die Hoehe der Vorschau.
+    fn body(&self) -> (usize, f32) {
+        let n = self.detail().map_or(0, |d| d.facts.len());
+        // In einem niedrigen Fenster fallen die letzten Angaben weg.
+        let n = n.min(((self.list_h() - 150.0) / FACT).max(1.0) as usize);
+        (n, self.list_h() - 2.0 * GAP - if n > 0 { 34.0 + FACT * n as f32 } else { 0.0 })
+    }
+
+    /// Breite des Inhalts rechts
+    fn room(&self) -> f32 {
+        self.w - self.list_w() - 2.0 * GAP
+    }
+
+    /// Bricht den Text der Auswahl um, falls es nicht noch der vorige ist.
+    fn read_note(&mut self) -> Result<()> {
+        let room = self.room() - 4.0;
+        let Some(text) = self.detail().filter(|d| d.view.is_none() && d.color.is_none()).map(|d| d.text.clone()) else {
+            self.note = None;
+            return Ok(());
+        };
+        if self.note.as_ref().is_some_and(|n| n.room == room && n.text == text) {
+            return Ok(());
         }
+        let (mut u, mut n) = (Vec::new(), 0);
+        for c in text.chars().take(SHOWN) {
+            u.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+            n += c.len_utf8();
+        }
+        if n < text.len() {
+            u.extend(" …".encode_utf16());
+        }
+        let layout = self.gfx.layout(&u, &self.fonts.page, room, 100_000.0)?;
+        let mut m = DWRITE_TEXT_METRICS::default();
+        let mut lines = Vec::new();
+        unsafe {
+            layout.GetMetrics(&mut m)?;
+            let mut raw = vec![DWRITE_LINE_METRICS::default(); m.lineCount as usize];
+            let mut n = 0;
+            layout.GetLineMetrics(Some(&mut raw), &mut n)?;
+            let (mut at, mut y) = (0, 0.0);
+            for l in raw {
+                lines.push((at, l.length as usize, y));
+                at += l.length as usize;
+                y += l.height;
+            }
+        }
+        self.note = Some(Note { room, all: u, lines, shot: None, high: m.height, chars: text.chars().count(), words: text.split_whitespace().count(), text });
+        self.pane = Anim::new(0.0);
+        Ok(())
+    }
+
+    /// Malt den sichtbaren Ausschnitt des Textes, falls er sich geaendert hat.
+    fn shoot_note(&mut self, body: f32) -> Result<()> {
+        let look = (self.snap(self.pane.get()), body, self.scale, self.theme.dark);
+        let (w, h, ink) = (self.px(self.room()).max(1) as u32, self.px(body).max(1) as u32, self.theme.text());
+        let Some(n) = self.note.as_mut().filter(|n| n.shot.as_ref().is_none_or(|s| s.0 != look)) else { return Ok(()) };
+        let seen = |l: &&(usize, usize, f32)| l.2 < look.0 + body;
+        let first = n.lines.partition_point(|l| l.2 <= look.0).saturating_sub(1);
+        let (Some(a), Some(b)) = (n.lines.get(first), n.lines[first..].iter().take_while(seen).last()) else { return Ok(()) };
+        let part = self.gfx.layout(&n.all[a.0..b.0 + b.1], &self.fonts.page, n.room, 100_000.0)?;
+        let y = a.2 - look.0;
+        n.shot = Some((look, self.gfx.shot(w, h, self.scale, |c| c.layout(&part, 0.0, y, ink))?));
+        Ok(())
+    }
+
+    /// Scrollt den Text der Vorschau. `false` = es gibt nichts zu scrollen.
+    fn scroll_note(&mut self, by: f32, secs: f32) -> Result<bool> {
+        let max = self.note.as_ref().map_or(0.0, |n| n.high - self.body().1).max(0.0);
+        if max <= 0.0 {
+            return Ok(false);
+        }
+        self.pane.go((self.pane.target() + by).clamp(0.0, max), secs);
+        self.moving |= self.pane.active();
+        self.paint().map(|_| true)
+    }
+
+    /// Datei, deren Groesse noch fehlt
+    pub fn want_size(&mut self) -> Option<String> {
+        let path = self.detail()?.facts.iter().find_map(|f| if let Fact::Size(p) = &f.1 { Some(p.clone()) } else { None })?;
+        if !self.visible || self.bytes.contains_key(&path) {
+            return None;
+        }
+        self.bytes.insert(path.clone(), Err(()));
+        Some(path.to_string())
+    }
+
+    pub fn put_size(&mut self, path: &str, n: Option<u64>) {
+        self.bytes.insert(path.into(), Ok(n));
     }
 
     /// Bild, dessen Vorschau noch fehlt, mit der groessten passenden Breite und Hoehe
@@ -928,9 +1116,9 @@ impl Launcher {
         if self.viewing || !self.visible {
             return None;
         }
-        let name = self.picture().filter(|p| !self.views.iter().any(|v| v.0 == *p))?.to_string();
+        let name = self.detail()?.view.as_ref().filter(|p| !self.views.iter().any(|v| *v.0 == ***p))?.to_string();
         self.viewing = true;
-        Some((name, self.px(VIEW_W) as u32, self.px(VIEW_H) as u32))
+        Some((name, self.px(self.room()).max(1) as u32, self.px(self.body().1).max(1) as u32))
     }
 
     pub fn put_view(&mut self, name: String, view: Option<(u32, u32, Vec<u8>)>) {
@@ -951,6 +1139,8 @@ impl Launcher {
 
     pub fn drop_views(&mut self) {
         self.views.clear();
+        self.bytes.clear();
+        self.note = None;
     }
 
     pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
@@ -984,6 +1174,9 @@ impl Launcher {
     }
 
     fn place_mark(&mut self, animate: bool) -> Result<()> {
+        if self.mark_w != self.list_w() {
+            self.paint_mark()?;
+        }
         let y = self.rows().0.get(self.sel).map(|r| r.0);
         let Some(y) = y else {
             return self.mark.opacity(0.0);
@@ -1006,14 +1199,14 @@ impl Launcher {
 
     /// Setzt den Balken an seine augenblickliche Stelle. Er folgt dabei der Liste.
     fn sync_mark(&mut self) -> Result<()> {
-        self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active() || self.height.active();
+        self.moving = self.scroll.active() || self.mark_y.active() || self.swap.active() || self.height.active() || self.pane.active();
         let y = (SEARCH + self.mark_y.get() - self.snap(self.scroll.get())) * self.scale;
         unsafe { self.mark.visual.SetOffsetY2(y.round()) }
     }
 
     /// Naechstes Bild einer laufenden Bewegung.
     pub fn frame(&mut self) -> Result<()> {
-        let scrolling = self.scroll.active() || self.swap.active();
+        let scrolling = self.scroll.active() || self.swap.active() || self.pane.active();
         if self.height.active() || self.height.target() != self.shown_h {
             self.apply_height()?;
             self.shown_h = self.height.get();
@@ -1031,7 +1224,7 @@ impl Launcher {
     /// Steht die Maus auf der Bildlaufleiste?
     fn bar_at(&self, x: i32, y: i32) -> Option<Bar> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        let near = self.full() && self.panel.is_none() && (self.w - 14.0..self.w).contains(&x) && (SEARCH..self.h - FOOT).contains(&y);
+        let near = self.full() && self.panel.is_none() && (self.list_w() - 14.0..self.list_w()).contains(&x) && (SEARCH..self.h - FOOT).contains(&y);
         if near { self.bar(self.rows().1) } else { None }
     }
 
@@ -1059,7 +1252,12 @@ impl Launcher {
 
     /// Laesst die Bildlaufleiste los. `false` = sie war gar nicht angefasst.
     fn let_go(&mut self) -> bool {
-        let held = self.grab.take().is_some() | self.drag.take().is_some();
+        let drag = self.drag.take().is_some();
+        if drag {
+            // Bilder in der neuen Groesse noch einmal holen
+            self.views.clear();
+        }
+        let held = self.grab.take().is_some() | drag;
         if held {
             unsafe {
                 let _ = ReleaseCapture();
@@ -1194,6 +1392,9 @@ impl Launcher {
                 add(tr("Nur kopieren"), tr("Strg+↵"), Next::CopyClip);
                 add(tr("Löschen"), tr("Strg+D"), Next::Remove);
             }
+            if self.split() {
+                add(tr("Liste filtern"), tr("Strg+T"), Next::Filters);
+            }
             if let Action::Snippet(..) = i.action {
                 add(tr("Bearbeiten"), tr("Strg+E"), Next::Edit);
                 add(tr("Löschen"), tr("Strg+D"), Next::Remove);
@@ -1229,7 +1430,24 @@ impl Launcher {
             self.fit_height()?;
             self.select(0, false)?;
         }
-        self.panel = Some(Panel { entries: self.entries(), sel: 0, first: 0, at });
+        self.panel = Some(Panel { entries: self.entries(), sel: 0, first: 0, at, wide: P_W });
+        self.show_panel()
+    }
+
+    /// Klappt die Auswahl der Typen unter ihrem Knopf auf.
+    pub fn open_filters(&mut self) -> Result<()> {
+        if !self.split() {
+            return Ok(());
+        }
+        let on = self.filter as usize;
+        let row = |(i, l): (usize, &&'static str)| Entry { label: tr(l), keys: if i == on { TICK } else { "" }.into(), next: Next::Filter(i as u8) };
+        let entries = self.filters.iter().enumerate().map(row).collect();
+        let b = self.filter_box();
+        self.panel = Some(Panel { entries, sel: on, first: 0, at: Some((b.left, b.bottom + 4.0)), wide: T_W });
+        self.show_panel()
+    }
+
+    fn show_panel(&mut self) -> Result<()> {
         self.paint_panel()?;
         let secs = self.secs(MOVE_S);
         if secs > 0.0 {
@@ -1255,10 +1473,14 @@ impl Launcher {
         (((self.h - FOOT - 12.0 - 2.0 * P_PAD) / P_ROW) as usize).min(P_SHOWN)
     }
 
+    fn panel_w(&self) -> f32 {
+        self.panel.as_ref().map_or(P_W, |p| p.wide)
+    }
+
     /// Linke obere Ecke der Liste, immer ganz im Fenster
     fn panel_pos(&self) -> (f32, f32) {
         let n = self.panel.as_ref().map_or(0, |p| p.entries.len().min(self.shown()));
-        let (right, low) = (self.w - 8.0 - P_W, self.h - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32);
+        let (right, low) = (self.w - 8.0 - self.panel_w(), self.h - FOOT - 6.0 - 2.0 * P_PAD - P_ROW * n as f32);
         self.panel.as_ref().and_then(|p| p.at).map_or((right, low), |(x, y)| (x.min(right).max(8.0), y.min(low).max(6.0)))
     }
 
@@ -1268,33 +1490,38 @@ impl Launcher {
         let (left, top) = self.panel_pos();
         let (x, y) = (x as f32 / self.scale - left, y as f32 / self.scale - top - P_PAD);
         let i = (y / P_ROW).floor();
-        ((0.0..P_W).contains(&x) && (0.0..self.shown() as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
+        ((0.0..p.wide).contains(&x) && (0.0..self.shown() as f32).contains(&i) && (i as usize) < p.entries.len()).then_some(i as usize + p.first)
     }
 
     fn paint_panel(&mut self) -> Result<()> {
         let (shown, round) = (self.shown(), self.inner());
         let Some(p) = &self.panel else { return Ok(()) };
+        let wide = p.wide;
         let (g, f, t, s) = (&self.gfx, &self.fonts, self.theme, self.scale);
         let h = 2.0 * P_PAD + P_ROW * p.entries.len().min(shown) as f32;
         let bar = Bar::new(P_PAD, h - 2.0 * P_PAD, shown as f32, p.entries.len() as f32);
-        let (pw, ph) = ((P_W * s).round() as u32, (h * s).round() as u32);
+        let (pw, ph) = ((wide * s).round() as u32, (h * s).round() as u32);
         self.over.draw(g, pw, ph, s, |c| {
-            c.fill(rect(0.0, 0.0, P_W, h), round, t.panel());
-            c.stroke(rect(0.5, 0.5, P_W - 0.5, h - 0.5), round, 1.0, t.line());
+            c.fill(rect(0.0, 0.0, wide, h), round, t.panel());
+            c.stroke(rect(0.5, 0.5, wide - 0.5, h - 0.5), round, 1.0, t.line());
             if let Some(b) = &bar {
                 let y = b.y(p.first as f32);
-                c.fill(rect(P_W - 4.5, y, P_W - 1.5, y + b.len), 1.5, t.text3());
+                c.fill(rect(wide - 4.5, y, wide - 1.5, y + b.len), 1.5, t.text3());
             }
             for (i, e) in p.entries.iter().enumerate().skip(p.first).take(shown) {
                 let y = P_PAD + P_ROW * (i - p.first) as f32;
                 if i == p.sel {
-                    c.fill(rect(P_PAD, y, P_W - P_PAD, y + P_ROW), 5.0, t.select());
+                    c.fill(rect(P_PAD, y, wide - P_PAD, y + P_ROW), 5.0, t.select());
                 }
-                c.text(e.label, &f.body, rect(P_PAD + 12.0, y, P_W, y + P_ROW), t.text());
+                c.text(e.label, &f.body, rect(P_PAD + 12.0, y, wide, y + P_ROW), t.text());
+                if e.keys == TICK {
+                    c.text("\u{E73E}", &f.pin, rect(wide - P_PAD - 24.0, y, wide, y + P_ROW), t.text2());
+                    continue;
+                }
                 if e.keys.is_empty() {
                     continue;
                 }
-                let k = rect(P_W - P_PAD - 24.0 - g.width(&e.keys, &f.small), y + 7.0, P_W - P_PAD - 10.0, y + P_ROW - 7.0);
+                let k = rect(wide - P_PAD - 24.0 - g.width(&e.keys, &f.small), y + 7.0, wide - P_PAD - 10.0, y + P_ROW - 7.0);
                 c.fill(k, 5.0, t.key());
                 c.text(&e.keys, &f.small, rect(k.left + 7.0, k.top, k.right, k.bottom), t.text2());
             }
@@ -1333,6 +1560,10 @@ impl Launcher {
     }
 
     pub fn paint(&mut self) -> Result<()> {
+        self.read_note()?;
+        let (split, lw) = (self.split(), self.list_w());
+        let (facts, body, page_w) = (self.body().0, self.body().1, self.room());
+        self.shoot_note(body)?;
         let (fw, fh) = (self.w, self.h);
         let (w, h) = (self.px(fw) as u32, self.px(fh) as u32);
         let (rows, total) = self.rows();
@@ -1342,7 +1573,7 @@ impl Launcher {
 
         // Suchtext mit Cursor; laeuft er rechts hinaus, wird er verschoben.
         let favs = self.favs();
-        let field = rect(52.0, 0.0, favs.first().map_or(fw - 20.0, |f| f.1.left - 8.0), SEARCH);
+        let field = rect(52.0, 0.0, favs.first().map_or(if split { self.filter_box().left - 12.0 } else { fw - 20.0 }, |f| f.1.left - 8.0), SEARCH);
         let hello = if let Some(q) = self.ask.or(self.form) { q } else if self.texts { tr("Snippets suchen …") } else if self.clips { tr("Zwischenablage durchsuchen …") } else if self.games { tr("Spiele durchsuchen …") } else if self.names { tr("Programme durchsuchen …") } else if self.acts { tr("Aktionen durchsuchen …") } else if self.files { tr("Dateien und Ordner suchen …") } else if self.auto { "Auto Dark Mode" } else if self.langs { tr("Sprache wählen …") } else if self.kills { tr("Welches Programm beenden?") } else if self.sizes { tr("Größe wählen oder eingeben, z. B. 900 x 600 …") } else if self.tints { tr("Farbe wählen oder eingeben, z. B. #3B82F6 …") } else if self.rounds { tr("Stufe wählen oder Zahl von 0 bis 30 …") } else if self.sheer { tr("Stufe wählen oder Zahl von 0 bis 100 …") } else { tr("Apps und Befehle suchen …") };
         // Unter dem Zeiger: Name des Symbols statt des Hinweistextes
         let tip = self.fav.and_then(|i| self.items.get(i)).map_or(hello, |i| &i.title);
@@ -1366,6 +1597,7 @@ impl Launcher {
         let (items, scroll, caret) = (&self.items, self.snap(self.scroll.get()), self.caret_on);
         let left = match self.flash {
             Some(f) => f,
+            None if split => if self.clips { tr("Zwischenablage-Verlauf") } else { tr("Snippets") },
             None if self.hint.is_empty() => "Husch",
             None => &self.hint,
         };
@@ -1375,16 +1607,24 @@ impl Launcher {
         let gap = self.snap(gap);
         let shift = |i: usize| if i == to { gap } else if i == from { -gap } else { 0.0 };
         let run = self.run_label();
-        // Neben der Vorschau bleibt der Liste weniger Platz.
-        let picture = self.picture();
-        let view = picture.and_then(|p| self.views.iter().find(|v| v.0 == p));
-        let right = if picture.is_some() { fw - VIEW_W - 24.0 } else { fw };
+        let (item, detail, note, bytes) = (self.items.get(self.sel), self.items.get(self.sel).filter(|_| split).and_then(|i| i.detail.as_deref()), &self.note, &self.bytes);
+        let view = detail.and_then(|d| d.view.as_ref()).and_then(|p| self.views.iter().find(|v| *v.0 == **p));
+        let pane = self.snap(self.pane.get());
+        let (pick, kind) = (self.filter_box(), self.filters.get(self.filter as usize).map_or("", |l| tr(l)));
         let px = self.scale;
         let more = std::cell::Cell::new(self.more);
         let lens = if self.ask.is_some() { "\u{E9CE}" } else if self.record { "\u{E765}" } else if self.clips { "\u{F0E3}" } else if self.names || self.naming { "\u{E8EC}" } else if self.texts || self.form.is_some() { "\u{E8D2}" } else if self.acts { "\u{E945}" } else if self.games { "\u{E7FC}" } else if self.files { "\u{EC50}" } else if self.auto { "\u{E706}" } else if self.tints { "\u{EF3C}" } else if self.rounds { "\u{F16B}" } else if self.sheer { "\u{E790}" } else if self.sizes { "\u{E799}" } else if self.langs { "\u{F2B7}" } else if self.kills { "\u{E711}" } else { "\u{E721}" };
         let icons = &self.icons;
         self.front.draw(g, w, h, self.scale, |c: &Canvas| {
-            c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
+            if split {
+                c.fill(rect(15.0, 16.0, 43.0, 44.0), 6.0, t.key());
+                c.text("\u{E72B}", &f.back, rect(15.0, 16.0, 43.0, 44.0), t.text());
+                c.fill(pick, 6.0, t.key());
+                c.text(kind, &f.body, rect(pick.left + 12.0, pick.top, pick.right - 30.0, pick.bottom), t.text());
+                c.text("\u{E70D}", &f.back, rect(pick.right - 32.0, pick.top, pick.right - 6.0, pick.bottom), t.text2());
+            } else {
+                c.text(lens, &f.icon_big, rect(14.0, 0.0, 48.0, SEARCH), t.text2());
+            }
             c.clip(field, || {
                 if a != b {
                     let mut hl = t.accent;
@@ -1420,9 +1660,26 @@ impl Launcher {
                         continue;
                     }
                     if *head {
-                        c.text(it.section, &f.head, rect(20.0, y - HEAD, fw - 20.0, y), t.text2());
+                        c.text(it.section, &f.head, rect(20.0, y - HEAD, lw - 12.0, y), t.text2());
                     }
                     let y = y + shift(i);
+                    if split {
+                        let tile = rect(20.0, y + 7.0, 46.0, y + 33.0);
+                        if let Some(rgb) = it.detail.as_ref().and_then(|d| d.color) {
+                            c.fill(tile, 6.0, crate::theme::rgba(rgb, 1.0));
+                            c.stroke(tile, 6.0, 1.0, t.text3());
+                        } else if !draw_item(icons, c, &it.action, rect(21.0, y + 8.0, 45.0, y + 32.0)) {
+                            c.fill(tile, 6.0, t.key());
+                            let mut b = [0u8; 4];
+                            c.text(it.glyph.encode_utf8(&mut b), &f.small_icon, tile, t.text());
+                        }
+                        let end = if it.pinned { lw - 34.0 } else { lw - 16.0 };
+                        c.text(&it.title, &f.body, rect(56.0, y, end, y + ROW), t.text());
+                        if it.pinned {
+                            c.text("\u{E718}", &f.pin, rect(lw - 30.0, y, lw, y + ROW), t.text3());
+                        }
+                        continue;
+                    }
                     if !draw_item(icons, c, &it.action, rect(20.0, y + 8.0, 44.0, y + 32.0)) {
                         let mut b = [0u8; 4];
                         // Farben zeigen sich selbst.
@@ -1430,7 +1687,7 @@ impl Launcher {
                         c.text(it.glyph.encode_utf8(&mut b), &f.icon, rect(18.0, y, 46.0, y + ROW), ink);
                     }
                     let kw = g.width(it.kind, &f.small);
-                    let room = right - 50.0 - kw - 56.0;
+                    let room = fw - 50.0 - kw - 56.0;
                     let title = shorten(g, &it.title, &f.body, room);
                     c.text(&title, &f.body, rect(56.0, y, 56.0 + room, y + ROW), t.text());
                     if !it.sub.is_empty() {
@@ -1440,34 +1697,97 @@ impl Launcher {
                             c.text(&shorten(g, &it.sub, &f.small, left), &f.small, rect(x, y, x + left, y + ROW), t.text2());
                         }
                     }
-                    c.text(it.kind, &f.small, rect(right - 22.0 - kw, y, right, y + ROW), t.text2());
+                    c.text(it.kind, &f.small, rect(fw - 22.0 - kw, y, fw, y + ROW), t.text2());
                     if it.pinned {
-                        c.text("\u{E718}", &f.pin, rect(right - 46.0 - kw, y, right - 28.0 - kw, y + ROW), t.text3());
-                    }
-                }
-                if let Some((_, Some(b), w, h)) = view {
-                    // In einem niedrigen Fenster passt das Bild sonst nicht.
-                    let k = ((fh - SEARCH - FOOT - 36.0) / (*h as f32 / px)).min(1.0);
-                    let (w, h) = (*w as f32 / px * k, *h as f32 / px * k);
-                    let snap = |v: f32| (v * px).round() / px;
-                    let (x, y) = (snap(fw - 18.0 - w), snap(SEARCH + 18.0));
-                    let card = rect(x - 6.0, y - 6.0, x + w + 6.0, y + h + 6.0);
-                    c.fill(card, 8.0, t.panel());
-                    c.stroke(card, 8.0, 1.0, t.line());
-                    unsafe {
-                        let dc: &ID2D1RenderTarget = c.dc;
-                        dc.DrawBitmap(b, Some(&rect(x, y, x + w, y + h)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                        c.text("\u{E718}", &f.pin, rect(fw - 46.0 - kw, y, fw - 28.0 - kw, y + ROW), t.text3());
                     }
                 }
                 if items.is_empty() {
-                    c.text(empty, &f.body, rect(20.0, SEARCH, fw - 20.0, SEARCH + 56.0), t.text2());
+                    c.text(empty, &f.body, rect(20.0, SEARCH, lw - 12.0, SEARCH + 56.0), t.text2());
                 }
                 if let Some(b) = &bar {
                     let y = b.y(scroll);
                     let (wide, ink) = if on_bar { (7.0, t.text2()) } else { (3.0, t.text3()) };
-                    c.fill(rect(fw - 2.0 - wide, y, fw - 2.0, y + b.len), wide / 2.0, ink);
+                    c.fill(rect(lw - 2.0 - wide, y, lw - 2.0, y + b.len), wide / 2.0, ink);
                 }
             });
+
+            if split {
+                c.fill(rect(lw, SEARCH, lw + 1.0, fh - FOOT), 0.0, t.line());
+                let (x, room, top) = (lw + GAP, page_w, SEARCH + GAP);
+                let end = x + room;
+                let area = rect(x, top, end, top + body);
+                if let Some(d) = detail {
+                    let glyph = |g: char| {
+                        let mut b = [0u8; 4];
+                        c.text(g.encode_utf8(&mut b), &f.huge, area, t.text3());
+                    };
+                    match (d.color, view, note) {
+                        (Some(rgb), ..) => {
+                            c.fill(area, 8.0, crate::theme::rgba(rgb, 1.0));
+                            c.stroke(area, 8.0, 1.0, t.line());
+                        }
+                        (_, Some((_, Some(b), w, h)), _) => {
+                            let (w, h) = (*w as f32 / px, *h as f32 / px);
+                            // Ist das Fenster inzwischen kleiner, passt das geholte Bild sonst nicht.
+                            let k = (room / w).min(body / h).min(1.0);
+                            let (w, h) = (w * k, h * k);
+                            let snap = |v: f32| (v * px).round() / px;
+                            let (x, y) = (snap(x + (room - w) / 2.0), snap(top + (body - h) / 2.0));
+                            c.image(b, rect(x, y, x + w, y + h), 6.0);
+                        }
+                        // Das Bild gibt es nicht mehr, oder es laesst sich nicht lesen.
+                        (_, Some(_), _) => glyph(item.map_or('\u{E8B9}', |i| i.glyph)),
+                        (_, _, Some(n)) if d.text.is_empty() || n.chars == 0 => glyph(item.map_or('\u{E8A5}', |i| i.glyph)),
+                        (_, _, Some(n)) => {
+                            if let Some((_, b)) = &n.shot {
+                                let size = unsafe { b.GetPixelSize() };
+                                // Genau auf ganze Bildpunkte, sonst wird die Schrift unscharf.
+                                let (x, top) = ((x * px).round() / px, (top * px).round() / px);
+                                c.image(b, rect(x, top, x + size.width as f32 / px, top + size.height as f32 / px), 0.0);
+                            }
+                            if let Some(b) = Bar::new(top, body, body, n.high) {
+                                let y = b.y(pane);
+                                c.fill(rect(end + 8.0, y, end + 11.0, y + b.len), 1.5, t.text3());
+                            }
+                        }
+                        _ => {}
+                    }
+                    let mut y = fh - FOOT - 4.0 - FACT * facts as f32;
+                    c.fill(rect(lw, y - 34.0, fw, y - 33.0), 0.0, t.line());
+                    c.text(tr("Informationen"), &f.head, rect(x, y - 28.0, end, y), t.text2());
+                    for (i, (label, fact)) in d.facts.iter().take(facts).enumerate() {
+                        if i > 0 {
+                            c.fill(rect(x, y, end, y + 1.0), 0.0, t.line());
+                        }
+                        let value = match fact {
+                            Fact::Is(s) => s.clone(),
+                            Fact::Chars => note.as_ref().map_or(String::new(), |n| n.chars.to_string()),
+                            Fact::Words => note.as_ref().map_or(String::new(), |n| n.words.to_string()),
+                            Fact::Size(p) => match bytes.get(p) {
+                                Some(Ok(Some(n))) => size_text(*n),
+                                Some(Ok(None)) => tr("Datei nicht gefunden").into(),
+                                _ => "…".into(),
+                            },
+                        };
+                        c.text(label, &f.small, rect(x, y, end, y + FACT), t.text2());
+                        let space = room - g.width(label, &f.small) - 20.0;
+                        let value = shorten(g, &value, &f.small, space);
+                        c.text(&value, &f.small, rect(end - g.width(&value, &f.small) - 1.0, y, end + 2.0, y + FACT), t.text());
+                        y += FACT;
+                    }
+                } else if let Some(i) = item {
+                    // Zeilen zum Verwalten haben keinen Inhalt, nur eine Erklaerung.
+                    let mid = top + body / 2.0;
+                    let mut b = [0u8; 4];
+                    c.text(i.glyph.encode_utf8(&mut b), &f.huge, rect(x, mid - 70.0, end, mid - 10.0), t.text3());
+                    for (s, font, y, ink) in [(&i.title, &f.body, mid, t.text()), (&i.sub, &f.small, mid + 24.0, t.text2())] {
+                        let s = shorten(g, s, font, room);
+                        let left = x + (room - g.width(&s, font)) / 2.0;
+                        c.text(&s, font, rect(left, y, end + 2.0, y + 24.0), ink);
+                    }
+                }
+            }
 
             let fy = fh - FOOT;
             c.fill(rect(0.0, fy, fw, fy + 1.0), 0.0, t.line());
@@ -1488,7 +1808,12 @@ impl Launcher {
                     more.set(rect(x + 10.0, fy, fw, fh));
                 }
             }
-            c.text(left, &f.small, rect(18.0, fy, x, fh), t.text2());
+            let mut at = 18.0;
+            if split {
+                c.text(lens, &f.small_icon, rect(14.0, fy, 38.0, fh), t.text2());
+                at = 44.0;
+            }
+            c.text(left, &f.small, rect(at, fy, x, fh), t.text2());
             Ok(())
         })?;
         self.more = more.get();
@@ -1683,6 +2008,12 @@ impl Launcher {
                 self.edit.insert(&[crate::snippets::BREAK as u16]);
                 return Ok(Next::Search);
             }
+            VK_T if cmd && self.split() => return Ok(Next::Filters),
+            VK_UP | VK_DOWN if cmd && self.split() => {
+                let by = if vk == VK_UP { -60.0 } else { 60.0 };
+                self.scroll_note(by, self.secs(MOVE_S))?;
+                return Ok(Next::Nothing);
+            }
             VK_E if cmd => return Ok(Next::Edit),
             VK_D if cmd => return Ok(Next::Remove),
             VK_ESCAPE | VK_BACK if self.sub() && self.edit.text.is_empty() => return Ok(Next::Leave),
@@ -1728,9 +2059,9 @@ impl Launcher {
         Ok(Next::Nothing)
     }
 
-    fn hit(&self, y: i32) -> Option<usize> {
-        let y = y as f32 / self.scale;
-        if !(SEARCH..self.h - FOOT).contains(&y) {
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        if !(SEARCH..self.h - FOOT).contains(&y) || x >= self.list_w() {
             return None;
         }
         let y = y - SEARCH + self.scroll.get();
@@ -1785,7 +2116,7 @@ impl Launcher {
         if on_bar {
             return Ok(());
         }
-        match self.hit(y) {
+        match self.hit(x, y) {
             Some(i) if i != self.sel => {
                 self.sel = i;
                 self.flash = None;
@@ -1813,7 +2144,7 @@ impl Launcher {
             }
             return self.pull(y);
         }
-        if self.panel.is_some() || y as f32 / self.scale >= SEARCH || self.fav_at(x, y).is_some() || self.edit.text.is_empty() {
+        if self.panel.is_some() || y as f32 / self.scale >= SEARCH || self.fav_at(x, y).is_some() || self.edit.text.is_empty() || (self.split() && !(48.0..self.filter_box().left).contains(&(x as f32 / self.scale))) {
             return Ok(());
         }
         if double {
@@ -1842,10 +2173,17 @@ impl Launcher {
             };
         }
         let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
+        if self.split() && dy < SEARCH {
+            let b = self.filter_box();
+            if dx < 48.0 {
+                return Ok(Next::Leave);
+            }
+            return Ok(if (b.left..b.right).contains(&dx) && (b.top..b.bottom).contains(&dy) { Next::Filters } else { Next::Nothing });
+        }
         if self.full() && dx >= self.more.left && dy >= self.more.top {
             return self.open_panel(None).map(|_| Next::Nothing);
         }
-        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(Next::Nothing) };
+        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(x, y)) else { return Ok(Next::Nothing) };
         self.sel = i;
         self.place_mark(false)?;
         Ok(Next::Run)
@@ -1857,7 +2195,7 @@ impl Launcher {
             return Ok(());
         }
         self.close_panel()?;
-        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(y)) else { return Ok(()) };
+        let Some(i) = self.fav_at(x, y).or_else(|| self.hit(x, y)) else { return Ok(()) };
         self.flash = None;
         self.touched();
         if !self.full() {
@@ -1899,17 +2237,21 @@ impl Launcher {
         let notch = (lines as f32 * ROW * 0.8).min(self.list_h() - ROW);
         // Touchpads liefern viele kleine Schritte, die sollen direkt am Finger bleiben.
         let secs = self.secs(if delta.unsigned_abs() >= 120 { SCROLL_S } else { 0.06 });
-        self.scroll_to(self.scroll.target() - delta as f32 / 120.0 * notch, secs);
-
-        // Ausgewaehlt ist, was am Ende unter dem Zeiger liegt, sonst der naechste sichtbare Eintrag.
-        let (rows, to) = (self.rows().0, self.scroll.target());
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);
             let _ = ScreenToClient(self.hwnd, &mut p);
         }
         let (x, y) = (p.x as f32 / self.scale, p.y as f32 / self.scale - SEARCH);
-        let under = ((0.0..self.w).contains(&x) && (0.0..self.list_h()).contains(&y))
+        // Rechts scrollt das Rad die Vorschau.
+        if self.split() && (self.list_w()..self.w).contains(&x) {
+            return self.scroll_note(-(delta as f32) / 120.0 * notch, secs).map(|_| ());
+        }
+        self.scroll_to(self.scroll.target() - delta as f32 / 120.0 * notch, secs);
+
+        // Ausgewaehlt ist, was am Ende unter dem Zeiger liegt, sonst der naechste sichtbare Eintrag.
+        let (rows, to) = (self.rows().0, self.scroll.target());
+        let under = ((0.0..self.list_w()).contains(&x) && (0.0..self.list_h()).contains(&y))
             .then(|| rows.iter().position(|(r, _)| (*r..*r + ROW).contains(&(y + to))))
             .flatten();
         if let Some(i) = under {
@@ -1941,6 +2283,20 @@ fn shorten<'a>(g: &Gfx, s: &'a str, f: &IDWriteTextFormat, room: f32) -> std::bo
             return t.into();
         }
         keep -= 1 + keep / 20;
+    }
+}
+
+/// Dateigroesse zum Lesen
+pub fn size_text(n: u64) -> String {
+    let short = |v: f64, unit| {
+        let s = if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+        format!("{} {unit}", if crate::lang::en() { s } else { s.replace('.', ",") })
+    };
+    match n as f64 {
+        v if v < 1024.0 => format!("{n} Byte"),
+        v if v < 1024.0 * 1024.0 => short(v / 1024.0, "KB"),
+        v if v < 1024.0 * 1024.0 * 1024.0 => short(v / 1048576.0, "MB"),
+        v => short(v / 1073741824.0, "GB"),
     }
 }
 
