@@ -4,7 +4,7 @@
 //! laedt beim Lesen von Symbolen naemlich viele fremde Shell-Erweiterungen. So
 //! landen sie nie im Hauptprogramm, und ihr Speicher ist danach sofort wieder frei.
 use crate::lang::tr;
-use crate::{actions, clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize};
+use crate::{actions, clips::{self, Fail, Kind}, games::{self, Marks, OWN}, pictures, search::normalize, stock};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -380,8 +380,27 @@ fn icon(id: &str, size: u32) -> Result<Pixels> {
     }
 }
 
-pub fn icons(out: Out, ids: Vec<String>, size: u32) {
+/// Was mit geladenen Symbolen ausser dem Anzeigen passiert
+#[derive(Clone, Copy, PartialEq)]
+pub enum Keep {
+    /// Nichts, sie werden nur gerade gebraucht.
+    No,
+    /// Zum Vorrat auf der Platte dazulegen
+    Add,
+    /// Der ganze Vorrat wird geprueft: nur Geaendertes melden, Verschwundenes vergessen.
+    Renew,
+}
+
+pub fn icons(out: Out, ids: Vec<String>, size: u32, keep: Keep) {
     thread::spawn(move || {
+        let mut stock = (keep != Keep::No).then(|| stock::load(size));
+        let mut new = false;
+        if let Some(s) = stock.as_mut().filter(|_| keep == Keep::Renew) {
+            let all: std::collections::HashSet<_> = ids.iter().collect();
+            s.icons.retain(|id, _| all.contains(id));
+            s.at = crate::schedule::now();
+            new = true;
+        }
         let mut child = helper(&["icons", &size.to_string()]).ok();
         if let Some(mut i) = child.as_mut().and_then(|c| c.stdin.take()) {
             // Die Liste ist klein und wird vom Helfer komplett gelesen, bevor er antwortet.
@@ -396,7 +415,21 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32) {
                 p.read_exact(&mut data).ok()?;
                 (ok[0] == 1).then_some(Pixels { size, data })
             });
-            out.send(Event::Icon(id, size, px));
+            // Symbole einzelner Dateien und Vorschaubilder gehoeren nicht in den Vorrat.
+            let mut changed = false;
+            if let (Some(s), Some(p)) = (&mut stock, &px)
+                && !id.starts_with("F|")
+                && !id.starts_with("C|")
+            {
+                changed = s.put(&id, p);
+                new |= changed;
+            }
+            if changed || keep != Keep::Renew {
+                out.send(Event::Icon(id, size, px));
+            }
+        }
+        if let Some(s) = stock.filter(|_| new) {
+            stock::save(size, &s);
         }
         if let Some(mut c) = child {
             let _ = c.wait();

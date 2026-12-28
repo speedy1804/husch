@@ -165,5 +165,5 @@ private key is deleted immediately. `-Entfernen` (remove) undoes both.
 - App list, icons and launches run in a short-lived helper process
   (`husch.exe --worker`), so that no third-party shell extensions end up in the main process
 - Autostart is stored in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-- Settings, usage counters and the file index are stored only in `%APPDATA%\Husch`. The index
-  contains names, folders and modification dates, no contents
+- Settings, usage counters, the file index and a small cache of app icons (`icons-*.dat`) are stored only in
+  `%APPDATA%\Husch`. The index contains names, folders and modification dates, no contents

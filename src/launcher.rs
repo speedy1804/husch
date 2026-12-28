@@ -5,6 +5,7 @@ use crate::{
     bar::Bar,
     anim::Anim,
     apps::Pixels,
+    stock,
     commands::Cmd,
     config::{Auto, HIGH, SIZE, WIDE},
     edit::Edit,
@@ -20,7 +21,7 @@ use windows::{
         Graphics::{Direct2D::{Common::*, *}, DirectComposition::*, DirectWrite::*, Dwm::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*},
         UI::{
             Controls::MARGINS,
-            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::*,
             WindowsAndMessaging::*,
         },
@@ -424,6 +425,9 @@ pub struct Launcher {
     text_x: f32,
     mouse: (i32, i32),
     icons: RefCell<HashMap<Rc<str>, Icon>>,
+    /// Groesse der Symbole in Pixeln und wann der Vorrat auf der Platte zuletzt geprueft wurde
+    pub icon_px: u32,
+    pub icons_at: i64,
     /// Zuletzt gezeigte Vorschauen gemerkter Bilder: Name, Bild, Groesse in Pixeln
     views: Vec<(String, Option<ID2D1Bitmap>, u32, u32)>,
     /// Eine Vorschau ist bestellt.
@@ -565,6 +569,8 @@ impl Launcher {
                 text_x: 0.0,
                 mouse: (0, 0),
                 icons: RefCell::default(),
+                icon_px: 0,
+                icons_at: 0,
                 views: Vec::new(),
                 viewing: false,
                 note: None,
@@ -575,6 +581,8 @@ impl Launcher {
                 mark_w: 0.0,
             };
             l.reshape()?;
+            // Meist geht das Fenster auf dem Hauptmonitor auf: dessen Symbole schon bereitlegen.
+            l.stock(GetDpiForSystem() as f32 / 96.0);
             Ok(l)
         }
     }
@@ -989,8 +997,20 @@ impl Launcher {
         self.items.get(self.sel).map(|i| i.action.clone())
     }
 
-    fn icon_size(&self) -> u32 {
-        self.px(24.0) as u32
+    /// Holt die gemerkten Symbole fuer diese Skalierung, falls es nicht schon die richtigen sind.
+    fn stock(&mut self, scale: f32) {
+        let size = (24.0 * scale).round() as u32;
+        if size != self.icon_px {
+            let s = stock::load(size);
+            (self.icon_px, self.icons_at) = (size, s.at);
+            *self.icons.borrow_mut() = ready(s, size);
+        }
+    }
+
+    /// Welche dieser Programme haben noch kein Symbol?
+    pub fn without_icon<'a>(&self, ids: impl Iterator<Item = &'a Rc<str>>) -> Vec<String> {
+        let have = self.icons.borrow();
+        ids.filter(|id| !have.contains_key(*id)).map(|id| id.to_string()).collect()
     }
 
     /// Apps der aktuellen Liste, deren Symbol noch fehlt.
@@ -1009,7 +1029,7 @@ impl Launcher {
             }
             _ => None,
         });
-        (ids.collect(), self.icon_size())
+        (ids.collect(), self.icon_px)
     }
 
     /// Symbole einzelner Programme koennten viele werden, deshalb nach der Dateisuche vergessen.
@@ -1145,7 +1165,7 @@ impl Launcher {
 
     pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
         // Inzwischen auf einem Monitor mit anderer Skalierung: verwerfen.
-        if size == self.icon_size() {
+        if size == self.icon_px {
             // "F|Schluessel|Pfad": gemerkt wird nur der Schluessel.
             let file = id.strip_prefix("F|").and_then(|f| f.find('|'));
             let id = file.map_or(id.as_str(), |n| &id[..n + 2]);
@@ -1836,7 +1856,7 @@ impl Launcher {
             let other = scale != self.scale;
             if other {
                 self.scale = scale;
-                self.icons.borrow_mut().clear();
+                self.stock(scale);
                 self.views.clear();
             }
             let mut power = SYSTEM_POWER_STATUS::default();
@@ -2298,6 +2318,11 @@ pub fn size_text(n: u64) -> String {
         v if v < 1024.0 * 1024.0 * 1024.0 => short(v / 1048576.0, "MB"),
         v => short(v / 1073741824.0, "GB"),
     }
+}
+
+/// Symbole aus dem Vorrat, fertig zum Zeichnen
+pub fn ready(s: stock::Stock, size: u32) -> HashMap<Rc<str>, Icon> {
+    s.icons.into_iter().map(|(id, data)| (id.into(), Icon::Raw(Pixels { size, data }))).collect()
 }
 
 fn draw_item(icons: &RefCell<HashMap<Rc<str>, Icon>>, c: &Canvas, a: &Action, r: D2D_RECT_F) -> bool {

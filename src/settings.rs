@@ -61,7 +61,8 @@ const SHOWN: usize = 12;
 const T_TOP: f32 = BAR + 28.0;
 const T_STEP: f32 = 38.0;
 /// Symbole der Programme
-const ICON: f32 = 22.0;
+/// So gross wie im Suchfenster, dann passt derselbe Vorrat.
+const ICON: f32 = 24.0;
 /// Erste Zeile unter dem Suchfeld der Kuerzel
 const N_TOP: f32 = BAR + 48.0;
 const FAST: f32 = 0.12;
@@ -461,6 +462,8 @@ pub struct Settings {
     hits: Vec<Spot>,
     pick: usize,
     icons: RefCell<HashMap<Rc<str>, Icon>>,
+    /// Fuer diese Groesse sind die gemerkten Symbole geladen.
+    stocked: u32,
     /// Bestellte Symbole
     asked: HashSet<String>,
     /// Davon gezeigte Zeilen und das Kuerzel dazu. Die Reihenfolge bleibt beim Eintippen, wie sie ist.
@@ -678,6 +681,7 @@ impl Settings {
                     center,
                     head,
                     icons: Default::default(),
+                    stocked: 0,
                     asked: Default::default(),
                     icon,
                     gfx,
@@ -762,7 +766,6 @@ impl Settings {
 
     pub fn dpi_changed(&mut self, dpi: u32, x: i32, y: i32) -> Result<()> {
         self.scale = dpi as f32 / 96.0;
-        self.icons.borrow_mut().clear();
         self.resize(Some((x, y)))?;
         self.paint()
     }
@@ -1348,6 +1351,10 @@ impl Settings {
     pub fn paint(&mut self) -> Result<()> {
         // Vor dem Zeichnen fragen, damit nach dem Ende noch das letzte Bild kommt.
         self.moving = self.animating();
+        if self.tab == Tab::Names && self.stocked != self.icon_size() {
+            self.stocked = self.icon_size();
+            *self.icons.borrow_mut() = launcher::ready(crate::stock::load(self.stocked), self.stocked);
+        }
         let (w, h) = (self.px(W), self.px(H));
         let expand = self.a_expand.get();
         let searching = self.searching();
@@ -1540,7 +1547,7 @@ impl Settings {
                     }
                     for (i, p) in rows.iter().skip(from).take(SHOWN).enumerate() {
                         let y = line(i).top;
-                        let at = rect(M + 2.0, y + 5.0, M + 2.0 + ICON, y + 5.0 + ICON);
+                        let at = rect(M + 1.0, y + 4.0, M + 1.0 + ICON, y + 4.0 + ICON);
                         // Befehle haben ihr eigenes Zeichen, Programme bis zum Laden einen Platzhalter.
                         let glyph = crate::commands::by_id(&p.0).map(|c| c.glyph);
                         if glyph.is_some() || !launcher::draw_icon(icons, c, actions::owner(&p.0), at) {

@@ -32,6 +32,7 @@ mod settings;
 mod setup;
 mod shape;
 mod snippets;
+mod stock;
 mod store;
 mod system;
 mod theme;
@@ -1786,10 +1787,28 @@ impl App {
         {
             (ids, size) = s.missing_icons();
         }
+        if ids.is_empty() {
+            // Sonst nichts zu tun: Symbole der uebrigen Programme vorab holen. In kleinen Gruppen,
+            // damit zwischendurch drankommt, was gerade zu sehen ist.
+            (ids, size) = (self.ui.without_icon(self.apps.iter().map(|a| &a.id)), self.ui.icon_px);
+            ids.truncate(24);
+        }
         if !ids.is_empty() {
             self.loading_icons = true;
-            apps::icons(self.out.clone(), ids, size);
+            let keep = if size == self.ui.icon_px { apps::Keep::Add } else { apps::Keep::No };
+            apps::icons(self.out.clone(), ids, size, keep);
         }
+    }
+
+    /// Sieht einmal am Tag nach, ob Programme neue Symbole haben, aber nie, waehrend jemand Husch benutzt.
+    fn renew_icons(&mut self) {
+        if self.loading_icons || self.ui.visible || self.settings.is_some() || self.apps.is_empty() || !stock::old(self.ui.icons_at) {
+            return;
+        }
+        self.loading_icons = true;
+        self.ui.icons_at = schedule::now();
+        let ids = self.apps.iter().map(|a| a.id.to_string()).collect();
+        apps::icons(self.out.clone(), ids, self.ui.icon_px, apps::Keep::Renew);
     }
 
     /// Ergebnisse der Hintergrund-Threads einsammeln.
@@ -1802,6 +1821,7 @@ impl App {
                         self.raw = raw;
                         self.sort_games();
                         self.search(true)?;
+                        self.load_icons();
                     }
                 }
                 apps::Event::Apps(_) => {}
@@ -2899,6 +2919,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 a.clips.prune(schedule::now());
                 a.clips.save();
                 a.files.refresh();
+                a.renew_icons();
                 a.show_index();
                 Ok(())
             })
