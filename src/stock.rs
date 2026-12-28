@@ -8,6 +8,30 @@ const MOST: u64 = 64 << 20;
 /// So lange (in Sekunden) gelten die Symbole, bevor Husch nachsieht, ob sich eins geaendert hat.
 const FRESH: i64 = 24 * 3600;
 
+/// Mehr Dateiarten merkt sich Husch nicht, Endungen kann es beliebig viele geben.
+pub const KINDS: usize = 200;
+/// Gaengige Dateiarten, deren Symbole schon vor der ersten Suche bereitliegen; ":" steht fuer Ordner.
+pub const COMMON: [&str; 40] = [
+    ":", "", "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "rtf", "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp",
+    "mp3", "wav", "flac", "mp4", "mkv", "mov", "avi", "zip", "7z", "rar", "iso", "msi", "dll", "ini", "log", "json", "xml", "html", "ps1", "bat",
+];
+
+/// Schluessel eines Symbols: aus "F|Art|Pfad" wird "F|Art".
+pub fn key(id: &str) -> &str {
+    let file = id.strip_prefix("F|").and_then(|f| f.find('|'));
+    file.map_or(id, |n| &id[..n + 2])
+}
+
+/// Gilt das Symbol fuer eine ganze Dateiart? Bei einzelnen Dateien steht der Pfad im Schluessel.
+pub fn kind(key: &str) -> Option<&str> {
+    key.strip_prefix("F|").filter(|k| !k.contains('\\') && k.len() <= 16)
+}
+
+/// Programme und Dateiarten gehoeren in den Vorrat, einzelne Dateien und Vorschaubilder nicht.
+fn keeps(key: &str) -> bool {
+    if key.starts_with("F|") { kind(key).is_some() } else { !key.starts_with("C|") }
+}
+
 #[derive(Default)]
 pub struct Stock {
     /// Wann zuletzt alle Symbole geprueft wurden
@@ -62,9 +86,15 @@ pub fn save(size: u32, s: &Stock) -> bool {
 }
 
 impl Stock {
-    /// Nimmt ein Symbol auf. `false` = genau so war es schon da.
+    pub fn kinds(&self) -> impl Iterator<Item = &String> {
+        self.icons.keys().filter(|k| kind(k).is_some())
+    }
+
+    /// Nimmt ein Symbol auf. `false` = genau so war es schon da, oder es gehoert nicht hierher.
     pub fn put(&mut self, id: &str, px: &Pixels) -> bool {
-        if self.icons.get(id).is_some_and(|old| *old == px.data) {
+        let id = key(id);
+        let full = || kind(id).is_some() && !self.icons.contains_key(id) && self.kinds().count() >= KINDS;
+        if !keeps(id) || self.icons.get(id).is_some_and(|old| *old == px.data) || full() {
             return false;
         }
         self.icons.insert(id.into(), px.data.clone());
@@ -94,6 +124,20 @@ mod tests {
         }
         assert!(read(b"kaputt", 3).is_none());
         let _ = fs::remove_file(store::path(&file(3)).unwrap());
+    }
+
+    #[test]
+    fn keeps_kinds_not_files() {
+        assert_eq!((key(r"F|pdf|C:\a.pdf"), key("F|:|"), key("Name!App")), ("F|pdf", "F|:", "Name!App"));
+        let px = Pixels { size: 1, data: vec![1; 4] };
+        let mut s = Stock::default();
+        assert!(s.put(r"F|pdf|C:\a.pdf", &px) && !s.put(r"F|pdf|C:\b.pdf", &px));
+        assert!(!s.put(r"F|C:\a.exe|C:\a.exe", &px) && !s.put("C|bild", &px) && !s.put("F|eine-ziemlich-lange-endung|x", &px));
+        for i in 0..2 * KINDS {
+            s.put(&format!("F|x{i}|"), &px);
+        }
+        assert_eq!(s.kinds().count(), KINDS);
+        assert!(s.put("App", &px) && s.icons.contains_key("F|pdf"));
     }
 
     #[test]

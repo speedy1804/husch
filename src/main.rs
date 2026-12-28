@@ -234,7 +234,7 @@ fn file_key(path: &str, dir: bool) -> String {
     match ext.as_str() {
         _ if dir => "F|:".into(),
         // Diese Dateien bringen ihr eigenes Symbol mit.
-        "exe" | "lnk" | "ico" | "url" => format!("F|{path}"),
+        "exe" | "lnk" | "ico" | "url" | "cur" | "ani" | "scr" | "cpl" | "msc" | "library-ms" | "appref-ms" | "website" => format!("F|{path}"),
         e => format!("F|{e}"),
     }
 }
@@ -1788,7 +1788,7 @@ impl App {
             (ids, size) = s.missing_icons();
         }
         if ids.is_empty() {
-            // Sonst nichts zu tun: Symbole der uebrigen Programme vorab holen. In kleinen Gruppen,
+            // Sonst nichts zu tun: Symbole der uebrigen Programme und gaengiger Dateiarten vorab holen. In kleinen Gruppen,
             // damit zwischendurch drankommt, was gerade zu sehen ist.
             (ids, size) = (self.ui.without_icon(self.apps.iter().map(|a| &a.id)), self.ui.icon_px);
             ids.truncate(24);

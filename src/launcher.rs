@@ -1007,10 +1007,11 @@ impl Launcher {
         }
     }
 
-    /// Welche dieser Programme haben noch kein Symbol?
-    pub fn without_icon<'a>(&self, ids: impl Iterator<Item = &'a Rc<str>>) -> Vec<String> {
+    /// Welche dieser Programme und der gaengigen Dateiarten haben noch kein Symbol?
+    pub fn without_icon<'a>(&self, apps: impl Iterator<Item = &'a Rc<str>>) -> Vec<String> {
         let have = self.icons.borrow();
-        ids.filter(|id| !have.contains_key(*id)).map(|id| id.to_string()).collect()
+        let kinds = stock::COMMON.iter().map(|k| format!("F|{k}|"));
+        apps.map(|id| id.to_string()).chain(kinds).filter(|id| !have.contains_key(stock::key(id))).collect()
     }
 
     /// Apps der aktuellen Liste, deren Symbol noch fehlt.
@@ -1032,9 +1033,14 @@ impl Launcher {
         (ids.collect(), self.icon_px)
     }
 
-    /// Symbole einzelner Programme koennten viele werden, deshalb nach der Dateisuche vergessen.
+    /// Symbole einzelner Dateien koennten viele werden, deshalb nach der Dateisuche vergessen. Dateiarten bleiben.
     pub fn drop_file_icons(&mut self) {
-        self.icons.borrow_mut().retain(|k, _| !k.starts_with("F|"));
+        let mut kinds = 0;
+        self.icons.borrow_mut().retain(|k, i| {
+            let kind = stock::kind(k).is_some();
+            kinds += kind as usize;
+            !k.starts_with("F|") || kind && kinds <= stock::KINDS && !matches!(i, Icon::Missing)
+        });
     }
 
     fn detail(&self) -> Option<&Detail> {
@@ -1166,10 +1172,7 @@ impl Launcher {
     pub fn put_icon(&mut self, id: String, size: u32, px: Option<Pixels>) {
         // Inzwischen auf einem Monitor mit anderer Skalierung: verwerfen.
         if size == self.icon_px {
-            // "F|Schluessel|Pfad": gemerkt wird nur der Schluessel.
-            let file = id.strip_prefix("F|").and_then(|f| f.find('|'));
-            let id = file.map_or(id.as_str(), |n| &id[..n + 2]);
-            self.icons.borrow_mut().insert(id.into(), px.map_or(Icon::Missing, Icon::Raw));
+            self.icons.borrow_mut().insert(stock::key(&id).into(), px.map_or(Icon::Missing, Icon::Raw));
         }
     }
 

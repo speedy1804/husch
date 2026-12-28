@@ -337,6 +337,9 @@ fn icon(id: &str, size: u32) -> Result<Pixels> {
     }
     // Symbole fuer Dateien: "F|Schluessel|Pfad"
     let name = match id.strip_prefix("F|").and_then(|f| f.split_once('|')) {
+        // Gilt fuer die ganze Art, also nicht das Symbol eines besonderen Ordners wie "Downloads" nehmen
+        Some((":", _)) => HSTRING::from(std::env::var("SystemRoot").map_err(|_| E_FAIL)? + "\\System32"),
+        Some((ext, _)) if stock::kind(stock::key(id)).is_some() => return image(&kind_item(ext)?, size),
         Some((_, path)) => HSTRING::from(path),
         None if id.starts_with(OWN) => {
             let path = games::icon(&id[OWN.len()..]).filter(|p| !p.starts_with("\\\\"));
@@ -344,8 +347,25 @@ fn icon(id: &str, size: u32) -> Result<Pixels> {
         }
         None => target(id),
     };
+    image(&unsafe { SHCreateItemFromParsingName(&name, None)? }, size)
+}
+
+/// Eine gedachte Datei mit dieser Endung. Windows liefert dafuer das Symbol der Dateiart.
+fn kind_item(ext: &str) -> Result<IShellItemImageFactory> {
+    let name = if ext.is_empty() { "C:\\datei".into() } else { format!("C:\\datei.{ext}") };
     unsafe {
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None)?;
+        let list = SHSimpleIDListFromPath(&HSTRING::from(name));
+        if list.is_null() {
+            return Err(E_FAIL.into());
+        }
+        let item = SHCreateItemFromIDList(list);
+        CoTaskMemFree(Some(list as _));
+        item
+    }
+}
+
+fn image(f: &IShellItemImageFactory, size: u32) -> Result<Pixels> {
+    unsafe {
         let bmp = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY)?;
         let mut data = vec![0u8; (size * size * 4) as usize];
         let mut info = BITMAPINFO {
@@ -391,13 +411,15 @@ pub enum Keep {
     Renew,
 }
 
-pub fn icons(out: Out, ids: Vec<String>, size: u32, keep: Keep) {
+pub fn icons(out: Out, mut ids: Vec<String>, size: u32, keep: Keep) {
     thread::spawn(move || {
         let mut stock = (keep != Keep::No).then(|| stock::load(size));
         let mut new = false;
         if let Some(s) = stock.as_mut().filter(|_| keep == Keep::Renew) {
             let all: std::collections::HashSet<_> = ids.iter().collect();
-            s.icons.retain(|id, _| all.contains(id));
+            s.icons.retain(|id, _| all.contains(id) || stock::kind(id).is_some());
+            // Dateiarten mitpruefen: Ein anderes Standardprogramm bringt oft ein anderes Symbol mit.
+            ids.extend(s.kinds().map(|k| format!("{k}|")));
             s.at = crate::schedule::now();
             new = true;
         }
@@ -415,11 +437,8 @@ pub fn icons(out: Out, ids: Vec<String>, size: u32, keep: Keep) {
                 p.read_exact(&mut data).ok()?;
                 (ok[0] == 1).then_some(Pixels { size, data })
             });
-            // Symbole einzelner Dateien und Vorschaubilder gehoeren nicht in den Vorrat.
             let mut changed = false;
             if let (Some(s), Some(p)) = (&mut stock, &px)
-                && !id.starts_with("F|")
-                && !id.starts_with("C|")
             {
                 changed = s.put(&id, p);
                 new |= changed;
