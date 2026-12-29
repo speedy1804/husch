@@ -80,6 +80,8 @@ const M_MENU: u32 = WM_APP + 8;
 const M_MENU_CLOSE: u32 = WM_APP + 9;
 const T_SCHEDULE: usize = 10;
 const T_INDEX: usize = 11;
+/// Laeuft nur, solange Husch nach dem Anmelden noch auf die Taskleiste wartet.
+const T_EARLY: usize = 14;
 /// Kopiertes holen und speichern, beides kurz verzoegert
 const T_CLIP: usize = 12;
 const T_CLIP_SAVE: usize = 13;
@@ -2546,6 +2548,16 @@ impl App {
 
     /// Holt einen faelligen Wechsel nach und stellt den Wecker auf den naechsten.
     /// Von Hand Umgeschaltetes bleibt so bis zum naechsten geplanten Wechsel.
+    /// Programme einlesen und Hell/Dunkel nachholen
+    fn begin(&mut self) -> Result<()> {
+        unsafe {
+            let _ = KillTimer(Some(self.ui.hwnd), T_EARLY);
+        }
+        self.scanned = None;
+        self.rescan();
+        self.tick(false)
+    }
+
     fn tick(&mut self, force: bool) -> Result<()> {
         let now = schedule::now();
         let (last, next) = schedule::around(&self.cfg, now);
@@ -2925,6 +2937,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             })
         }
         WM_TIMER if wp.0 == T_SCHEDULE => with(|a| a.tick(false)),
+        WM_TIMER if wp.0 == T_EARLY => with(App::begin),
         WM_TIMER if wp.0 == T_CLIP || wp.0 == T_CLIP_SAVE => with(|a| {
             unsafe {
                 let _ = KillTimer(Some(hwnd), wp.0);
@@ -2965,6 +2978,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Nach einem Neustart des Explorers muss das Tray-Icon neu angemeldet werden.
             if with(|a| a.taskbar_created == msg) == Some(true) {
                 tray::add(hwnd, M_TRAY, "Husch");
+                if unsafe { KillTimer(Some(hwnd), T_EARLY) }.is_ok() {
+                    with(App::begin);
+                }
             }
             None
         }
@@ -3108,10 +3124,11 @@ fn run() -> Result<()> {
         if setup::handled(&args) {
             return Ok(());
         }
+        let hidden = args.iter().any(|a| a == "--hidden");
         let _one = CreateMutexW(None, false, w!("Local\\HuschLauncherInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            // Laeuft schon: das vorhandene Fenster oeffnen und beenden.
-            if let Ok(h) = FindWindowW(CLASS, None) {
+            // Laeuft schon: das vorhandene Fenster oeffnen und beenden. Beim Autostart nichts zeigen.
+            if !hidden && let Ok(h) = FindWindowW(CLASS, None) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&mut pid));
                 let _ = AllowSetForegroundWindow(pid);
@@ -3161,7 +3178,17 @@ fn run() -> Result<()> {
         let cfg = Config::load();
         lang::set(cfg.lang);
         let games_on = cfg.games;
-        let ui = Launcher::new(hwnd, Theme::read(cfg.accent), cfg.glass, cfg.round)?;
+        // Gleich nach dem Anmelden ist die Grafik vielleicht noch nicht bereit.
+        let mut tries = if hidden { 20 } else { 0 };
+        let ui = loop {
+            match Launcher::new(hwnd, Theme::read(cfg.accent), cfg.glass, cfg.round) {
+                Err(_) if tries > 0 => {
+                    tries -= 1;
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                r => break r?,
+            }
+        };
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let (tx, events) = channel();
         let out = apps::Out { tx, hwnd: hwnd.0 as isize, msg: M_WORK };
@@ -3198,8 +3225,18 @@ fn run() -> Result<()> {
             running: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
-        with(App::rescan);
-        with(|a| a.tick(false));
+        // Die Aufgabe startet Husch oft noch vor der Taskleiste. Programmliste und Hintergrundbild
+        // brauchen aber den Explorer: dann warten, bis er sich meldet, laengstens zehn Sekunden.
+        let early = if cfg!(feature = "dry") {
+            std::env::var_os("HUSCH_FRUEH").is_some()
+        } else {
+            FindWindowW(w!("Shell_TrayWnd"), None).is_err()
+        };
+        if early {
+            SetTimer(Some(hwnd), T_EARLY, 10_000, None);
+        } else {
+            with(App::begin);
+        }
         tray::add(hwnd, M_TRAY, "Husch");
         with(|a| {
             // Fehlt der Index, gleich anfangen; sonst warten, bis Windows fertig gestartet ist.
@@ -3211,7 +3248,7 @@ fn run() -> Result<()> {
             }
         });
         // Beim Autostart unsichtbar bleiben, beim Doppelklick sofort zeigen.
-        if !args.iter().any(|a| a == "--hidden") {
+        if !hidden {
             PostMessageW(Some(hwnd), M_OPEN, WPARAM(0), LPARAM(0))?;
         }
         let mut m = MSG::default();

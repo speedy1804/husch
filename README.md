@@ -164,6 +164,8 @@ private key is deleted immediately. `-Entfernen` (remove) undoes both.
   `windows-numerics` (point and matrix types, already brought in by `windows`)
 - App list, icons and launches run in a short-lived helper process
   (`husch.exe --worker`), so that no third-party shell extensions end up in the main process
-- Autostart is stored in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+- Autostart is a task in the Windows Task Scheduler that applies only to your own account and runs without admin rights, so that
+  Husch does not have to wait for other startup apps. If the task cannot be created, Husch uses
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` instead. Turning autostart off or uninstalling deletes both
 - Settings, usage counters, the file index and a small cache of app and file type icons (`icons-*.dat`) are stored only in
   `%APPDATA%\Husch`. The index contains names, folders and modification dates, no contents

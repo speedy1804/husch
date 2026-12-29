@@ -45,6 +45,7 @@ pub fn handled(args: &[String]) -> bool {
     } else if args.first().is_some_and(|a| a == "--register") {
         // Fuer tools/install.ps1: nur eintragen, die Exe liegt schon im Programmordner.
         let ok = home().is_some_and(|h| exe == h.join("husch.exe") && register(&h, &exe).is_ok());
+        autostart::renew(&exe);
         std::process::exit(!ok as i32);
     } else if let [a, what] = args
         && a == "--helper"
@@ -87,7 +88,9 @@ fn install(from: &Path) {
         if Config::is_first_run() {
             Config::default().save();
         }
-        if !update {
+        if update {
+            autostart::renew(&to);
+        } else {
             autostart::set_for(&to, auto);
         }
         register(&home, &to).map_err(io::Error::other)?;
