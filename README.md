@@ -39,7 +39,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
 ## Features
 
 - **Search and launch:** apps, files, folders and Windows settings pages, with your own aliases such as "DC" for Discord
-- **App actions:** new Word document, private browser window, ShareX capture, open a folder in VS Code
+- **App actions:** new Word document, private browser window, ShareX text recognition (OCR), open a folder in VS Code
 - **Arrange windows:** center or almost maximize
 - **Clipboard history and snippets:** find what you copied, type your own texts with a hotkey
 - **Calculator and unit converter** right in the search box
@@ -84,7 +84,7 @@ Apps, files and commands in just a few keystrokes. Written in Rust, with no WebV
   Games in one place, optionally with its own hotkey. Ctrl+G treats any app or file as a game or removes it again.
   Husch only reads what the launchers store on the PC
 - App actions: new Word document, new Excel spreadsheet or presentation, new or private browser
-  window, ShareX captures, new email, open a folder in VS Code or in the terminal. Available through the search,
+  window, almost every ShareX function (captures, OCR, QR codes, image and video tools), new email, open a folder in VS Code or in the terminal. Available through the search,
   with Ctrl+K on the app (or on a folder you found) and on the "App actions" page.
   Husch simply starts the app with the right command-line arguments
 - Aliases for apps and commands: "DC" then finds Discord. The settings list all apps with a field next to each one,

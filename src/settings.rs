@@ -2736,7 +2736,7 @@ mod tests {
         for (q, want) in [
             ("sprache", Ctl::Lang), ("language", Ctl::Lang), ("autostart", Ctl::Autostart), ("transp", Ctl::Glass), ("runde ecken", Ctl::Round), ("corner", Ctl::Round), ("farbe", Ctl::Accent), ("accent", Ctl::Accent), ("fenstergröße", Ctl::Wide), ("window size", Ctl::Wide), ("fast max", Ctl::Percent), ("kill", Ctl::KillKey),
             ("wallpaper dark", Ctl::Wall(true)), ("standort", Ctl::Here), ("import", Ctl::Export), ("textbaustein", Ctl::New), ("steam", Ctl::GamesOn),
-            ("alias", Ctl::Filter), ("sharex", Ctl::Act(3)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("binär", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
+            ("alias", Ctl::Filter), ("sharex", Ctl::Act(5)), ("kompakt", Ctl::Mode(true)), ("sonnenuntergang", Ctl::Auto), ("verlauf lö", Ctl::Wipe), ("update", Ctl::Latest), ("taschenrechner", Ctl::Try), ("convert", Ctl::Try), ("binär", Ctl::Try), ("währung", Ctl::Quotes), ("bitcoin", Ctl::Quotes), ("stocks", Ctl::Quotes), ("websuche", Ctl::Web), ("search engine", Ctl::Web),
         ] {
             let best = spots().filter_map(|s| Some((s.score(q)?, s.ctl))).max_by(|a, b| a.0.total_cmp(&b.0));
             assert_eq!(best.map(|b| b.1), Some(want), "Suche: {q}");

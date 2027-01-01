@@ -475,7 +475,7 @@ impl App {
     /// Seite "Aktionen für Programme"
     fn act_page(&self, q: &str) -> Vec<Item> {
         let mut items: Vec<Item> = if q.is_empty() {
-            self.shown_acts().map(|a| self.act_item(a, tr(actions::GROUPS[a.spec.group as usize].2))).collect()
+            self.shown_acts().map(|a| self.act_item(a, a.spec.section())).collect()
         } else {
             self.rated_acts(q).iter().map(|x| self.act_item(x.1, tr("Aktionen"))).collect()
         };
@@ -1767,11 +1767,13 @@ impl App {
         }
         // Der Abschnitt mit dem besten Treffer steht oben, Enter startet ihn direkt. Bei Gleichstand Befehle.
         // "neues" passt auf jeden Browser, das soll nicht alles andere verdraengen.
+        // Wer "sharex" tippt, sucht dagegen in der ganzen Liste.
+        let most_acts = if search::normalize(q).iter().collect::<String>().contains("sharex") { usize::MAX } else { 8 };
         let mut all: [(f32, Vec<Item>); 5] = [
             (top(&mut texts, least, usize::MAX), texts.iter().map(|x| self.text_item(x.2)).collect()),
             (top(&mut cmds, least, usize::MAX), cmds.iter().map(|x| self.cmd_item(x.2, tr("Befehle"))).collect()),
             (top(&mut apps, least, 30), apps.iter().map(|x| self.app_item(x.2, "Apps")).collect()),
-            (top(&mut acts, least, 8), acts.iter().map(|x| self.act_item(x.2, tr("Aktionen"))).collect()),
+            (top(&mut acts, least, most_acts), acts.iter().map(|x| self.act_item(x.2, tr("Aktionen"))).collect()),
             (top(&mut pages, least, 6), pages.iter().map(|x| self.cmd_item(x.2, tr("Windows-Einstellungen"))).collect()),
         ];
         all.sort_by(|a, b| b.0.total_cmp(&a.0));

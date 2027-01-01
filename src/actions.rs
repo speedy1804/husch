@@ -9,9 +9,10 @@ pub enum Group {
     Office,
     Browser,
     Code,
-    ShareX,
     Outlook,
     Terminal,
+    /// Hat mit Abstand die meisten Aktionen, deshalb zuletzt
+    ShareX,
 }
 
 /// Gruppe, Name in der Einstellungsdatei, Ueberschrift, was es gibt
@@ -19,9 +20,9 @@ pub const GROUPS: [(Group, &str, &str, &str); 6] = [
     (Group::Office, "office", "Word, Excel und PowerPoint", "Neues Dokument, neue Tabelle, neue Präsentation"),
     (Group::Browser, "browser", "Browser", "Neues Fenster und neues privates Fenster"),
     (Group::Code, "vscode", "VS Code", "Neues Fenster, Ordner und Dateien öffnen"),
-    (Group::ShareX, "sharex", "ShareX", "Bildschirm, Video und GIF aufnehmen, Farbe aufnehmen"),
     (Group::Outlook, "outlook", "Outlook", "Neue E-Mail, neuer Termin"),
     (Group::Terminal, "terminal", "Terminal", "Neues Fenster, Ordner im Terminal öffnen"),
+    (Group::ShareX, "sharex", "ShareX", "Aufnahmen, Texterkennung, Werkzeuge und Uploads"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,6 +76,8 @@ pub struct Spec {
     id: &'static str,
     prog: Prog,
     pub group: Group,
+    /// Eigene Ueberschrift auf der Seite mit allen Aktionen, sonst leer
+    section: &'static str,
     /// `{}` steht fuer den Namen des Programms.
     title: &'static str,
     /// Kurz fuer die Liste der Aktionen (Strg+K)
@@ -91,7 +94,12 @@ const PRIVATE: &str = "neues inkognito incognito inprivate private window";
 
 #[allow(clippy::too_many_arguments)]
 const fn spec(id: &'static str, prog: Prog, group: Group, title: &'static str, label: &'static str, words: &'static str, glyph: char, args: &'static str) -> Spec {
-    Spec { id, prog, group, title, label, words, glyph, args, needs: Needs::Nothing }
+    Spec { id, prog, group, section: "", title, label, words, glyph, args, needs: Needs::Nothing }
+}
+
+/// Der Titel ist hier immer "ShareX: " und die Kurzform.
+const fn sharex(id: &'static str, section: &'static str, label: &'static str, words: &'static str, glyph: char, args: &'static str) -> Spec {
+    Spec { section, ..spec(id, Prog::ShareX, Group::ShareX, "", label, words, glyph, args) }
 }
 
 const ALL: &[Spec] = &[
@@ -107,17 +115,100 @@ const ALL: &[Spec] = &[
     spec("mozilla-private", Prog::Mozilla, Group::Browser, "{}: Neues privates Fenster", "Neues privates Fenster", PRIVATE, '\u{E727}', "-private-window"),
     spec("vscode-window", Prog::Code, Group::Code, "VS Code: Neues Fenster", "Neues Fenster", WINDOW, '\u{E78B}', "--new-window"),
     Spec { needs: Needs::Path, ..spec("vscode-open", Prog::Code, Group::Code, "VS Code: Ordner öffnen", "In VS Code öffnen", "open folder projekt", '\u{E838}', "{}") },
-    spec("sharex-region", Prog::ShareX, Group::ShareX, "ShareX: Bereich aufnehmen", "Bereich aufnehmen", "screenshot capture region bildschirmfoto", '\u{E7A8}', "-RectangleRegion"),
-    spec("sharex-window", Prog::ShareX, Group::ShareX, "ShareX: Aktives Fenster aufnehmen", "Aktives Fenster aufnehmen", "screenshot capture active window bildschirmfoto", '\u{E78B}', "-ActiveWindow"),
-    spec("sharex-screen", Prog::ShareX, Group::ShareX, "ShareX: Ganzen Bildschirm aufnehmen", "Ganzen Bildschirm aufnehmen", "screenshot capture fullscreen bildschirmfoto", '\u{E7F4}', "-PrintScreen"),
-    spec("sharex-video", Prog::ShareX, Group::ShareX, "ShareX: Video aufnehmen", "Video aufnehmen", "bildschirmaufnahme screen recording", '\u{E714}', "-ScreenRecorder"),
-    spec("sharex-gif", Prog::ShareX, Group::ShareX, "ShareX: GIF aufnehmen", "GIF aufnehmen", "bildschirmaufnahme screen recording", '\u{E8B2}', "-ScreenRecorderGIF"),
-    spec("sharex-color", Prog::ShareX, Group::ShareX, "ShareX: Farbe vom Bildschirm aufnehmen", "Farbe vom Bildschirm aufnehmen", "pipette color picker farbcode hex", '\u{EF3C}', "-ScreenColorPicker"),
     spec("outlook-mail", Prog::OutlookOld, Group::Outlook, "{}: Neue E-Mail", "Neue E-Mail", "new mail email schreiben", '\u{E715}', "/c ipm.note"),
     spec("outlook-date", Prog::OutlookOld, Group::Outlook, "{}: Neuer Termin", "Neuer Termin", "new appointment event kalender", '\u{E787}', "/c ipm.appointment"),
     spec("olk-mail", Prog::OutlookNew, Group::Outlook, "{}: Neue E-Mail", "Neue E-Mail", "new mail email schreiben", '\u{E715}', "mailto:"),
     spec("terminal-window", Prog::Terminal, Group::Terminal, "{}: Neues Fenster", "Neues Fenster", WINDOW, '\u{E78B}', "-w new"),
     Spec { needs: Needs::Folder, ..spec("terminal-open", Prog::Terminal, Group::Terminal, "{}: Ordner öffnen", "Im Terminal öffnen", "open folder hier", '\u{E838}', "-w new new-tab -d {}") },
+    // Die Namen der Auftraege sind die von ShareX (HotkeyType). Es fehlt, was dort erst eingerichtet sein muss, und
+    // ClipboardUpload: das wuerde die Zwischenablage ohne Nachfrage ins Internet stellen.
+    // Aufnehmen
+    sharex("sharex-region", "ShareX: Aufnehmen", "Bereich aufnehmen", "screenshot bildschirmfoto", '\u{E7A8}', "-RectangleRegion"),
+    sharex("sharex-window", "ShareX: Aufnehmen", "Aktives Fenster aufnehmen", "screenshot bildschirmfoto", '\u{E78B}', "-ActiveWindow"),
+    sharex("sharex-screen", "ShareX: Aufnehmen", "Ganzen Bildschirm aufnehmen", "screenshot fullscreen bildschirmfoto", '\u{E7F4}', "-PrintScreen"),
+    sharex("sharex-monitor", "ShareX: Aufnehmen", "Aktiven Monitor aufnehmen", "screenshot bildschirmfoto", '\u{E7F4}', "-ActiveMonitor"),
+    sharex("sharex-clear", "ShareX: Aufnehmen", "Bereich aufnehmen (durchsichtig)", "screenshot bildschirmfoto", '\u{E7A8}', "-RectangleTransparent"),
+    sharex("sharex-last", "ShareX: Aufnehmen", "Letzten Bereich aufnehmen", "screenshot bildschirmfoto nochmal", '\u{E81C}', "-LastRegion"),
+    sharex("sharex-scroll", "ShareX: Aufnehmen", "Scrollende Aufnahme", "screenshot lange webseite ganze seite", '\u{E8CB}', "-ScrollingCapture"),
+    sharex("sharex-auto", "ShareX: Aufnehmen", "Automatische Aufnahme", "screenshot serie intervall", '\u{E916}', "-AutoCapture"),
+    sharex("sharex-auto-start", "ShareX: Aufnehmen", "Automatische Aufnahme mit letztem Bereich starten", "screenshot serie intervall", '\u{E768}', "-StartAutoCapture"),
+    sharex("sharex-auto-stop", "ShareX: Aufnehmen", "Automatische Aufnahme stoppen", "beenden", '\u{E71A}', "-StopAutoCapture"),
+    // Video und GIF
+    sharex("sharex-video", "ShareX: Video und GIF", "Video aufnehmen", "bildschirmaufnahme screen recording", '\u{E714}', "-ScreenRecorder"),
+    sharex("sharex-video-window", "ShareX: Video und GIF", "Video vom aktiven Fenster aufnehmen", "bildschirmaufnahme screen recording", '\u{E714}', "-ScreenRecorderActiveWindow"),
+    sharex("sharex-video-last", "ShareX: Video und GIF", "Video vom letzten Bereich aufnehmen", "bildschirmaufnahme screen recording", '\u{E714}', "-StartScreenRecorder"),
+    sharex("sharex-gif", "ShareX: Video und GIF", "GIF aufnehmen", "bildschirmaufnahme screen recording", '\u{E8B2}', "-ScreenRecorderGIF"),
+    sharex("sharex-gif-window", "ShareX: Video und GIF", "GIF vom aktiven Fenster aufnehmen", "bildschirmaufnahme screen recording", '\u{E8B2}', "-ScreenRecorderGIFActiveWindow"),
+    sharex("sharex-gif-last", "ShareX: Video und GIF", "GIF vom letzten Bereich aufnehmen", "bildschirmaufnahme screen recording", '\u{E8B2}', "-StartScreenRecorderGIF"),
+    sharex("sharex-rec-stop", "ShareX: Video und GIF", "Aufnahme stoppen", "video gif beenden speichern screen recording", '\u{E71A}', "-StopScreenRecording"),
+    sharex("sharex-rec-pause", "ShareX: Video und GIF", "Aufnahme pausieren", "video gif fortsetzen anhalten screen recording", '\u{E769}', "-PauseScreenRecording"),
+    sharex("sharex-rec-abort", "ShareX: Video und GIF", "Aufnahme abbrechen", "video gif verwerfen screen recording", '\u{E711}', "-AbortScreenRecording"),
+    // Text, Farbe und Messen
+    sharex("sharex-ocr", "ShareX: Text, Farbe und Messen", "Text erkennen (OCR)", "texterkennung ablesen auslesen kopieren bild", '\u{E8C1}', "-OCR"),
+    sharex("sharex-qr-screen", "ShareX: Text, Farbe und Messen", "QR-Code vom Bildschirm lesen", "scan scannen", '\u{ED14}', "-QRCodeDecodeFromScreen"),
+    sharex("sharex-qr-region", "ShareX: Text, Farbe und Messen", "QR-Code im Bereich lesen", "scan scannen", '\u{ED14}', "-QRCodeScanRegion"),
+    sharex("sharex-qr", "ShareX: Text, Farbe und Messen", "QR-Code erstellen", "generator", '\u{ED14}', "-QRCode"),
+    sharex("sharex-color", "ShareX: Text, Farbe und Messen", "Farbe vom Bildschirm aufnehmen", "pipette picker farbcode hex", '\u{EF3C}', "-ScreenColorPicker"),
+    sharex("sharex-palette", "ShareX: Text, Farbe und Messen", "Farbauswahl", "farbwähler farbcode hex rgb", '\u{E790}', "-ColorPicker"),
+    sharex("sharex-measure", "ShareX: Text, Farbe und Messen", "Messen", "abstand pixel größe lineal", '\u{ED5E}', "-Ruler"),
+    sharex("sharex-ruler", "ShareX: Text, Farbe und Messen", "Lineal", "messen abstand pixel größe", '\u{ED5E}', "-ClassicRuler"),
+    // Anpinnen
+    sharex("sharex-pin", "ShareX: Anpinnen", "Am Bildschirm anpinnen", "anheften bild vordergrund", '\u{E718}', "-PinToScreen"),
+    sharex("sharex-pin-screen", "ShareX: Anpinnen", "Bildausschnitt anpinnen", "anheften bereich vordergrund", '\u{E718}', "-PinToScreenFromScreen"),
+    sharex("sharex-pin-clip", "ShareX: Anpinnen", "Aus der Zwischenablage anpinnen", "anheften bild vordergrund", '\u{E77F}', "-PinToScreenFromClipboard"),
+    sharex("sharex-pin-file", "ShareX: Anpinnen", "Bilddatei anpinnen", "anheften vordergrund", '\u{E91B}', "-PinToScreenFromFile"),
+    sharex("sharex-pin-close", "ShareX: Anpinnen", "Alle angepinnten Bilder schließen", "lösen entfernen", '\u{E77A}', "-PinToScreenCloseAll"),
+    // Bilder und Videos bearbeiten
+    sharex("sharex-edit", "ShareX: Bilder und Videos bearbeiten", "Bildeditor", "bearbeiten zeichnen pfeil markieren", '\u{E70F}', "-ImageEditor"),
+    sharex("sharex-photo", "ShareX: Bilder und Videos bearbeiten", "Fotoeditor", "bearbeiten", '\u{E91B}', "-PhotoEditor"),
+    sharex("sharex-pixel", "ShareX: Bilder und Videos bearbeiten", "Pixeleditor", "bearbeiten", '\u{E80A}', "-PixelEditor"),
+    sharex("sharex-beauty", "ShareX: Bilder und Videos bearbeiten", "Bild verschönern", "hintergrund rahmen schatten", '\u{E771}', "-ImageBeautifier"),
+    sharex("sharex-effects", "ShareX: Bilder und Videos bearbeiten", "Bildeffekte", "filter", '\u{E706}', "-ImageEffects"),
+    sharex("sharex-view", "ShareX: Bilder und Videos bearbeiten", "Bildbetrachter", "ansehen", '\u{E890}', "-ImageViewer"),
+    sharex("sharex-cutout", "ShareX: Bilder und Videos bearbeiten", "Hintergrund entfernen", "bild freistellen", '\u{E75C}', "-BackgroundRemover"),
+    sharex("sharex-compare", "ShareX: Bilder und Videos bearbeiten", "Bilder vergleichen", "unterschied", '\u{E8AB}', "-ImageComparer"),
+    sharex("sharex-icon", "ShareX: Bilder und Videos bearbeiten", "In Symbol umwandeln", "ico konvertieren bild", '\u{E8AB}', "-IconConverter"),
+    sharex("sharex-join", "ShareX: Bilder und Videos bearbeiten", "Bilder zusammenfügen", "verbinden", '\u{E91B}', "-ImageCombiner"),
+    sharex("sharex-split", "ShareX: Bilder und Videos bearbeiten", "Bild teilen", "zerlegen schneiden", '\u{E8C6}', "-ImageSplitter"),
+    sharex("sharex-resize", "ShareX: Bilder und Videos bearbeiten", "Bildgröße ändern", "skalieren verkleinern", '\u{E740}', "-ImageResizer"),
+    sharex("sharex-convert", "ShareX: Bilder und Videos bearbeiten", "Bild umwandeln", "konvertieren png jpg webp format", '\u{E8AB}', "-ImageConverter"),
+    sharex("sharex-mark", "ShareX: Bilder und Videos bearbeiten", "Wasserzeichen", "bild", '\u{E91B}', "-ImageWatermark"),
+    sharex("sharex-thumbs", "ShareX: Bilder und Videos bearbeiten", "Vorschaubilder erstellen", "thumbnails", '\u{E91B}', "-ImageThumbnailer"),
+    sharex("sharex-analyze", "ShareX: Bilder und Videos bearbeiten", "Bild analysieren", "ki beschreiben", '\u{E721}', "-AnalyzeImage"),
+    sharex("sharex-video-convert", "ShareX: Bilder und Videos bearbeiten", "Video umwandeln", "konvertieren mp4 format", '\u{E8AB}', "-VideoConverter"),
+    sharex("sharex-video-trim", "ShareX: Bilder und Videos bearbeiten", "Video zuschneiden", "kürzen schneiden", '\u{E8C6}', "-VideoTrimmer"),
+    sharex("sharex-gif-trim", "ShareX: Bilder und Videos bearbeiten", "GIF zuschneiden", "kürzen schneiden", '\u{E8C6}', "-AnimatedGifTrimmer"),
+    sharex("sharex-video-thumbs", "ShareX: Bilder und Videos bearbeiten", "Vorschaubilder aus Video", "thumbnails", '\u{E8B2}', "-VideoThumbnailer"),
+    // Weitere Werkzeuge
+    sharex("sharex-hash", "ShareX: Weitere Werkzeuge", "Prüfsumme prüfen", "sha256 md5 hash datei", '\u{E73E}', "-HashCheck"),
+    sharex("sharex-meta", "ShareX: Weitere Werkzeuge", "Metadaten ansehen", "exif bild datei", '\u{E946}', "-Metadata"),
+    sharex("sharex-meta-strip", "ShareX: Weitere Werkzeuge", "Metadaten entfernen", "exif bild datei löschen", '\u{E74D}', "-StripMetadata"),
+    sharex("sharex-index", "ShareX: Weitere Werkzeuge", "Ordnerinhalt auflisten", "index verzeichnis liste", '\u{E8FD}', "-IndexFolder"),
+    sharex("sharex-clip", "ShareX: Weitere Werkzeuge", "Inhalt der Zwischenablage ansehen", "formate", '\u{E77F}', "-ClipboardViewer"),
+    sharex("sharex-borderless", "ShareX: Weitere Werkzeuge", "Randloses Fenster", "spiel vollbild rahmen", '\u{E78B}', "-BorderlessWindow"),
+    sharex("sharex-borderless-now", "ShareX: Weitere Werkzeuge", "Aktives Fenster randlos machen", "spiel vollbild rahmen", '\u{E78B}', "-ActiveWindowBorderless"),
+    sharex("sharex-top", "ShareX: Weitere Werkzeuge", "Aktives Fenster immer im Vordergrund", "anpinnen always topmost", '\u{E718}', "-ActiveWindowTopMost"),
+    sharex("sharex-inspect", "ShareX: Weitere Werkzeuge", "Fenster untersuchen", "titel klasse prozess", '\u{E721}', "-InspectWindow"),
+    sharex("sharex-network", "ShareX: Weitere Werkzeuge", "Netzwerkmonitor", "internet geschwindigkeit", '\u{E968}', "-NetworkMonitor"),
+    sharex("sharex-test", "ShareX: Weitere Werkzeuge", "Monitortest", "pixelfehler bildschirm farben", '\u{E7F4}', "-MonitorTest"),
+    sharex("sharex-mouse", "ShareX: Weitere Werkzeuge", "Mausklicks hervorheben", "zeiger an aus", '\u{E962}', "-MouseHighlighter"),
+    // Hochladen
+    sharex("sharex-up-file", "ShareX: Hochladen", "Datei hochladen", "teilen link", '\u{E898}', "-FileUpload"),
+    sharex("sharex-up-folder", "ShareX: Hochladen", "Ordner hochladen", "teilen link", '\u{E898}', "-FolderUpload"),
+    sharex("sharex-up-clip", "ShareX: Hochladen", "Aus der Zwischenablage hochladen", "teilen link", '\u{E898}', "-ClipboardUploadWithContentViewer"),
+    sharex("sharex-up-text", "ShareX: Hochladen", "Text hochladen", "teilen link pastebin", '\u{E898}', "-UploadText"),
+    sharex("sharex-up-url", "ShareX: Hochladen", "Von URL hochladen", "teilen link", '\u{E71B}', "-UploadURL"),
+    sharex("sharex-up-drop", "ShareX: Hochladen", "Hochladen per Drag-and-drop", "teilen link ziehen", '\u{E898}', "-DragDropUpload"),
+    sharex("sharex-up-short", "ShareX: Hochladen", "Link kürzen", "url kurz", '\u{E71B}', "-ShortenURL"),
+    sharex("sharex-up-stop", "ShareX: Hochladen", "Alle Uploads stoppen", "abbrechen hochladen", '\u{E71A}', "-StopUploads"),
+    // Öffnen und Steuern
+    sharex("sharex-main", "ShareX: Öffnen und Steuern", "Hauptfenster öffnen", "", '\u{E80F}', "-OpenMainWindow"),
+    sharex("sharex-folder", "ShareX: Öffnen und Steuern", "Screenshot-Ordner öffnen", "bildschirmfotos", '\u{E838}', "-OpenScreenshotsFolder"),
+    sharex("sharex-history", "ShareX: Öffnen und Steuern", "Verlauf öffnen", "chronik", '\u{E81C}', "-OpenHistory"),
+    sharex("sharex-images", "ShareX: Öffnen und Steuern", "Bilderverlauf öffnen", "chronik screenshots", '\u{E8B9}', "-OpenImageHistory"),
+    sharex("sharex-toolbar", "ShareX: Öffnen und Steuern", "Aktionsleiste ein-/ausblenden", "symbolleiste", '\u{E712}', "-ToggleActionsToolbar"),
+    sharex("sharex-keys", "ShareX: Öffnen und Steuern", "Tastenkürzel ein-/ausschalten", "hotkeys deaktivieren aktivieren", '\u{E765}', "-DisableHotkeys"),
+    sharex("sharex-exit", "ShareX: Öffnen und Steuern", "ShareX beenden", "schließen", '\u{E7E8}', "-ExitShareX"),
 ];
 
 const PRE: &str = "act:";
@@ -157,13 +248,18 @@ pub fn build(apps: &[App]) -> Vec<Act> {
     own.sort_by_key(|x| ALL.iter().position(|s| s.prog == x.0));
     let acts = own.iter().flat_map(|(p, id, name)| {
         ALL.iter().filter(move |s| s.prog == *p).map(move |spec| {
-            let title = tr(spec.title).replace("{}", name);
+            let (title, de, en) = if spec.title.is_empty() {
+                let full = |s: &str| format!("ShareX: {s}");
+                (full(tr(spec.label)), full(spec.label), full(english(spec.label)))
+            } else {
+                (tr(spec.title).replace("{}", name), spec.title.into(), english(spec.title).into())
+            };
             Act {
                 spec,
                 id: format!("{PRE}{}|{id}", spec.id).into(),
                 app: id.clone(),
                 key: search::normalize(&title),
-                words: search::normalize(&format!("{} {} {name} {}", spec.title, english(spec.title), spec.words)),
+                words: search::normalize(&format!("{de} {en} {name} {}", spec.words)),
                 title: title.into(),
             }
         })
@@ -179,6 +275,11 @@ pub fn has(group: Group, programs: &[(String, String)]) -> bool {
 }
 
 impl Spec {
+    /// Ueberschrift auf der Seite mit allen Aktionen
+    pub fn section(&self) -> &'static str {
+        tr(if self.section.is_empty() { GROUPS[self.group as usize].2 } else { self.section })
+    }
+
     pub fn is_excel(&self) -> bool {
         self.prog == Prog::Excel
     }
@@ -211,7 +312,7 @@ impl Spec {
 /// Alles, was zu uebersetzen ist
 #[cfg(test)]
 pub fn all_texts() -> impl Iterator<Item = &'static str> {
-    GROUPS.iter().flat_map(|g| [g.2, g.3]).chain(ALL.iter().flat_map(|s| [s.title, s.label]))
+    GROUPS.iter().flat_map(|g| [g.2, g.3]).chain(ALL.iter().flat_map(|s| [s.section, s.title, s.label])).filter(|s| !s.is_empty())
 }
 
 /// Befehl, der die Seite mit allen Aktionen oeffnet
@@ -250,7 +351,7 @@ mod tests {
     #[test]
     fn finds_actions() {
         let all = build(&apps());
-        assert_eq!(all.len(), 3 + 2 + 2 + 2 + 6 + 3 + 2);
+        assert_eq!(all.len(), 3 + 2 + 2 + 2 + 79 + 3 + 2);
         for (q, want) in [
             ("neues word", "Neues Word-Dokument"),
             ("word dokument", "Neues Word-Dokument"),
@@ -261,6 +362,12 @@ mod tests {
             ("firefox inkognito", "Firefox: Neues privates Fenster"),
             ("visual studio code neues", "VS Code: Neues Fenster"),
             ("sharex gif", "ShareX: GIF aufnehmen"),
+            ("ocr", "ShareX: Text erkennen (OCR)"),
+            ("texterkennung", "ShareX: Text erkennen (OCR)"),
+            ("text erkennen", "ShareX: Text erkennen (OCR)"),
+            ("lineal", "ShareX: Lineal"),
+            ("scroll", "ShareX: Scrollende Aufnahme"),
+            ("aufnahme stoppen", "ShareX: Aufnahme stoppen"),
             ("pipette", "ShareX: Farbe vom Bildschirm aufnehmen"),
             ("neuer termin", "Outlook (classic): Neuer Termin"),
             ("neue mail", "Outlook: Neue E-Mail"),
